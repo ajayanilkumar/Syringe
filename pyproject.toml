@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "syringe"
+version = "0.1.0"
+description = "Hierarchical graph-structured session memory for tool-augmented LLM agents"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Syringe authors" }]
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+gemini = ["google-genai>=0.3.0"]
+openai = ["openai>=1.0"]
+anthropic = ["anthropic>=0.20"]
+pandas = ["pandas>=2.0"]
+tokens = ["tiktoken>=0.5"]
+viz = ["networkx>=3.0"]
+dev = [
+    "pytest>=7.0",
+    "pandas>=2.0",
+]
+all = [
+    "google-genai>=0.3.0",
+    "pandas>=2.0",
+    "tiktoken>=0.5",
+    "networkx>=3.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["syringe*"]
+
+[tool.pytest.ini_options]
+testpaths = ["syringe/tests"]

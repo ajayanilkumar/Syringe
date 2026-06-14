@@ -1,0 +1,174 @@
+"""Core data structures for Syringe's three-tier session memory.
+
+Tier 3 -> ArtifactNode (raw tool outputs)
+Tier 2 -> TurnNode    (tool-execution metadata)
+Tier 1 -> TopicCluster (rolling topical summaries)
+
+The output of ``Syringe.draw()`` is a ``Dose`` (the assembled context).
+"""
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Any, Dict, List, Optional, Set
+from uuid import uuid4
+
+import numpy as np
+
+
+class ArtifactType(Enum):
+    DATAFRAME = "dataframe"
+    SQL_QUERY = "sql_query"
+    CODE_OUTPUT = "code_output"
+    DOCUMENT = "document"
+    IMAGE = "image"
+    JSON_DATA = "json_data"
+    PLOT = "plot"
+    RAW_TEXT = "raw_text"
+
+
+@dataclass
+class ArtifactNode:
+    """Tier 3: a raw tool output with schema and a compact fallback repr."""
+
+    artifact_id: str
+    turn_id: int
+    tool_name: str
+    tool_params: Dict[str, Any]
+    artifact_type: ArtifactType
+    raw_content: Any
+    schema: Optional[Dict] = None
+    row_count: Optional[int] = None
+    content_hash: str = ""
+    created_at: datetime = field(default_factory=datetime.now)
+    compact_repr: str = ""
+    derived_from: Optional[List[str]] = None
+
+    def __post_init__(self):
+        if not self.content_hash:
+            self.content_hash = self._compute_hash()
+        if not self.compact_repr:
+            self.compact_repr = self._compute_compact_repr()
+
+    @staticmethod
+    def new_id(turn_id: int, tool_name: str) -> str:
+        return f"art_{turn_id}_{tool_name}_{uuid4().hex[:6]}"
+
+    def _compute_hash(self) -> str:
+        try:
+            content_str = str(self.raw_content)
+            return hashlib.sha256(content_str.encode()).hexdigest()[:16]
+        except Exception:
+            return hashlib.sha256(str(id(self.raw_content)).encode()).hexdigest()[:16]
+
+    def _compute_compact_repr(self) -> str:
+        """Fallback compact repr. Domain protocols should override this."""
+        if self.artifact_type == ArtifactType.DATAFRAME:
+            cols = len((self.schema or {}).get("columns", []))
+            return f"DataFrame({self.row_count}x{cols})"
+        if self.artifact_type == ArtifactType.SQL_QUERY:
+            sql = str(self.raw_content)
+            return f"SQL: {sql[:200]}..." if len(sql) > 200 else f"SQL: {sql}"
+        content_str = str(self.raw_content)
+        return content_str[:300] + "..." if len(content_str) > 300 else content_str
+
+
+@dataclass
+class ToolCallRecord:
+    tool_name: str
+    parameters: Dict[str, Any]
+    result_summary: str = ""
+    artifact_id: Optional[str] = None
+    execution_time_ms: int = 0
+    success: bool = True
+    error_message: Optional[str] = None
+
+
+@dataclass
+class TurnNode:
+    """Tier 2: one conversational turn with its tool executions."""
+
+    turn_id: int
+    user_query: str
+    user_query_embedding: Optional[np.ndarray] = None
+    tool_calls: List[ToolCallRecord] = field(default_factory=list)
+    artifact_ids: List[str] = field(default_factory=list)
+    agent_response: str = ""
+    turn_summary: str = ""
+    intent_tags: List[str] = field(default_factory=list)
+    references: List[int] = field(default_factory=list)
+    referenced_artifact_ids: List[str] = field(default_factory=list)
+    cluster_id: Optional[str] = None
+    created_at: datetime = field(default_factory=datetime.now)
+    token_count: int = 0
+
+
+@dataclass
+class TopicCluster:
+    """Tier 1: a dynamic semantic cluster of turns with a rolling summary."""
+
+    cluster_id: str
+    label: str
+    turn_ids: List[int] = field(default_factory=list)
+    centroid: Optional[np.ndarray] = None
+    summary: str = ""
+    key_artifact_ids: List[str] = field(default_factory=list)
+    last_updated: datetime = field(default_factory=datetime.now)
+    turn_count: int = 0
+    importance_score: float = 1.0
+
+    def update_centroid(self, new_embedding: np.ndarray):
+        if self.centroid is None:
+            self.centroid = new_embedding.copy()
+        else:
+            self.centroid = (
+                self.centroid * self.turn_count + new_embedding
+            ) / (self.turn_count + 1)
+        self.turn_count += 1
+        self.last_updated = datetime.now()
+
+
+@dataclass
+class Reference:
+    """A detected reference from the current query to past context."""
+
+    ref_type: str  # "explicit_pattern" | "semantic" | "entity_overlap" | "recency"
+    turn_id: Optional[int] = None
+    artifact_id: Optional[str] = None
+    cluster_id: Optional[str] = None
+    score: float = 0.0
+    pattern: Optional[str] = None
+    entities: Optional[Set[str]] = None
+
+
+@dataclass
+class Dose:
+    """The assembled context produced by ``Syringe.draw()``.
+
+    Renamed from ``AssembledContext`` in the design spec.
+    """
+
+    sections: Dict[str, str] = field(default_factory=dict)
+    total_tokens: int = 0
+    referenced_turn_ids: List[int] = field(default_factory=list)
+    referenced_artifact_ids: List[str] = field(default_factory=list)
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def add_section(self, name: str, content: str, token_count: int = 0):
+        self.sections[name] = content
+        self.total_tokens += token_count
+
+    def to_string(self) -> str:
+        parts = []
+        section_order = [
+            ("session_overview", "## Session Context"),
+            ("referenced_turns", "## Relevant Past Interactions"),
+            ("referenced_artifacts", "## Referenced Data & Artifacts"),
+            ("recent_context", "## Recent Context"),
+        ]
+        for key, header in section_order:
+            if key in self.sections and self.sections[key].strip():
+                parts.append(f"{header}\n{self.sections[key]}")
+        return "\n\n".join(parts)

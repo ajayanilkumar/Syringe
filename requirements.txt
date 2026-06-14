@@ -1,0 +1,17 @@
+# Core
+numpy>=1.24
+
+# Gemini provider (primary)
+google-genai>=0.3.0
+
+# Data analytics protocol
+pandas>=2.0
+
+# Accurate token counting
+tiktoken>=0.5
+
+# Graph export / visualization (optional)
+networkx>=3.0
+
+# Tests
+pytest>=7.0

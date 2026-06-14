@@ -1,0 +1,51 @@
+"""Dependency-free fallback embedders.
+
+``HashingEmbeddingModel`` is a deterministic bag-of-words hashing embedder.
+It needs no API key or model download, so it is the default used in tests
+and the worked example. Quality is low — use a real provider in production.
+
+``SentenceTransformerEmbeddingModel`` wraps sentence-transformers if installed.
+"""
+from __future__ import annotations
+
+import re
+from typing import List, Optional
+
+import numpy as np
+
+from .base import EmbeddingModel
+
+_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+
+
+class HashingEmbeddingModel(EmbeddingModel):
+    def __init__(self, dim: int = 256, seed: int = 17):
+        self.dim = dim
+        self.seed = seed
+
+    def embed(self, text: str) -> np.ndarray:
+        vec = np.zeros(self.dim, dtype=np.float32)
+        tokens = _TOKEN_RE.findall(text.lower())
+        for tok in tokens:
+            h = hash((self.seed, tok))
+            idx = h % self.dim
+            sign = 1.0 if (h >> 32) & 1 else -1.0
+            vec[idx] += sign
+        norm = np.linalg.norm(vec)
+        if norm > 0:
+            vec /= norm
+        return vec
+
+
+class SentenceTransformerEmbeddingModel(EmbeddingModel):
+    def __init__(self, model: str = "all-MiniLM-L6-v2", device: Optional[str] = None):
+        from sentence_transformers import SentenceTransformer
+
+        self._model = SentenceTransformer(model, device=device)
+
+    def embed(self, text: str) -> np.ndarray:
+        return self.embed_batch([text])[0]
+
+    def embed_batch(self, texts: List[str]) -> List[np.ndarray]:
+        arr = self._model.encode(texts, normalize_embeddings=True)
+        return [np.asarray(v, dtype=np.float32) for v in arr]

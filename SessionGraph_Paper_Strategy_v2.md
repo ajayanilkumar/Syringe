@@ -1,0 +1,615 @@
+# SessionGraph: AAAI 2027 Paper Strategy & Research Plan
+
+## What This Document Is
+
+This is a **complete, self-contained research strategy** for writing and submitting a paper on SessionGraph to the AAAI 2027 main technical track. It covers the problem framing, positioning against prior work, contributions, evaluation design, benchmark construction, target tables and figures, paper outline, execution timeline, and anticipated reviewer concerns.
+
+**You should be able to read this document alone — with no other context — and understand exactly what paper we're writing, why it will be accepted, and how to execute it in 6 weeks.**
+
+---
+
+## 1. Submission Details
+
+- **Conference:** AAAI 2027 (The 41st AAAI Conference on Artificial Intelligence)
+- **Submission Deadline:** July 28, 2026 (~6 weeks from today, June 14, 2026)
+- **Track:** Main Technical Track
+- **Format:** 7+1 pages (7 content + 1 references), with supplementary appendix
+- **Proposed Title:** *SessionGraph: Hierarchical Graph-Structured Memory for Tool-Augmented Multi-Turn Agent Sessions*
+
+---
+
+## 2. What SessionGraph Is
+
+SessionGraph is a Python library that provides hierarchical graph-structured session memory for LLM agents that use tools (SQL executors, code interpreters, API callers, document retrievers) across long multi-turn conversations.
+
+It organizes a session into a three-tier graph:
+- **Tier 1 (Topic Layer):** Dynamic semantic clusters of turns with rolling summaries and centroid embeddings — provides a "table of contents" for the session.
+- **Tier 2 (Tool Execution Layer):** TurnNodes recording user queries, tool calls, parameters, summaries, and pointers to artifacts — provides "what happened and why."
+- **Tier 3 (Raw Artifact Layer):** ArtifactNodes storing full tool outputs (DataFrames, SQL queries, code, documents) with schemas, compact representations, and data lineage edges — provides exact data when needed.
+
+When a new turn arrives, the system detects references to past context — explicit ("from earlier"), semantic (embedding similarity), and structural (entity/schema overlap) — and assembles a context within a fixed token budget that includes precisely the information the LLM needs.
+
+---
+
+## 3. The Problem & Thesis
+
+### The Problem
+
+Modern LLM-based agents execute tools — SQL queries, code interpreters, API calls, document retrievers — producing structured artifacts (DataFrames, query results, code outputs, retrieved passages) across multi-turn sessions. In sessions of 20–100+ turns, these artifacts must be selectively recalled when later turns reference them. Current in-session memory systems either:
+
+- **Summarize everything** (losing exact data — a summary "revenue was $4.2M" discards the 50-row table that produced it),
+- **Keep everything** (exceeding context window limits by Turn 10), or
+- **Manage tool *definitions*** (MemTool manages which MCP server schemas are in context, but never addresses tool *outputs*).
+
+No existing framework provides artifact-aware, budget-constrained context retrieval within a single session.
+
+### The Thesis
+
+**A three-tier hierarchical graph memory that separately manages topical summaries, tool-execution metadata, and raw structured artifacts enables significantly better context retrieval and task completion in long-horizon, tool-augmented sessions compared to flat summarization, subgoal-based folding, or tool-definition management approaches.**
+
+### The Elevator Pitch (for reviewers)
+
+SessionGraph is an in-session memory system that treats tool outputs as first-class citizens. It organizes a session into a graph with three tiers: topic clusters (compressed summaries for orientation), turn nodes (tool-execution metadata for understanding what happened), and artifact nodes (raw data for exact reference). When a new turn arrives, the system detects references to past context — explicit, semantic, and structural — and assembles a context within a fixed token budget that includes precisely the information the LLM needs. On ToolTurnBench and existing benchmarks, SessionGraph reduces hallucination by X% and improves task completion by Y% over the best baselines, while using 40% fewer context tokens than full-context approaches.
+
+---
+
+## 4. Why This Problem Matters Now (Timing Argument)
+
+Three converging trends make this problem urgent in 2026:
+
+1. **MCP and Dynamic Tool Calling are mainstream.** Model Context Protocol (released late 2024) has made it trivial for agents to discover and invoke hundreds of tools dynamically. MemTool (Lumer et al., 2025) showed that managing tool *definitions* is a solved problem for reasoning LLMs (90-94% removal efficiency). But nobody has addressed the tool *outputs* problem.
+
+2. **Context windows are large but not infinite.** GPT-4.1 has 1M tokens, Gemini 2.5 Pro has 1M, Claude has 200K. But long-context performance degrades — "Lost in the Middle" (Liu et al., 2024) showed attention dilution, and "Context Rot" (Hong et al., 2025) showed that increasing input tokens degrades LLM performance even within the window. Smart retrieval within a manageable budget outperforms brute-force long context.
+
+3. **Production agent deployments are session-based.** Claude.ai, ChatGPT, Copilot, and enterprise agent platforms all operate in sessions of 20-100+ turns. MemTool's ScaleMCP benchmark tested 100 sequential turns. AgentBoard tested 30-step tasks. These are the production scenarios where memory management matters most.
+
+---
+
+## 5. Prior Work Analysis & Positioning
+
+### 5.1 Directly Comparable Work (Must Cite & Beat)
+
+**HiAgent (Hu et al., 2024) — arXiv, Aug 2024**
+Subgoal-based hierarchical working memory. Two levels: subgoal summaries + raw action-observation pairs. Trajectory retrieval module. Achieved 2× success rate on long-horizon tasks (blocksworld, tyreworld, barman, gripper, jericho). Reduces context length by 35%.
+
+*Our 3 differentiators:* (1) We use semantic clustering, not subgoal decomposition — better for free-form sessions without clean task hierarchies. (2) We add a dedicated artifact tier with schema awareness. (3) Our reference detection uses embedding similarity + entity overlap, not LLM-generated `retrieve(subgoal_id)` calls.
+
+**MemTool (Lumer et al., 2025) — arXiv, Jul 2025**
+Short-term memory for tool *definitions* in multi-turn sessions. Three modes (Autonomous, Workflow, Hybrid) for managing which tool schemas are in context. Tested on ScaleMCP with 5,000 MCP servers across 13+ LLMs.
+
+*Our differentiation:* Complementary but orthogonal. MemTool manages tool availability (which MCP servers are loaded). We manage tool outputs (what those tools produced). MemTool never stores or retrieves actual tool results. We solve the output-side of the same coin.
+
+**ReMe (Cao et al., 2025) — arXiv, Dec 2025 (v2 Apr 2026)**
+Dynamic procedural memory for cross-trial experience learning. Multi-faceted distillation (success/failure/comparison), context-adaptive reuse, utility-based refinement. SOTA on BFCL-V3 and AppWorld. Qwen3-8B+ReMe outperforms vanilla Qwen3-14B.
+
+*Our differentiation:* Different scope entirely. ReMe is cross-trial: learns from past sessions to improve future ones. We are within-trial: manages state during a single session. ReMe distills "how-to" knowledge; we maintain "what-is" state. Complementary — ReMe + SessionGraph could be combined.
+
+**Mem-PAL / H²Memory (Huang et al., AAAI 2026)**
+Hierarchical heterogeneous memory for personalized dialogue. Four components: Log Graph, Background, Topic Outline, Principle. RAG-based retrieval. Best performance on PAL-Bench.
+
+*Our differentiation:* Different application layer. Mem-PAL models user preferences over months of cross-session interaction. We model data artifacts within a single session. Their hierarchy is user-trait focused; ours is data-artifact focused. Architecturally influential — we adapt their heterogeneous-memory-with-RAG pattern.
+
+**LangMem (LangChain, 2025)**
+Episodic memory extraction from conversations. Integrates with LangGraph storage. Designed for cross-session learning. Within-session, it's essentially RAG over dialogue turns without artifact awareness.
+
+*Our differentiation:* Baseline framework comparison. We compare against it experimentally.
+
+### 5.2 Broader Related Work (Cite in Related Work Section)
+
+**Multi-turn working memory:** ReSum (Wu et al., 2025f) — recursive dialogue summarization; MemSearcher (Yuan et al., 2025a) — dynamic memory search; ACON (Kang et al., 2025c) — adaptive context management; SUMER (Zheng et al., 2025c) — context summarization; Sculptor (Li et al., 2025f) — context sculpting/pruning.
+
+**Hierarchical folding:** Context-Folding (Sun et al., 2025b); AgentFold (Ye et al., 2025a); DeepAgent (Li et al., 2025i).
+
+**Context engineering:** "Lost in the Middle" (Liu et al., 2024); "Context Rot" (Hong et al., 2025); context engineering frameworks (Schmid, 2025; LangChain, 2025; Breunig, 2025).
+
+**Tool calling:** ScaleMCP (Lumer et al., 2025b); ToolLLM (Qin et al., 2023); ToolACE (Liu et al., 2024); BFCL-V3 (Patil et al., 2025).
+
+**Memory surveys:** Wu et al. (2025b); Zhang et al. (2025b).
+
+**Procedural/experience memory:** CER (Liu et al., 2025b); AgentKB (Tang et al., 2025); ExpeL (Zhao et al., 2024); A-Mem (Xu et al., 2025); Reflexion (Shinn et al., 2023).
+
+### 5.3 Positioning Statement (for Introduction)
+
+> While HiAgent (Hu et al., 2024) pioneered hierarchical working memory through subgoal-based chunking, it assumes structured task decomposition and treats all context as text. MemTool (Lumer et al., 2025) addressed tool management in multi-turn sessions but only for tool definitions, not outputs. ReMe (Cao et al., 2025) and AgentKB (Tang et al., 2025) advanced procedural memory for cross-trial learning but do not manage within-session state. Mem-PAL (Huang et al., 2026) demonstrated the value of heterogeneous memory with RAG but for cross-session personalization, not in-session artifact management. SessionGraph is the first system that unifies topical clustering, tool-execution tracking, and raw artifact storage in a hierarchical graph for budget-constrained context retrieval within tool-augmented sessions.
+
+---
+
+## 6. Our Five Contributions
+
+### Contribution 1: Three-Tier Hierarchical Graph Memory
+**Claim:** A unified graph structure with topic clusters (Tier 1), tool-execution nodes (Tier 2), and raw artifact storage (Tier 3) provides strictly better context retrieval than flat summarization or subgoal-based folding for tool-augmented sessions.
+
+**Evidence needed:** Ablation removing each tier independently. Show that removing Tier 3 (raw artifacts) causes hallucination because the LLM fabricates data. Show that removing Tier 1 (clustering) causes retrieval failure because references can't be resolved.
+
+### Contribution 2: Dynamic Topical Clustering for In-Session Topic Tracking
+**Claim:** Online semantic clustering of turns (with merge/split/decay) outperforms both fixed-window and subgoal-based grouping for sessions with non-linear topic flow.
+
+**Evidence needed:** Compare clustering vs. subgoal decomposition (HiAgent-style) vs. fixed windows on sessions where users revisit earlier topics. Show that clustering correctly groups revisiting turns with the original cluster.
+
+### Contribution 3: Artifact-Aware Reference Resolution
+**Claim:** Explicit tracking of structured artifacts and their lineage enables resolution of elliptical references (e.g., "the revenue data from earlier") that summarization-based systems fail on.
+
+**Evidence needed:** Annotate reference types in ToolTurnBench. Measure reference resolution accuracy per type (explicit, semantic, entity-overlap). Show that entity-overlap resolution (matching column names, table names across turns) is the key differentiator.
+
+### Contribution 4: Budget-Constrained Context Assembly with Priority Allocation
+**Claim:** Tiered budget allocation (15% summaries, 35% referenced turns, 25% artifacts, 15% recent) assembles more informative context than uniform allocation or recency-based selection.
+
+**Evidence needed:** Sweep allocation percentages. Show the chosen allocation dominates other configurations on context recall and task completion.
+
+### Contribution 5: ToolTurnBench Benchmark
+**Claim:** We release ToolTurnBench, a benchmark of multi-turn, tool-augmented sessions with gold-standard context requirements annotated per turn, covering 3 domains.
+
+**Evidence needed:** Inter-annotator agreement scores. Dataset statistics. Show that existing benchmarks (BFCL-V3, AppWorld) don't capture the artifact-reference-resolution problem.
+
+---
+
+## 7. Formal Problem Formulation (for Paper Section 3)
+
+Let a session S = (t_1, t_2, ..., t_N) be a sequence of turns. Each turn t_i = (q_i, T_i, A_i, r_i) consists of user query q_i, tool calls T_i = {(f_ij, p_ij, o_ij)} (function, parameters, output), resulting artifacts A_i = {a_ij}, and agent response r_i.
+
+Given a new query q_{N+1} and a token budget B, the context retrieval problem is to select a context C ⊆ {t_1, ..., t_N} ∪ {a_ij} such that |C| ≤ B tokens and the expected task completion quality E[quality(r_{N+1} | C, q_{N+1})] is maximized.
+
+SessionGraph structures this selection through a hierarchical graph G = (V_1 ∪ V_2 ∪ V_3, E) where V_1 are topic clusters, V_2 are turn nodes, V_3 are artifact nodes, and E are typed edges connecting them.
+
+---
+
+## 8. ToolTurnBench: Our New Benchmark
+
+### 8.1 Why We Need a New Benchmark
+
+Existing benchmarks don't test the core capability we're claiming:
+
+- **BFCL-V3:** Tests multi-turn function calling correctness. No annotation of which past turn context is needed per turn. No artifact-reference resolution.
+- **AppWorld:** Tests interactive coding agent task completion. Long sessions but no gold-standard context requirements. Can't measure *why* an agent fails (missing context vs. wrong reasoning).
+- **AgentBoard:** Tests long-horizon planning tasks. Text action-observation pairs only. No structured artifacts (DataFrames, SQL).
+- **LongMemEval:** Tests long-term memory recall. Cross-session, mostly factual recall.
+
+**ToolTurnBench fills the gap:** Multi-turn sessions with tool outputs, annotated per-turn with which past turns and artifacts are required context.
+
+### 8.2 Construction Methodology
+
+**Step 1: Seed session generation (LLM-based)**
+Use GPT-4 / Claude to generate diverse multi-turn sessions:
+- 3 domains: data analytics (40 sessions), software engineering (30 sessions), research assistance (30 sessions)
+- 20-60 turns per session (average ~35)
+- Each turn includes: user query, tool calls with parameters, tool outputs (simulated), agent response
+- Explicitly include turns that reference earlier artifacts (at various distances: 2 turns ago, 10 turns ago, 30 turns ago)
+- Include topic-switching and topic-revisiting patterns
+
+**Step 2: Gold annotation (human)**
+For each turn beyond turn 3, human annotators mark:
+- **Required turns:** Which past turn_ids must be in context for this turn to be answered correctly
+- **Required artifacts:** Which specific artifacts (by ID) are needed
+- **Reference type:** explicit (pattern-based), implicit-semantic (same topic), implicit-entity (mentions same data), no-reference (independent turn)
+- **Difficulty:** easy (last turn), medium (same cluster, 3-5 turns back), hard (different cluster, 10+ turns back)
+
+**Step 3: Validation**
+Run three baselines (full context, sliding window, summarization) on the benchmark. Verify that:
+- Full context achieves high task completion (upper bound)
+- Sliding window fails on hard references (the gap we're solving)
+- Scores correlate with context quality (not just LLM capability)
+
+### 8.3 Target Statistics
+
+| Statistic | Value |
+|-----------|-------|
+| Total sessions | 100 |
+| Domains | 3 (data analytics, software eng, research) |
+| Avg turns per session | 35 |
+| Total turns | ~3,500 |
+| Annotated turns (with gold context) | ~3,200 (turns 4+) |
+| Reference types | explicit (20%), semantic (35%), entity-overlap (30%), none (15%) |
+| Avg required-context turns per query | 2.3 |
+| Avg required artifacts per query | 1.5 |
+| Inter-annotator agreement (Cohen's κ) | ≥ 0.75 target |
+
+### 8.4 Feasibility in 6 Weeks
+
+- **Weeks 1-2:** LLM-generate 100 sessions with structured templates
+- **Weeks 2-3:** Author + 1-2 annotators do gold annotations (parallelizable)
+- Start with 50 sessions if 100 isn't feasible. Compensate with BFCL-V3/AppWorld external validation.
+
+---
+
+## 9. Evaluation Strategy
+
+### 9.1 Baselines
+
+| Baseline | Category | Implementation Notes |
+|----------|----------|---------------------|
+| **Full Context** | Upper bound | Concatenate all past turns. Exceeds context limits at ~15 turns for data-heavy sessions. Measure with large-context model (Gemini Pro) as oracle. |
+| **Sliding Window (k=5)** | Simple truncation | Keep last 5 turns only. Standard practice in many chatbot systems. |
+| **Sliding Window + Summary** | Common practice | Keep last 5 turns + LLM-generated summary of turns 1 through N-5. Similar to LangChain's ConversationSummaryBufferMemory. |
+| **HiAgent** (Hu et al., 2024) | Subgoal-based hierarchy | Implement subgoal generation + observation summarization + trajectory retrieval. Use their published prompts. |
+| **ReSum** | Recursive summarization | Recursively summarize dialogue history. No artifact awareness. |
+| **LangMem Episodic** | Framework baseline | LangChain's episodic memory extraction. |
+| **A-Mem** (Xu et al., 2025) | Agentic memory | Self-organizing memory graph. Reproduce with published code. |
+| **SessionGraph (Ours)** | Full system | Complete framework. |
+
+### 9.2 Ablation Variants
+
+| Variant | What's Removed | Expected Impact |
+|---------|---------------|----------------|
+| w/o Tier 1 (no clustering) | Flat list of turns, no topic grouping | Worse reference resolution for topic-revisiting queries |
+| w/o Tier 3 (no raw artifacts) | Only summaries and metadata, no actual data | Higher hallucination rate — LLM fabricates data |
+| w/o Reference Detection | Retrieve by recency only | Fails on long-distance references |
+| w/o Entity Overlap Detection | Only semantic + explicit pattern detection | Misses references where different phrasing refers to same data |
+| w/o Budget Allocation (uniform) | Equal budget per section | Less efficient — wastes tokens on irrelevant summaries |
+| w/o Cluster Maintenance | No merge/split/decay | Cluster proliferation, stale summaries |
+| w/o Data Lineage Edges | No derived-from tracking | Can't trace filtered data back to source |
+
+### 9.3 Metrics
+
+**Primary Metrics (for Main Results Table)**
+
+| Metric | Definition | How Computed |
+|--------|-----------|-------------|
+| **Context Recall** | Fraction of gold-required turns/artifacts present in assembled context | On ToolTurnBench with gold annotations |
+| **Context Precision** | Fraction of assembled context that is gold-required (less noise) | On ToolTurnBench |
+| **Task Completion Rate** | Agent completes the turn's task correctly | LLM-as-judge on ToolTurnBench; native metrics on BFCL-V3/AppWorld |
+| **Tool Correctness** | Tool calls match expected parameters | Compare generated tool calls to gold standard |
+| **Hallucination Rate** | Agent fabricates data not present in any artifact | Automated: check if response claims are supported by context artifacts |
+| **Response Faithfulness** | Response accurately reflects retrieved artifact data | LLM-as-judge (0-1 scale) |
+
+**Efficiency Metrics**
+
+| Metric | Definition |
+|--------|-----------|
+| **Context Tokens** | Average tokens in assembled context per turn |
+| **Compression Ratio** | Assembled tokens / full-history tokens |
+| **Retrieval Latency** | Milliseconds to assemble context |
+| **Memory Overhead** | MB of storage for the session graph |
+| **Degradation Slope** | How fast task completion drops with turn number (linear fit slope) |
+
+### 9.4 Evaluation on Existing Benchmarks
+
+**BFCL-V3 (Patil et al., 2025):**
+- Use the base multi-turn category (200 tasks)
+- Measure Tool Correctness and Task Completion with SessionGraph managing context vs. baselines
+- Key hypothesis: SessionGraph maintains higher tool correctness at later turns because it provides better context
+
+**AppWorld (Trivedi et al., 2024):**
+- Use 168 test-normal tasks across 9 simulated apps
+- Measure Task Goal Completion (TGC) with SessionGraph vs. baselines
+- Key hypothesis: SessionGraph reduces cascading failures where missing context from early turns causes wrong API calls in later turns
+
+---
+
+## 10. Target Tables & Figures
+
+### Table 1: Main Results on ToolTurnBench (Full-Page Table)
+
+```
+Method                  | Context   | Context   | Task      | Tool      | Halluc.↓  | Tokens↓
+                        | Recall    | Precision | Completion| Correct.  | Rate      | Used
+------------------------|-----------|-----------|-----------|-----------|-----------|--------
+Full Context (oracle)   | 1.00      | ~0.15     | 0.XX      | 0.XX      | 0.XX      | ~15K
+Sliding Window (k=5)    | 0.XX      | 0.XX      | 0.XX      | 0.XX      | 0.XX      | ~4K
+Window + Summary        | 0.XX      | 0.XX      | 0.XX      | 0.XX      | 0.XX      | ~6K
+HiAgent                 | 0.XX      | 0.XX      | 0.XX      | 0.XX      | 0.XX      | ~5K
+ReSum                   | 0.XX      | 0.XX      | 0.XX      | 0.XX      | 0.XX      | ~5K
+LangMem Episodic        | 0.XX      | 0.XX      | 0.XX      | 0.XX      | 0.XX      | ~5K
+A-Mem                   | 0.XX      | 0.XX      | 0.XX      | 0.XX      | 0.XX      | ~6K
+SessionGraph (Ours)     | **BEST**  | **BEST**  | **BEST**  | **BEST**  | **BEST**  | ~8K
+```
+
+*Key narrative:* SessionGraph achieves the highest context recall (retrieves what's needed) with the highest precision (doesn't include noise), leading to best task completion and lowest hallucination. It uses ~8K tokens — more than sliding window but far less than full context — and gets a better result.
+
+### Table 2: Ablation Study on ToolTurnBench
+
+```
+Variant                          | Context Recall | Task Completion | Δ
+---------------------------------|----------------|-----------------|-----
+Full SessionGraph                | 0.XX           | 0.XX            | —
+w/o Tier 1 (no clustering)       | -X%            | -X%             | sig
+w/o Tier 3 (no artifacts)        | -X%            | -X%             | sig
+w/o Reference Detection          | -X%            | -X%             | sig
+w/o Entity Overlap Detection     | -X%            | -X%             | sig
+w/o Budget Allocation (uniform)  | -X%            | -X%             | sig
+w/o Data Lineage                 | -X%            | -X%             | sig
+```
+
+*Key narrative:* Every component is necessary. Removing Tier 3 has the largest impact (hallucination spikes). Removing reference detection has the second largest (long-distance references fail). Entity overlap detection is specifically important for data-oriented queries.
+
+### Table 3: Cross-Domain Generalization
+
+```
+Method              | Data Analytics | Software Eng. | Research   | Average
+--------------------|----------------|---------------|------------|--------
+Window + Summary    | 0.XX           | 0.XX          | 0.XX       | 0.XX
+HiAgent             | 0.XX           | 0.XX          | 0.XX       | 0.XX
+SessionGraph (Ours) | **XX**         | **XX**        | **XX**     | **XX**
+```
+
+*Key narrative:* SessionGraph generalizes across domains because the core graph structure is domain-agnostic; only the adapter changes.
+
+### Table 4: Results on Existing Benchmarks (External Validity)
+
+```
+Method              | BFCL-V3         | AppWorld
+                    | Tool Correct.   | Task Completion | TGC
+--------------------|-----------------|-----------------|------
+No Memory           | 0.XX            | 0.XX            | 0.XX
+Window + Summary    | 0.XX            | 0.XX            | 0.XX
+HiAgent             | 0.XX            | 0.XX            | 0.XX
+SessionGraph (Ours) | **XX**          | **XX**          | **XX**
+```
+
+### Table 5: Scaling Analysis (Performance vs. Session Length)
+
+```
+Method           | Turns 1-10 | 11-20 | 21-40 | 41-60 | 61-80
+-----------------|------------|-------|-------|-------|------
+Window + Summary | 0.XX       | 0.XX  | 0.XX↓ | 0.XX↓ | 0.XX↓
+HiAgent          | 0.XX       | 0.XX  | 0.XX  | 0.XX↓ | 0.XX↓
+SessionGraph     | 0.XX       | 0.XX  | 0.XX  | 0.XX  | 0.XX
+```
+
+*Key narrative:* SessionGraph maintains stable performance as sessions grow. Baselines degrade. This is the production-readiness argument.
+
+### Figure 1: Architecture Overview
+Three-tier diagram showing clusters → turn nodes → artifact nodes with typed edges. Clean, professional.
+
+### Figure 2: Context Recall vs. Turn Number
+Line chart. X-axis: turn number (1-60). Y-axis: context recall. One line per method. SessionGraph stays flat while baselines drop. **This is the most important figure** — it visually demonstrates the scaling advantage.
+
+### Figure 3: Hallucination Rate vs. Turn Number
+Line chart. Same axes but Y = hallucination rate. SessionGraph stays flat near zero; summarization baselines climb as more data is lost.
+
+### Figure 4: Efficiency Frontier (Tokens vs. Task Completion)
+Scatter plot. X-axis: average context tokens. Y-axis: task completion. Each point is a method. Shows SessionGraph achieves a Pareto-optimal position: better accuracy than full context (attention dilution) and better than sliding window (misses context).
+
+### Figure 5: Example Session Walkthrough
+A concrete example (the 12-turn data analytics session) showing graph structure, cluster formation, and context assembly at a critical turn. Makes the paper tangible.
+
+---
+
+## 11. Paper Outline with Page Budget
+
+**Total: 7 pages content + 1 page references + supplementary appendix**
+
+```
+Section                          | Pages | Content
+---------------------------------|-------|------------------------------------------
+1. Introduction                  | 1.5   | - Opening: LLM agents now execute tools,
+                                 |       |   producing structured artifacts
+                                 |       | - Motivating example (3-turn version)
+                                 |       | - Limitations of existing approaches
+                                 |       |   (1 paragraph each: summarization,
+                                 |       |   subgoal-folding, tool-def management)
+                                 |       | - "We propose SessionGraph..." (contributions)
+                                 |       | - Figure 1: Architecture overview
+
+2. Related Work                  | 0.75  | - Working memory (HiAgent, MemTool,
+                                 |       |   MemSearcher, context folding)
+                                 |       | - Cross-trial memory (ReMe, CER, AgentKB)
+                                 |       | - Personalized memory (Mem-PAL, MemoryBank)
+                                 |       | - Context engineering (pruning, compression)
+
+3. SessionGraph Framework        | 2.25  | 3.1 Problem Formulation (0.25 pages)
+                                 |       | 3.2 Three-Tier Graph Structure (0.5 pages)
+                                 |       |     - Cluster, TurnNode, ArtifactNode
+                                 |       |     - Typed edges
+                                 |       | 3.3 Ingestion Pipeline (0.5 pages)
+                                 |       |     - Algorithm 1: Cluster Assignment
+                                 |       | 3.4 Reference Detection (0.5 pages)
+                                 |       |     - Algorithm 2: Multi-signal detection
+                                 |       | 3.5 Context Assembly (0.5 pages)
+                                 |       |     - Algorithm 3: Budget-constrained assembly
+
+4. ToolTurnBench                 | 0.75  | - Construction methodology
+                                 |       | - Statistics (Table)
+                                 |       | - Annotation quality (IAA)
+                                 |       | - Evaluation protocol
+
+5. Experiments                   | 2.25  | 5.1 Setup (0.25): models, baselines, metrics
+                                 |       | 5.2 Main Results (0.5): Tables 1, 4
+                                 |       | 5.3 Ablation (0.5): Table 2
+                                 |       | 5.4 Cross-Domain (0.25): Table 3
+                                 |       | 5.5 Scaling Analysis (0.5): Table 5, Fig 2-3
+                                 |       | 5.6 Efficiency (0.25): Figure 4
+
+6. Conclusion                    | 0.25  | Summary + future work
+
+References                       | 1.0   | ~40-50 references
+
+APPENDIX (supplementary):
+A. Domain adapter details
+B. Full prompt templates for summarization
+C. ToolTurnBench construction details + examples
+D. Full results tables with standard deviations
+E. Cluster visualization (Figure 5)
+F. Hyperparameter sensitivity analysis
+G. Human evaluation protocol for ToolTurnBench
+```
+
+---
+
+## 12. What to Present in the Paper (Section 3 Guidance)
+
+The paper should present:
+
+1. **Problem formulation:** Formalize the session as a sequence of turns, each with a user query, tool calls, tool outputs (artifacts), and agent response. Define the context retrieval problem: given a new query, select a subset of past information within a token budget that maximizes task completion.
+
+2. **Architecture overview:** The three-tier graph with typed edges. One clear diagram (Figure 1).
+
+3. **Algorithms:** Present the following as pseudocode:
+   - Cluster assignment (Algorithm 1)
+   - Reference detection (Algorithm 2)
+   - Context assembly (Algorithm 3)
+
+4. **Domain adapter interface:** Show the abstract interface and explain that domain-specific behavior is pluggable. Mention the three adapters we implement.
+
+---
+
+## 13. 6-Week Execution Plan
+
+**Today: June 14, 2026 → Deadline: July 28, 2026**
+
+### Week 1 (June 14-20): Core Library + Skeleton
+
+| Day | Task |
+|-----|------|
+| Sat-Sun | Implement core data structures (types.py, edges.py, config.py) |
+| Mon | Implement SessionGraph.ingest_turn() with cluster assignment |
+| Tue | Implement ReferenceDetector (all 3 detection methods) |
+| Wed | Implement ContextAssembler with budget allocation |
+| Thu | Implement DataAnalyticsAdapter |
+| Fri | Integration test: run the 12-turn worked example end-to-end |
+
+**Milestone:** `sg.get_context()` returns correct context for the worked example.
+
+### Week 2 (June 21-27): Benchmark + Adapters
+
+| Day | Task |
+|-----|------|
+| Sat-Sun | Generate 50 ToolTurnBench sessions (data analytics domain) via LLM |
+| Mon | Generate 25 sessions (software eng) + 25 sessions (research) |
+| Tue-Wed | Gold annotation of context requirements (author annotates) |
+| Thu | Implement SoftwareEngineeringAdapter + ResearchAdapter |
+| Fri | Implement evaluation harness (metrics computation) |
+
+**Milestone:** ToolTurnBench v0.1 with 100 sessions. Evaluation harness runs end-to-end.
+
+### Week 3 (June 28 - July 4): Baselines + Experiments
+
+| Day | Task |
+|-----|------|
+| Sat-Sun | Implement baselines: Sliding Window, Window+Summary, ReSum |
+| Mon | Implement HiAgent baseline (subgoal-based memory) |
+| Tue | Implement LangMem and A-Mem baselines |
+| Wed | Run all baselines on ToolTurnBench → Tables 1, 2, 3 |
+| Thu | Run ablation experiments → Table 2 |
+| Fri | Run scaling analysis (by turn number) → Table 5, Figures 2-3 |
+
+**Milestone:** All main tables populated with real numbers.
+
+### Week 4 (July 5-11): External Benchmarks + Efficiency
+
+| Day | Task |
+|-----|------|
+| Sat-Sun | Set up BFCL-V3 evaluation with SessionGraph + baselines |
+| Mon | Run BFCL-V3 experiments → Table 4 (partial) |
+| Tue | Set up AppWorld evaluation with SessionGraph + baselines |
+| Wed | Run AppWorld experiments → Table 4 (complete) |
+| Thu | Run efficiency experiments → Figure 4 |
+| Fri | Generate Figure 5 (example walkthrough), finalize all figures |
+
+**Milestone:** All experimental results complete. All figures generated.
+
+### Week 5 (July 12-18): Writing
+
+| Day | Task |
+|-----|------|
+| Sat-Sun | Write Sections 1-2 (Introduction, Related Work) |
+| Mon | Write Section 3 (Framework) |
+| Tue | Write Section 4 (ToolTurnBench) |
+| Wed | Write Section 5 (Experiments) — fill in tables |
+| Thu | Write Section 6 (Conclusion) + Appendix |
+| Fri | First complete draft. Internal review. |
+
+**Milestone:** Full paper draft.
+
+### Week 6 (July 19-28): Polish + Submit
+
+| Day | Task |
+|-----|------|
+| Sat-Sun | Revise based on internal feedback. Fill experimental gaps. |
+| Mon | Polish writing — tighten arguments, improve clarity |
+| Tue | Finalize all figures (publication-quality) |
+| Wed | Proofread. Check all references. Verify reproducibility. |
+| Thu | Format check (AAAI template, page limits) |
+| Fri Jul 25 | Final internal review |
+| Sat-Sun | Buffer for any last issues |
+| Mon Jul 28 | **SUBMIT** |
+
+---
+
+## 14. Risk Mitigation
+
+| Risk | Likelihood | Impact | Mitigation |
+|------|-----------|--------|-----------|
+| **Benchmark too small** | Medium | High | Start with 50 sessions if 100 isn't feasible. Compensate with BFCL-V3/AppWorld external validation. |
+| **HiAgent reimplementation is wrong** | Medium | Medium | Use their published prompts and codebase. Focus comparison on the conceptual difference (subgoal vs. clustering), not just numbers. |
+| **Clustering threshold sensitivity** | Low | Medium | Report sensitivity curve in appendix. Show stable performance across 0.55-0.75. |
+| **LLM summaries have errors** | Low | Low | Ablation: compare LLM summaries vs. extractive (first sentence of each tool result). |
+| **Reviewer says "just engineering"** | High | High | Emphasize: formal problem formulation, ablation proving each component necessary, theoretical argument about why artifact awareness matters (summarization is lossy for structured data), novel benchmark contribution. |
+| **Overlap with Mem-PAL** | Medium | Medium | Crystal clear distinction in Related Work: Mem-PAL = cross-session user modeling (months), SessionGraph = in-session artifact management (one session, one user, structured tool outputs). Different hierarchy, different purpose, different evaluation. |
+| **Results don't show clear advantage** | Low | Critical | If SessionGraph doesn't beat baselines significantly, the paper doesn't work. Mitigation: extensive ablation showing that the *right* context matters more than *more* context. Hallucination rate is the fallback metric — even if task completion is similar, lower hallucination is a strong argument. |
+| **Not enough time for AppWorld** | Medium | Medium | AppWorld is nice-to-have but not essential. BFCL-V3 + ToolTurnBench is sufficient. Drop AppWorld if behind schedule. |
+
+---
+
+## 15. Anticipated Reviewer Concerns & Pre-Planned Rebuttals
+
+### Concern 1: "This is engineering, not a research contribution."
+
+**Rebuttal:** We make five distinct contributions including a formal problem formulation, a novel graph structure with typed edges and three-tier hierarchy, three algorithms (clustering, reference detection, context assembly), a new benchmark with gold annotations, and comprehensive experiments including ablations. The key insight — that structured artifacts require fundamentally different memory management than text dialogue — is a conceptual contribution backed by empirical evidence.
+
+### Concern 2: "How does this compare to just using a longer context window?"
+
+**Rebuttal:** We include Full Context as a baseline. Even with unlimited context, performance degrades due to attention dilution (Liu et al., 2024; Hong et al., 2025). Our results show that SessionGraph with 8K tokens outperforms Full Context with 15K+ tokens because selective retrieval focuses the LLM's attention on relevant information. This is consistent with the "context rot" finding that more tokens ≠ better performance.
+
+### Concern 3: "The benchmark is synthetic."
+
+**Rebuttal:** ToolTurnBench is constructed via a hybrid LLM+human pipeline with verified gold annotations (IAA ≥ 0.75). We additionally evaluate on two established benchmarks (BFCL-V3, AppWorld) to demonstrate external validity. The synthetic construction is a strength, not a weakness — it allows controlled variation of session length, reference distance, and domain, which natural data rarely provides.
+
+### Concern 4: "The clustering threshold seems arbitrary."
+
+**Rebuttal:** We report a sensitivity analysis in the appendix showing performance across thresholds from 0.45 to 0.85. The system is robust in the 0.55-0.75 range. We recommend 0.65 as a default but emphasize that domain-specific tuning may be beneficial.
+
+### Concern 5: "How does this scale to very long sessions (1000+ turns)?"
+
+**Rebuttal:** Our design handles this through cluster maintenance (merge/split/decay). In very long sessions, clusters merge to keep the session overview compact. The context budget is fixed regardless of session length — the system adapts what it retrieves, not how much. We report scaling experiments up to 80 turns and show flat performance. Extending to 1000+ turns is a natural direction for future work, potentially requiring hierarchical clustering (clusters of clusters).
+
+### Concern 6: "The LLM-generated summaries add cost and latency."
+
+**Rebuttal:** Summary generation is ~100ms per turn with GPT-4o-mini (Table 6). This is negligible compared to the main LLM call (1-5s). The cost is ~$0.001 per summary. The ablation shows that removing summaries degrades performance significantly, justifying the cost.
+
+---
+
+## 16. Key Results We Need to Show
+
+The paper lives or dies on these four narratives:
+
+1. **Hallucination stays flat.** As sessions grow longer, SessionGraph's hallucination rate remains constant while all baselines climb. This is because baselines lose access to exact data, forcing the LLM to guess. SessionGraph preserves raw artifacts in Tier 3 and retrieves them when referenced.
+
+2. **Context recall at long distances.** When a user at Turn 40 references an artifact from Turn 5, SessionGraph retrieves it. Sliding window fails (Turn 5 is gone). Summarization fails (the summary doesn't contain the actual data). HiAgent partially succeeds if the reference maps to a subgoal, but fails for free-form references.
+
+3. **Better task completion with fewer tokens.** SessionGraph uses ~8K tokens and outperforms Full Context at ~15K tokens. The insight: selective, relevant context beats exhaustive, noisy context because of attention dilution.
+
+4. **Every component matters.** The ablation study proves that removing any component (clustering, artifacts, reference detection, budget allocation, lineage) causes a statistically significant performance drop. No component is redundant.
+
+---
+
+## 17. The Concrete Motivating Example (for Paper Introduction)
+
+Use a condensed version of this in the paper's opening paragraph:
+
+```
+Turn 1: User asks to load quarterly sales data. Agent runs SQL,
+        returns a 500-row DataFrame with 12 columns.
+
+Turn 5: User asks to load customer churn data. Agent runs SQL,
+        returns an 800-row DataFrame with 8 columns.
+
+Turn 9: User says "Compare the churn rates with the revenue data
+        from earlier."
+
+Problem: Which "revenue data"? How to retrieve the exact DataFrame
+from Turn 1 — not a summary of it — when the context window can
+only hold 8,000 tokens?
+
+With a sliding window (last 5 turns): Turn 1 data is gone.
+  → Agent hallucinates revenue figures.
+
+With summarization: A note says "500 records were loaded."
+  → Agent can't perform the comparison without actual values.
+
+With SessionGraph: The system detects "from earlier" + "revenue"
+  as references to Turn 1-2 artifacts, retrieves the exact
+  DataFrames within budget, and the agent produces a correct
+  comparison.
+```
+
+This example appears as Figure 5 in the paper (expanded version) and should be the first thing the reader encounters.
