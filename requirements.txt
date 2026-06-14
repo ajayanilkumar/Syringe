@@ -13,5 +13,8 @@ tiktoken>=0.5
 # Graph export / visualization (optional)
 networkx>=3.0
 
+# Load API keys from .env
+python-dotenv>=1.0
+
 # Tests
 pytest>=7.0
