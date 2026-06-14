@@ -21,6 +21,8 @@ anthropic = ["anthropic>=0.20"]
 pandas = ["pandas>=2.0"]
 tokens = ["tiktoken>=0.5"]
 viz = ["networkx>=3.0"]
+local = ["sentence-transformers>=2.2"]
+eval = ["pandas>=2.0"]
 dev = [
     "pytest>=7.0",
     "pandas>=2.0",
@@ -30,6 +32,7 @@ all = [
     "pandas>=2.0",
     "tiktoken>=0.5",
     "networkx>=3.0",
+    "sentence-transformers>=2.2",
 ]
 
 [tool.setuptools.packages.find]

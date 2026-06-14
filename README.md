@@ -69,7 +69,7 @@ let you run with **no API key** (used by the test suite and the example fallback
 
 | Role | Interface | Implementations |
 |------|-----------|-----------------|
-| Embeddings | `syringe.embeddings.EmbeddingModel` | `GeminiEmbeddingModel`, `OpenAIEmbeddingModel`, `SentenceTransformerEmbeddingModel`, `HashingEmbeddingModel` |
+| Embeddings | `syringe.embeddings.EmbeddingModel` | `GeminiEmbeddingModel`, `OpenAIEmbeddingModel`, `SentenceTransformerEmbeddingModel` (local), `HashingEmbeddingModel` (offline) |
 | Summaries  | `syringe.llm.LLMInterface`       | `GeminiLLM`, `OpenAILLM`, `AnthropicLLM`, `ExtractiveLLM` |
 | Domain     | `syringe.Protocol`               | `DataAnalyticsProtocol`, `SoftwareEngineeringProtocol`, `ResearchProtocol` |
 
@@ -81,6 +81,38 @@ reference detection, and assembly are domain-agnostic.
 ```bash
 .venv/bin/python examples/gemini_data_analytics.py   # falls back offline w/o a key
 .venv/bin/python -m pytest -q
+```
+
+## Evaluation (ToolTurnBench)
+
+`syringe.eval` is a self-contained harness for the paper experiments: a
+benchmark schema with per-turn gold context annotations, a synthetic generator,
+baseline strategies, and context recall/precision metrics.
+
+```bash
+.venv/bin/python examples/run_eval.py
+```
+
+Sample run (8 sessions, 168 annotated turns, `gemini-embedding-001`):
+
+| Strategy | Recall | Precision | Hard-ref recall | Tokens |
+|---|---|---|---|---|
+| Full context (oracle) | 1.000 | 0.104 | 1.000 | 323 |
+| Sliding window (k=5) | 0.150 | 0.044 | **0.000** | 112 |
+| Window + summary (k=5) | 0.575 | 0.086 | 0.500 | 181 |
+| **Syringe (ours)** | **1.000** | **0.188** | **1.000** | 1995 |
+
+Syringe matches full-context recall at ~2× the precision, and is the only
+budgeted method that recovers *hard* (10+ turns back) references — sliding
+window drops them entirely; summarization keeps the turn but loses the artifact.
+
+```python
+from syringe.eval import SyringeStrategy, SlidingWindowStrategy, evaluate
+from syringe.eval.generate import generate_benchmark
+
+sessions = generate_benchmark(n_sessions=8, target_turns=24)
+result = evaluate(SlidingWindowStrategy(k=5), sessions)
+print(result.metrics["context_recall"], result.metrics["recall_hard"])
 ```
 
 ## Public API

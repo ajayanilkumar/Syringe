@@ -13,6 +13,9 @@ tiktoken>=0.5
 # Graph export / visualization (optional)
 networkx>=3.0
 
+# Local embeddings (offline alternative to Gemini embeddings)
+sentence-transformers>=2.2
+
 # Load API keys from .env
 python-dotenv>=1.0
 
