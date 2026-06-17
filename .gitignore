@@ -222,3 +222,7 @@ __marimo__/
 __pycache__/
 *.egg-info/
 .pytest_cache/
+.venv-appworld/
+data/
+experiments/
+.claude/settings.local.json

@@ -1,0 +1,105 @@
+"""Run the ReAct agent over AppWorld tasks and score Task Goal Completion.
+
+Keeps the ``appworld`` import local so the rest of Syringe doesn't depend on it.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from statistics import mean
+from typing import Callable, List, Optional
+
+from .agent import AgentTrace, ReactCodeAgent, ContextManager
+
+
+@dataclass
+class AppWorldRunResult:
+    condition: str
+    task_ids: List[str] = field(default_factory=list)
+    tgc: List[float] = field(default_factory=list)          # per-task goal completion
+    steps: List[int] = field(default_factory=list)
+    avg_prompt_tokens: List[float] = field(default_factory=list)
+    errors: List[Optional[str]] = field(default_factory=list)
+
+    @property
+    def task_goal_completion(self) -> float:
+        return mean(self.tgc) if self.tgc else float("nan")
+
+    @property
+    def avg_steps(self) -> float:
+        return mean(self.steps) if self.steps else float("nan")
+
+    @property
+    def mean_prompt_tokens(self) -> float:
+        flat = [t for t in self.avg_prompt_tokens if t == t]
+        return mean(flat) if flat else float("nan")
+
+    def __str__(self) -> str:
+        return (f"{self.condition:>14} | TGC {self.task_goal_completion:.3f} | "
+                f"steps {self.avg_steps:4.1f} | prompt_toks {self.mean_prompt_tokens:7.0f}")
+
+
+def _task_prompt(world) -> str:
+    t = world.task
+    sup = getattr(t, "supervisor", None)
+    who = ""
+    if sup is not None:
+        first = getattr(sup, "first_name", "")
+        last = getattr(sup, "last_name", "")
+        email = getattr(sup, "email", "")
+        phone = getattr(sup, "phone_number", "")
+        who = f"My name is {first} {last}. Email {email}, phone {phone}.\n"
+    return f"{who}Task: {t.instruction}"
+
+
+def _open_world(task_id, experiment_name, max_steps, server_url):
+    """Open a task world. Prefer the remote REST server (keeps AppWorld's
+    pydantic-v1 deps out of the main venv); fall back to a local in-process
+    AppWorld if the package happens to be importable here."""
+    if server_url:
+        from .client import RemoteAppWorld
+        return RemoteAppWorld(task_id, base_url=server_url,
+                              experiment_name=experiment_name,
+                              max_interactions=max_steps * 3)
+    from appworld import AppWorld
+    return AppWorld(task_id=task_id, experiment_name=experiment_name)
+
+
+def run_task(task_id: str, llm, context_manager: ContextManager,
+             experiment_name: str = "syringe", max_steps: int = 25,
+             server_url: Optional[str] = "http://localhost:8123") -> tuple:
+    """Run one task. Returns (tgc: float, trace: AgentTrace)."""
+    with _open_world(task_id, experiment_name, max_steps, server_url) as world:
+        agent = ReactCodeAgent(llm, context_manager, max_steps=max_steps)
+        trace = agent.run(world, _task_prompt(world))
+        # Goal completion via AppWorld's evaluator (DB-state unit tests).
+        try:
+            ev = world.evaluate()
+            tgc = 1.0 if getattr(ev, "success", False) else 0.0
+        except Exception:
+            tgc = 1.0 if world.task_completed() else 0.0
+    return tgc, trace
+
+
+def run_tasks(task_ids: List[str], llm,
+              context_manager_factory: Callable[[], ContextManager],
+              experiment_name: str = "syringe", max_steps: int = 25,
+              server_url: Optional[str] = "http://localhost:8123",
+              progress: bool = True) -> AppWorldRunResult:
+    """Run a set of tasks under one condition. ``context_manager_factory`` makes
+    a fresh ContextManager per task."""
+    cm = context_manager_factory()
+    res = AppWorldRunResult(condition=cm.name)
+    for i, tid in enumerate(task_ids):
+        cm = context_manager_factory()
+        tgc, trace = run_task(tid, llm, cm, experiment_name=experiment_name,
+                              max_steps=max_steps, server_url=server_url)
+        res.task_ids.append(tid)
+        res.tgc.append(tgc)
+        res.steps.append(len(trace.steps))
+        toks = [s.prompt_tokens for s in trace.steps]
+        res.avg_prompt_tokens.append(mean(toks) if toks else float("nan"))
+        res.errors.append(trace.error)
+        if progress:
+            print(f"  [{i+1}/{len(task_ids)}] {tid}: TGC={tgc} "
+                  f"steps={len(trace.steps)}" + (f" err={trace.error[:40]}" if trace.error else ""))
+    return res
