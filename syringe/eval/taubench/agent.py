@@ -92,15 +92,33 @@ class FullHistoryTauContext(TauContextManager):
 
 
 class SyringeTauContext(TauContextManager):
+    """Hybrid context: a verbatim recent window + a compressed older tail.
+
+    Native tool-calling agents need threaded ``assistant -> tool`` messages (with
+    ``tool_call_id``) to track what they've already done. So we keep the most
+    recent messages *verbatim and threaded* (up to ``recent_token_budget``) and
+    compress everything older into a Syringe Dose placed in the system prompt.
+
+    This mirrors Syringe's core design (recency window + paged-in older context)
+    at the message level. Set ``recent_token_budget=0`` to recover the naive
+    full-compression behaviour (an ablation: "w/o recency window").
+    """
+
     name = "syringe"
 
     def __init__(self, embedding_model: EmbeddingModel,
                  config: Optional[SyringeConfig] = None,
-                 llm: Optional[LLMInterface] = None):
+                 llm: Optional[LLMInterface] = None,
+                 recent_token_budget: Optional[int] = None):
         self._embedding_model = embedding_model
         self._config = config or SyringeConfig(context_budget=4000,
                                                generate_summaries=False)
         self._llm = llm
+        # Default: ~40% of the context budget stays as verbatim recent messages.
+        self._recent_token_budget = (
+            recent_token_budget if recent_token_budget is not None
+            else int(self._config.context_budget * 0.4)
+        )
 
     def reset(self, wiki: str, first_user_obs: str):
         self.wiki = wiki
@@ -108,48 +126,121 @@ class SyringeTauContext(TauContextManager):
                           embedding_model=self._embedding_model,
                           config=self._config, llm=self._llm)
         self._last_user = first_user_obs
-        # pending assistant turn being assembled (code/tool + result)
-        self._pending_assistant: Optional[Dict[str, Any]] = None
+        # Raw threaded message list (after the system msg), kept for fidelity.
+        self._history: List[Dict[str, Any]] = [
+            {"role": "user", "content": first_user_obs}
+        ]
+        # how many of the OLDEST history messages have been ingested into Syringe
+        self._ingested = 0
+
+    # -- message assembly --
 
     def messages(self):
-        # System wiki stays verbatim (it's the policy the agent must follow).
-        # Prior interactions are compressed into a Syringe Dose; the latest user
-        # message stays live so the agent answers the current ask precisely.
-        dose = self.sg.draw(self._last_user)
-        ctx = dose.to_string()
+        recent = self._recent_window()
+        n_recent = len(recent)
+        older = self._history[: len(self._history) - n_recent]
+
+        # Ingest any older messages not yet compressed into Syringe.
+        self._ingest_through(len(self._history) - n_recent)
+
         sys = self.wiki
-        if ctx.strip():
-            sys = f"{self.wiki}\n\n# Conversation memory (assembled)\n{ctx}"
-        return [
-            {"role": "system", "content": sys},
-            {"role": "user", "content": self._last_user},
-        ]
+        if older:
+            dose = self.sg.draw(self._last_user)
+            ctx = dose.to_string()
+            if ctx.strip():
+                sys = (f"{self.wiki}\n\n# Earlier conversation (compressed memory)\n"
+                       f"{ctx}")
+        return [{"role": "system", "content": sys}] + recent
+
+    def _recent_window(self) -> List[Dict[str, Any]]:
+        """Most-recent messages whose total tokens fit the recency budget, snapped
+        to a valid boundary (never start on an orphan ``tool`` message)."""
+        budget = self._recent_token_budget
+        if budget <= 0:
+            return self._first_valid_tail(len(self._history))  # -> [] effectively
+        kept: List[Dict[str, Any]] = []
+        used = 0
+        for msg in reversed(self._history):
+            t = count_tokens(_msg_text(msg))
+            if kept and used + t > budget:
+                break
+            kept.append(msg)
+            used += t
+        kept.reverse()
+        start = len(self._history) - len(kept)
+        return self._first_valid_tail(start)
+
+    def _first_valid_tail(self, start: int) -> List[Dict[str, Any]]:
+        """Ensure the window doesn't begin with a ``tool`` message whose parent
+        ``assistant`` tool_call was left in the compressed older section."""
+        n = len(self._history)
+        s = max(0, min(start, n))
+        while s < n and self._history[s].get("role") == "tool":
+            s += 1
+        return self._history[s:]
+
+    def _ingest_through(self, upto: int):
+        """Feed older messages [self._ingested:upto) into Syringe as turns so the
+        Dose can summarize/retrieve them. We pair assistant tool_calls with their
+        tool result; plain user/assistant text becomes a lightweight turn."""
+        i = self._ingested
+        while i < upto:
+            msg = self._history[i]
+            role = msg.get("role")
+            if role == "assistant" and msg.get("tool_calls"):
+                tc = msg["tool_calls"][0]
+                name = tc["function"]["name"]
+                try:
+                    args = json.loads(tc["function"].get("arguments") or "{}")
+                except Exception:
+                    args = {}
+                result = ""
+                if i + 1 < upto and self._history[i + 1].get("role") == "tool":
+                    result = self._history[i + 1].get("content") or ""
+                    i += 1  # consume the tool result too
+                self.sg.inject(
+                    user_query=self._user_context_for(i),
+                    tool_calls=[ToolCallRecord(name, args, "")],
+                    agent_response=f"called {name}",
+                    tool_outputs=[result] if result else [],
+                )
+            elif role == "user":
+                # remember the latest user content as the "query" for nearby turns
+                self._recent_user_text = msg.get("content") or ""
+            elif role == "assistant":
+                self.sg.inject(
+                    user_query=getattr(self, "_recent_user_text", self._last_user),
+                    tool_calls=[], agent_response=msg.get("content") or "",
+                    tool_outputs=[],
+                )
+            i += 1
+        self._ingested = upto
+
+    def _user_context_for(self, idx: int) -> str:
+        return getattr(self, "_recent_user_text", self._last_user)
+
+    # -- recording (append to the raw threaded history) --
 
     def record_assistant(self, message):
-        # If the assistant just made a tool call, hold it until the result lands.
-        if message.get("tool_calls"):
-            self._pending_assistant = message
-        else:
-            # a plain respond -> a turn whose "query" is the prior user msg
-            self.sg.inject(
-                user_query=self._last_user,
-                tool_calls=[],
-                agent_response=message.get("content") or "",
-                tool_outputs=[],
-            )
+        self._history.append(message)
 
     def record_tool_result(self, tool_name, tool_call_id, args, content):
-        # A complete agent turn: user asked -> agent called tool -> got result.
-        self.sg.inject(
-            user_query=self._last_user,
-            tool_calls=[ToolCallRecord(tool_name, args or {}, "")],
-            agent_response=f"called {tool_name}",
-            tool_outputs=[content],
-        )
-        self._pending_assistant = None
+        self._history.append({
+            "role": "tool", "tool_call_id": tool_call_id,
+            "name": tool_name, "content": content,
+        })
 
     def record_user(self, content):
         self._last_user = content
+        self._history.append({"role": "user", "content": content})
+
+
+def _msg_text(msg: Dict[str, Any]) -> str:
+    parts = [msg.get("content") or ""]
+    for tc in msg.get("tool_calls") or []:
+        fn = tc.get("function", {})
+        parts.append(f"{fn.get('name', '')}({fn.get('arguments', '')})")
+    return " ".join(parts)
 
 
 @dataclass

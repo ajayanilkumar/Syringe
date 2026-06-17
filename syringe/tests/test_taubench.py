@@ -45,10 +45,11 @@ def test_full_history_context_grows():
     assert roles == ["system", "user", "assistant", "user"]
 
 
-def test_syringe_context_builds_messages_and_stores_artifacts():
-    cm = SyringeTauContext(HashingEmbeddingModel(dim=256))
+def test_syringe_context_keeps_recent_threading_verbatim():
+    # Generous recency budget -> recent tool-call thread stays verbatim, NOT
+    # collapsed into the system prompt (so native tool-calling still works).
+    cm = SyringeTauContext(HashingEmbeddingModel(dim=256), recent_token_budget=10000)
     cm.reset("POLICY WIKI", "I want to exchange order W123")
-    # simulate a tool call + result
     cm.record_assistant({"role": "assistant", "tool_calls": [
         {"id": "c1", "function": {"name": "get_order_details", "arguments": "{}"}}]})
     cm.record_tool_result("get_order_details", "c1", {"order_id": "W123"},
@@ -56,7 +57,42 @@ def test_syringe_context_builds_messages_and_stores_artifacts():
     msgs = cm.messages()
     assert msgs[0]["role"] == "system"
     assert "POLICY WIKI" in msgs[0]["content"]
-    assert len(cm.sg.artifacts) == 1  # tool output stored as artifact
+    # The assistant tool_call and its tool result are present and threaded.
+    roles = [m["role"] for m in msgs]
+    assert "assistant" in roles and "tool" in roles
+    asst = next(m for m in msgs if m["role"] == "assistant")
+    tool = next(m for m in msgs if m["role"] == "tool")
+    assert tool["tool_call_id"] == asst["tool_calls"][0]["id"]
+
+
+def test_syringe_context_compresses_older_turns():
+    # Zero recency budget -> full compression (the ablation): older turns go to
+    # the Dose, recent window is empty, artifacts are ingested.
+    cm = SyringeTauContext(HashingEmbeddingModel(dim=256), recent_token_budget=0)
+    cm.reset("WIKI", "exchange order W123")
+    cm.record_assistant({"role": "assistant", "tool_calls": [
+        {"id": "c1", "function": {"name": "get_order_details",
+                                  "arguments": '{"order_id": "W123"}'}}]})
+    cm.record_tool_result("get_order_details", "c1", {"order_id": "W123"},
+                          '{"order_id":"W123","status":"delivered"}')
+    cm.record_user("now also check order W999")
+    msgs = cm.messages()
+    # everything compressed -> only system + (the live last user, snapped tail)
+    assert msgs[0]["role"] == "system"
+    assert len(cm.sg.artifacts) >= 1  # the tool output was ingested
+
+
+def test_recent_window_never_starts_on_orphan_tool_message():
+    cm = SyringeTauContext(HashingEmbeddingModel(dim=256), recent_token_budget=1)
+    cm.reset("WIKI", "hello")
+    cm.record_assistant({"role": "assistant", "tool_calls": [
+        {"id": "c1", "function": {"name": "f", "arguments": "{}"}}]})
+    cm.record_tool_result("f", "c1", {}, "result")
+    msgs = cm.messages()
+    # the first non-system message must not be an orphan tool message
+    non_system = [m for m in msgs if m["role"] != "system"]
+    if non_system:
+        assert non_system[0]["role"] != "tool"
 
 
 @pytest.mark.skipif(not _HAS_TAU, reason="tau_bench not installed")

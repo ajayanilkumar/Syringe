@@ -57,6 +57,10 @@ def main():
     factories = {
         "full_history": lambda: FullHistoryTauContext(),
         "syringe": lambda: SyringeTauContext(embed, syringe_config),
+        # Ablation: full compression, no verbatim recency window. Expected to
+        # hurt the native tool-calling agent -> motivates the hybrid design.
+        "syringe_no_recency": lambda: SyringeTauContext(
+            embed, syringe_config, recent_token_budget=0),
     }
 
     results = []

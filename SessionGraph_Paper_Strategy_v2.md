@@ -238,8 +238,19 @@ Run three baselines (full context, sliding window, summarization) on the benchma
 | w/o Reference Detection | Retrieve by recency only | Fails on long-distance references |
 | w/o Entity Overlap Detection | Only semantic + explicit pattern detection | Misses references where different phrasing refers to same data |
 | w/o Budget Allocation (uniform) | Equal budget per section | Less efficient — wastes tokens on irrelevant summaries |
+| w/o Recency Window (full compression) | All prior turns compressed; nothing kept verbatim | **Hurts native tool-calling agents** — without threaded recent `assistant→tool` messages the agent loses track of what it just did and loops. Motivates the hybrid design (below). Observed on τ-bench. |
 | w/o Cluster Maintenance | No merge/split/decay | Cluster proliferation, stale summaries |
 | w/o Data Lineage Edges | No derived-from tracking | Can't trace filtered data back to source |
+
+**Hybrid context (recency window + paged-in memory).** A finding from the τ-bench
+integration: SessionGraph is *not* "replace all history with a summary." It keeps
+a **verbatim recency window** (the most recent turns/messages, up to a token cap)
+and pages in older context (cluster summaries + referenced turns/artifacts) on
+demand. For native tool-calling agents this is essential — the recent window must
+preserve threaded `assistant→tool` messages or the agent loops. The same hybrid
+works for a REPL agent (AppWorld, plain-text outputs) and a tool-calling agent
+(τ-bench, threaded tool calls); only how the recency window is *represented*
+differs per harness. The "w/o recency window" ablation isolates this effect.
 
 ### 9.3 Metrics
 
