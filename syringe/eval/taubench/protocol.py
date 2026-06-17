@@ -1,0 +1,98 @@
+"""Protocol for tau-bench: turn tool observations into artifacts/entities.
+
+tau-bench tool outputs are JSON-ish strings (order details, user records, product
+info). We store them as artifacts so later turns can reference "that order" /
+"the user's address" without re-fetching, and extract entities (ids, names,
+field keys) for cross-turn reference detection.
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Dict, Set
+
+from ...core.types import ArtifactNode, ArtifactType, ToolCallRecord
+from ...protocols.base import Protocol
+
+_ID_RE = re.compile(r"\b[A-Z]?#?[A-Z0-9]{4,}\b")
+_KEYISH_RE = re.compile(r'"([a-z_]+)"\s*:', re.IGNORECASE)
+
+
+class TauBenchProtocol(Protocol):
+    def extract_artifact(self, tool_name, tool_params, tool_output, turn_id) -> ArtifactNode:
+        text = tool_output if isinstance(tool_output, str) else str(tool_output)
+        schema: Dict[str, Any] = {"tool": tool_name}
+        # capture the param values that identify what was fetched (e.g. order_id)
+        for k, v in (tool_params or {}).items():
+            if isinstance(v, (str, int)):
+                schema.setdefault("params", {})[k] = v
+
+        parsed = _try_parse(text)
+        atype = ArtifactType.JSON_DATA if parsed is not None else ArtifactType.RAW_TEXT
+        if isinstance(parsed, dict):
+            schema["keys"] = list(parsed.keys())[:30]
+        elif isinstance(parsed, list):
+            schema["count"] = len(parsed)
+            if parsed and isinstance(parsed[0], dict):
+                schema["keys"] = list(parsed[0].keys())[:30]
+        else:
+            keys = _KEYISH_RE.findall(text)
+            if keys:
+                schema["keys"] = list(dict.fromkeys(keys))[:30]
+
+        artifact = ArtifactNode(
+            artifact_id=ArtifactNode.new_id(turn_id, tool_name),
+            turn_id=turn_id,
+            tool_name=tool_name,
+            tool_params=tool_params,
+            artifact_type=atype,
+            raw_content=tool_output,
+            schema=schema or None,
+            row_count=schema.get("count"),
+        )
+        artifact.compact_repr = self.compact_representation(artifact)
+        return artifact
+
+    def compact_representation(self, artifact: ArtifactNode, max_tokens: int = 200) -> str:
+        text = artifact.raw_content if isinstance(artifact.raw_content, str) else str(artifact.raw_content)
+        schema = artifact.schema or {}
+        head = [f"{schema.get('tool', 'tool')}"]
+        if schema.get("params"):
+            head.append("(" + ", ".join(f"{k}={v}" for k, v in schema["params"].items()) + ")")
+        if "count" in schema:
+            head.append(f"-> {schema['count']} items")
+        if schema.get("keys"):
+            head.append("fields: " + ", ".join(schema["keys"][:10]))
+        return " ".join(head) + "\n" + text[:300]
+
+    def render_artifact_for_context(self, artifact: ArtifactNode, max_tokens: int = 500) -> str:
+        text = artifact.raw_content if isinstance(artifact.raw_content, str) else str(artifact.raw_content)
+        return self.compact_representation(artifact)[:80] + "\n" + text[: max_tokens * 4]
+
+    def extract_entities(self, text: str) -> Set[str]:
+        ents: Set[str] = set()
+        for tok in _ID_RE.findall(text):
+            ents.add(tok.lower().lstrip("#"))
+        for k in _KEYISH_RE.findall(text):
+            ents.add(k.lower())
+        for q in re.findall(r'"([^"]{2,40})"', text):
+            ents.add(q.lower())
+        # snake_case identifiers
+        for ident in re.findall(r"[a-z_][a-z0-9_]+", text.lower()):
+            if "_" in ident:
+                ents.add(ident)
+        return ents
+
+    def summarize_tool_call(self, tool_call: ToolCallRecord) -> str:
+        params = ", ".join(f"{k}={v}" for k, v in list(tool_call.parameters.items())[:3])
+        return f"{tool_call.tool_name}({params})"
+
+
+def _try_parse(text: str):
+    s = text.strip()
+    if not (s.startswith("[") or s.startswith("{")):
+        return None
+    try:
+        return json.loads(s)
+    except Exception:
+        return None
