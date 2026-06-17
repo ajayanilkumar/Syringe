@@ -39,8 +39,10 @@ def main():
     ap.add_argument("--split", default="test")
     ap.add_argument("--max-steps", type=int, default=20)
     ap.add_argument("--budget", type=int, default=4000)
-    ap.add_argument("--agent-model", default="gemini-2.5-flash")
-    ap.add_argument("--user-model", default="gemini-2.5-flash")
+    ap.add_argument("--agent-model", default="gemini-3.5-flash")
+    ap.add_argument("--user-model", default="gemini-2.5-flash",
+                    help="User simulator stays fixed (cheaper) so the agent "
+                         "comparison is clean.")
     ap.add_argument("--conditions", default="full_history,syringe")
     args = ap.parse_args()
 

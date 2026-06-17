@@ -36,7 +36,7 @@ def main():
     ap.add_argument("--tasks", type=int, default=3)
     ap.add_argument("--max-steps", type=int, default=20)
     ap.add_argument("--budget", type=int, default=6000)
-    ap.add_argument("--model", default="gemini-2.5-flash")
+    ap.add_argument("--model", default="gemini-3.5-flash")
     ap.add_argument("--conditions", default="full_history,syringe")
     ap.add_argument("--server-url", default="http://localhost:8123",
                     help="AppWorld environment server (run in the appworld venv: "

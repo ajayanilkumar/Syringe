@@ -1,11 +1,26 @@
 """Run the tau-bench tool-calling agent and score pass@1 (task success)."""
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from statistics import mean
 from typing import Callable, List, Optional
 
 from .agent import TauContextManager, TauToolCallingAgent
+
+
+def _quiet_litellm():
+    """Silence litellm's per-call deprecation/info spam (e.g. Gemini 3+ sampling
+    param warnings) so eval logs stay readable."""
+    try:
+        import litellm
+        litellm.suppress_debug_info = True
+    except Exception:
+        pass
+    logging.getLogger("LiteLLM").setLevel(logging.ERROR)
+
+
+_quiet_litellm()
 
 
 @dataclass

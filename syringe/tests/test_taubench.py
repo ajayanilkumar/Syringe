@@ -82,16 +82,24 @@ def test_syringe_context_compresses_older_turns():
     assert len(cm.sg.artifacts) >= 1  # the tool output was ingested
 
 
-def test_recent_window_never_starts_on_orphan_tool_message():
+def test_recent_window_starts_on_user_boundary():
+    # Gemini requires an assistant tool_call to follow a user/tool-response turn.
+    # The recency window (after system) must therefore begin on a user message,
+    # never an orphan tool message or an orphan assistant tool_call.
     cm = SyringeTauContext(HashingEmbeddingModel(dim=256), recent_token_budget=1)
     cm.reset("WIKI", "hello")
     cm.record_assistant({"role": "assistant", "tool_calls": [
         {"id": "c1", "function": {"name": "f", "arguments": "{}"}}]})
     cm.record_tool_result("f", "c1", {}, "result")
+    cm.record_user("follow up")
+    cm.record_assistant({"role": "assistant", "tool_calls": [
+        {"id": "c2", "function": {"name": "g", "arguments": "{}"}}]})
+    cm.record_tool_result("g", "c2", {}, "result2")
     msgs = cm.messages()
-    # the first non-system message must not be an orphan tool message
     non_system = [m for m in msgs if m["role"] != "system"]
     if non_system:
+        assert non_system[0]["role"] == "user"
+        # and no orphan tool message appears before its assistant parent
         assert non_system[0]["role"] != "tool"
 
 

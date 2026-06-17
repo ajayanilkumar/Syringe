@@ -1,7 +1,14 @@
 """Gemini chat model via the google-genai SDK.
 
 Default model: ``gemini-2.5-flash`` (fast + cheap, ideal for summaries).
-Use ``gemini-2.5-pro`` for higher-quality summaries.
+Use ``gemini-2.5-pro`` / ``gemini-3.5-flash`` for higher quality.
+
+Thinking models (e.g. gemini-3.x, gemini-2.5-*) spend output tokens on internal
+reasoning before producing text — with a small ``max_tokens`` this can leave no
+budget for the answer. We default ``thinking_budget=0`` (thinking disabled) for
+predictable, decisive output in summarization/agent use; pass a positive budget
+to enable it. Models that don't support the thinking config are handled
+gracefully.
 """
 from __future__ import annotations
 
@@ -17,6 +24,7 @@ class GeminiLLM(LLMInterface):
         model: str = "gemini-2.5-flash",
         api_key: Optional[str] = None,
         temperature: float = 0.0,
+        thinking_budget: Optional[int] = 0,
         client: Optional[object] = None,
     ):
         from google import genai
@@ -25,6 +33,8 @@ class GeminiLLM(LLMInterface):
         self._types = genai_types
         self.model = model
         self.temperature = temperature
+        self.thinking_budget = thinking_budget
+        self._thinking_unsupported = False
         if client is not None:
             self.client = client
         else:
@@ -35,14 +45,26 @@ class GeminiLLM(LLMInterface):
                 )
             self.client = genai.Client(api_key=api_key)
 
-    def generate(self, prompt: str, max_tokens: int = 256) -> str:
-        config = self._types.GenerateContentConfig(
-            temperature=self.temperature,
-            max_output_tokens=max_tokens,
-        )
-        resp = self.client.models.generate_content(
-            model=self.model,
-            contents=prompt,
-            config=config,
-        )
+    def _config(self, max_tokens: int):
+        kwargs = dict(temperature=self.temperature, max_output_tokens=max_tokens)
+        if self.thinking_budget is not None and not self._thinking_unsupported:
+            try:
+                kwargs["thinking_config"] = self._types.ThinkingConfig(
+                    thinking_budget=self.thinking_budget)
+            except Exception:
+                self._thinking_unsupported = True
+        return self._types.GenerateContentConfig(**kwargs)
+
+    def generate(self, prompt: str, max_tokens: int = 512) -> str:
+        try:
+            resp = self.client.models.generate_content(
+                model=self.model, contents=prompt, config=self._config(max_tokens))
+        except Exception:
+            # Retry once without the thinking config for models that reject it.
+            if not self._thinking_unsupported:
+                self._thinking_unsupported = True
+                resp = self.client.models.generate_content(
+                    model=self.model, contents=prompt, config=self._config(max_tokens))
+            else:
+                raise
         return (resp.text or "").strip()

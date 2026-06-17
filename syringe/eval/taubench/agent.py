@@ -171,11 +171,17 @@ class SyringeTauContext(TauContextManager):
         return self._first_valid_tail(start)
 
     def _first_valid_tail(self, start: int) -> List[Dict[str, Any]]:
-        """Ensure the window doesn't begin with a ``tool`` message whose parent
-        ``assistant`` tool_call was left in the compressed older section."""
+        """Snap the window to a valid conversation boundary.
+
+        Gemini requires that a function-call (assistant tool_call) turn come
+        immediately after a user turn or a function-response turn. After the
+        system prompt, the safest entry point is a ``user`` message. So we
+        advance ``start`` to the first ``user`` message at or after it — this
+        also skips orphan ``tool`` messages and orphan ``assistant`` tool_calls
+        whose context was compressed into the system prompt."""
         n = len(self._history)
         s = max(0, min(start, n))
-        while s < n and self._history[s].get("role") == "tool":
+        while s < n and self._history[s].get("role") != "user":
             s += 1
         return self._history[s:]
 
@@ -260,13 +266,47 @@ class TauToolCallingAgent:
 
     def __init__(self, model: str, provider: str, tools_info: List[Dict[str, Any]],
                  context_manager: TauContextManager, temperature: float = 0.0,
-                 max_steps: int = 30):
+                 max_steps: int = 30, reasoning_effort: Optional[str] = "disable"):
         self.model = model
         self.provider = provider
         self.tools_info = tools_info
         self.ctx = context_manager
         self.temperature = temperature
         self.max_steps = max_steps
+        # Thinking/reasoning control for thinking models (e.g. gemini-3.x). litellm
+        # maps reasoning_effort to provider thinking budgets; "disable" turns it
+        # off for decisive, cheap tool-calling. None leaves provider defaults.
+        self.reasoning_effort = reasoning_effort
+
+    def _complete(self, completion, messages):
+        """Call litellm with retries. Falls back by dropping reasoning_effort,
+        then retries transient errors with backoff. Returns None on hard failure.
+        """
+        import time
+
+        for attempt in range(4):
+            kwargs = dict(messages=messages, model=self.model,
+                          custom_llm_provider=self.provider,
+                          tools=self.tools_info, temperature=self.temperature)
+            if self.reasoning_effort:
+                kwargs["reasoning_effort"] = self.reasoning_effort
+            try:
+                return completion(**kwargs)
+            except Exception as e:
+                msg = str(e).lower()
+                # If the model rejects reasoning_effort, drop it and retry now.
+                if self.reasoning_effort and "reasoning" in msg:
+                    self.reasoning_effort = None
+                    continue
+                # Transient errors -> backoff and retry.
+                if attempt < 3 and any(k in msg for k in
+                                       ("rate", "429", "timeout", "500", "503",
+                                        "overloaded", "unavailable", "internal")):
+                    time.sleep(2 ** attempt)
+                    continue
+                self._last_error = str(e)[:200]
+                return None
+        return None
 
     def solve(self, env, task_index: int) -> TauTrace:
         from litellm import completion
@@ -274,18 +314,16 @@ class TauToolCallingAgent:
         reset = env.reset(task_index=task_index)
         self.ctx.reset(env.wiki, reset.observation)
         trace = TauTrace()
+        self._last_error = None
 
         for _ in range(self.max_steps):
             messages = self.ctx.messages()
             trace.prompt_tokens.append(
                 count_tokens("\n".join(m.get("content") or "" for m in messages))
             )
-            try:
-                res = completion(messages=messages, model=self.model,
-                                 custom_llm_provider=self.provider,
-                                 tools=self.tools_info, temperature=self.temperature)
-            except Exception as e:
-                trace.error = f"completion error: {e}"
+            res = self._complete(completion, messages)
+            if res is None:
+                trace.error = self._last_error or "completion failed after retries"
                 break
 
             msg = res.choices[0].message.model_dump()
