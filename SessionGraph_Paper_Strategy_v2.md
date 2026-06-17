@@ -104,6 +104,8 @@ Episodic memory extraction from conversations. Integrates with LangGraph storage
 
 **Tool calling:** ScaleMCP (Lumer et al., 2025b); ToolLLM (Qin et al., 2023); ToolACE (Liu et al., 2024); BFCL-V3 (Patil et al., 2025).
 
+**Cross-session / external memory (orthogonal axis):** BFCL-V4 "Agentic Memory Management" (Berkeley, 2026) evaluates agents that store/retrieve facts across *separate* sessions via external memory tools (KV / vector / recursive-summary backends), in a snapshot-and-reload protocol. This is the cross-session, model-driven memory quadrant — like ReMe and LangMem. SessionGraph is orthogonal: it manages *within-session* state and is not a tool the model calls but the layer that assembles the prompt. We cite BFCL-V4 memory as concurrent work that makes the in-session vs. cross-session distinction concrete.
+
 **Memory surveys:** Wu et al. (2025b); Zhang et al. (2025b).
 
 **Procedural/experience memory:** CER (Liu et al., 2025b); AgentKB (Tang et al., 2025); ExpeL (Zhao et al., 2024); A-Mem (Xu et al., 2025); Reflexion (Shinn et al., 2023).
@@ -139,7 +141,7 @@ Episodic memory extraction from conversations. Integrates with LangGraph storage
 ### Contribution 5: ToolTurnBench Benchmark
 **Claim:** We release ToolTurnBench, a benchmark of multi-turn, tool-augmented sessions with gold-standard context requirements annotated per turn, covering 3 domains.
 
-**Evidence needed:** Inter-annotator agreement scores. Dataset statistics. Show that existing benchmarks (BFCL-V3, AppWorld) don't capture the artifact-reference-resolution problem.
+**Evidence needed:** Inter-annotator agreement scores. Dataset statistics. Show that existing benchmarks (AppWorld, τ-bench) don't capture the *per-turn* artifact-reference-resolution problem — they measure end-task success, not which past context was required.
 
 ---
 
@@ -159,12 +161,13 @@ SessionGraph structures this selection through a hierarchical graph G = (V_1 ∪
 
 Existing benchmarks don't test the core capability we're claiming:
 
-- **BFCL-V3:** Tests multi-turn function calling correctness. No annotation of which past turn context is needed per turn. No artifact-reference resolution.
-- **AppWorld:** Tests interactive coding agent task completion. Long sessions but no gold-standard context requirements. Can't measure *why* an agent fails (missing context vs. wrong reasoning).
+- **BFCL-V3/V4 multi-turn:** Tests multi-turn function-calling correctness, but turns are largely self-contained; "long_context" means long tool schemas, not long history. No annotation of required past-turn context; little artifact-reference resolution. (Not used — see §9.4.)
+- **BFCL-V4 memory:** Tests *cross-session* recall via external memory tools the model calls itself (snapshot-and-reload across sessions). Orthogonal to our in-session scope — cited as related work, not an eval target.
+- **AppWorld:** Tests interactive coding agent task completion with long sessions and real cross-step artifact reuse. It has no *per-turn* gold context requirements, so it can't isolate *why* an agent fails — but its objective TGC makes it our primary downstream external benchmark (we hold the agent fixed and vary context management).
 - **AgentBoard:** Tests long-horizon planning tasks. Text action-observation pairs only. No structured artifacts (DataFrames, SQL).
 - **LongMemEval:** Tests long-term memory recall. Cross-session, mostly factual recall.
 
-**ToolTurnBench fills the gap:** Multi-turn sessions with tool outputs, annotated per-turn with which past turns and artifacts are required context.
+**ToolTurnBench fills the gap:** Multi-turn sessions with tool outputs, annotated per-turn with which past turns and artifacts are required context — the only way to measure context recall/precision directly (which AppWorld/τ-bench cannot).
 
 ### 8.2 Construction Methodology
 
@@ -207,7 +210,7 @@ Run three baselines (full context, sliding window, summarization) on the benchma
 
 - **Weeks 1-2:** LLM-generate 100 sessions with structured templates
 - **Weeks 2-3:** Author + 1-2 annotators do gold annotations (parallelizable)
-- Start with 50 sessions if 100 isn't feasible. Compensate with BFCL-V3/AppWorld external validation.
+- Start with 50 sessions if 100 isn't feasible. Compensate with AppWorld/τ-bench external validation.
 
 ---
 
@@ -246,7 +249,7 @@ Run three baselines (full context, sliding window, summarization) on the benchma
 |--------|-----------|-------------|
 | **Context Recall** | Fraction of gold-required turns/artifacts present in assembled context | On ToolTurnBench with gold annotations |
 | **Context Precision** | Fraction of assembled context that is gold-required (less noise) | On ToolTurnBench |
-| **Task Completion Rate** | Agent completes the turn's task correctly | LLM-as-judge on ToolTurnBench; native metrics on BFCL-V3/AppWorld |
+| **Task Completion Rate** | Agent completes the turn's task correctly | LLM-as-judge on ToolTurnBench; native metrics on AppWorld (TGC) / τ-bench (pass@1) |
 | **Tool Correctness** | Tool calls match expected parameters | Compare generated tool calls to gold standard |
 | **Hallucination Rate** | Agent fabricates data not present in any artifact | Automated: check if response claims are supported by context artifacts |
 | **Response Faithfulness** | Response accurately reflects retrieved artifact data | LLM-as-judge (0-1 scale) |
@@ -263,15 +266,48 @@ Run three baselines (full context, sliding window, summarization) on the benchma
 
 ### 9.4 Evaluation on Existing Benchmarks
 
-**BFCL-V3 (Patil et al., 2025):**
-- Use the base multi-turn category (200 tasks)
-- Measure Tool Correctness and Task Completion with SessionGraph managing context vs. baselines
-- Key hypothesis: SessionGraph maintains higher tool correctness at later turns because it provides better context
+> **Benchmark-fit revision (June 2026).** We inspected the candidate external
+> benchmarks against our thesis (in-session, artifact-aware context retrieval).
+> The conclusion inverts the original plan: **AppWorld is the strong fit and is
+> now our primary external benchmark; BFCL multi-turn is a poor fit and is
+> dropped as an evaluation target.** Reasons, from inspecting the actual data:
+> - **AppWorld** has long sessions (avg ~42 API calls/task, up to 244) with
+>   genuine cross-step artifact reuse — later code reuses tokens, IDs, and
+>   records produced by earlier calls — and objective state-based TGC scoring.
+>   This is exactly the pattern SessionGraph manages.
+> - **BFCL-V3/V4 multi-turn** turns are largely self-contained imperative
+>   operations; the `long_context` category refers to long *tool schemas*, not
+>   long conversational history. There is little cross-turn artifact reference,
+>   so context management barely moves the needle (confirmed by inspection).
+> - **BFCL-V4 "memory"** is a brand-new category, but it is *cross-session*
+>   (snapshot-and-reload across separate sessions) using *external memory tools*
+>   the model calls itself. That is the ReMe/LangMem/MemTool quadrant we
+>   explicitly distinguish ourselves from. We therefore cite it in Related Work
+>   as concurrent cross-session work (sharpening our in-session novelty), **not**
+>   as an evaluation target.
 
-**AppWorld (Trivedi et al., 2024):**
-- Use 168 test-normal tasks across 9 simulated apps
-- Measure Task Goal Completion (TGC) with SessionGraph vs. baselines
-- Key hypothesis: SessionGraph reduces cascading failures where missing context from early turns causes wrong API calls in later turns
+**AppWorld (Trivedi et al., 2024) — PRIMARY external benchmark:**
+- Use 168 test-normal tasks across 9 simulated apps (Amazon, Spotify, Venmo, …)
+- Measure Task Goal Completion (TGC) via AppWorld's database-state unit tests,
+  with SessionGraph vs. baselines managing the agent's REPL context
+- Key hypothesis: SessionGraph reduces cascading failures where missing context
+  from early steps causes wrong API calls later, at a fraction of the prompt
+  tokens of a full-history agent
+- *Implementation note:* AppWorld pins `pydantic<2` (conflicts with the Gemini
+  SDK), so we run its sandbox as a separate HTTP server and drive it from the
+  agent process over REST. We adapt AppWorld's official `react_code_agent`
+  baseline and swap only the context-management layer (full-history → SessionGraph),
+  isolating the memory variable.
+
+**τ-bench (Yao et al., 2024) — SECONDARY external benchmark:**
+- Airline + retail customer-service domains; multi-turn tool-agent-user dialogue
+- Measure pass@k task success with SessionGraph vs. baselines managing context
+- Moderate fit: stresses in-session *dialogue/policy* state rather than
+  structured artifacts, so it exercises our reference-detection and budget
+  components more than the artifact tier. Included for breadth/external validity.
+
+*(BFCL-V3 is removed from the evaluation suite; see the revision note above. ReMe
+reports on BFCL-V3/AppWorld, so we retain AppWorld for head-to-head comparison.)*
 
 ---
 
@@ -325,15 +361,24 @@ SessionGraph (Ours) | **XX**         | **XX**        | **XX**     | **XX**
 
 ### Table 4: Results on Existing Benchmarks (External Validity)
 
+Primary = AppWorld (test-normal, 168 tasks, TGC). Secondary = τ-bench
+(airline+retail, pass@1). We additionally report average prompt tokens to make
+the efficiency argument. (BFCL-V3 dropped — see §9.4 revision note.)
+
 ```
-Method              | BFCL-V3         | AppWorld
-                    | Tool Correct.   | Task Completion | TGC
---------------------|-----------------|-----------------|------
-No Memory           | 0.XX            | 0.XX            | 0.XX
-Window + Summary    | 0.XX            | 0.XX            | 0.XX
-HiAgent             | 0.XX            | 0.XX            | 0.XX
-SessionGraph (Ours) | **XX**          | **XX**          | **XX**
+Method              | AppWorld        | τ-bench        | Avg prompt
+                    | TGC ↑           | pass@1 ↑       | tokens ↓
+--------------------|-----------------|----------------|-----------
+Full History        | 0.XX            | 0.XX           | ~XXk
+Window + Summary    | 0.XX            | 0.XX           | ~Xk
+HiAgent             | 0.XX            | 0.XX           | ~Xk
+SessionGraph (Ours) | **XX**          | **XX**         | **~Xk**
 ```
+
+*Key narrative:* SessionGraph matches or beats full-history TGC while using far
+fewer prompt tokens per step (bounded vs. linearly growing), and reduces
+cascading failures on long AppWorld tasks where early-step results are needed
+later.
 
 ### Table 5: Scaling Analysis (Performance vs. Session Length)
 
@@ -488,10 +533,10 @@ The paper should present:
 
 | Day | Task |
 |-----|------|
-| Sat-Sun | Set up BFCL-V3 evaluation with SessionGraph + baselines |
-| Mon | Run BFCL-V3 experiments → Table 4 (partial) |
-| Tue | Set up AppWorld evaluation with SessionGraph + baselines |
-| Wed | Run AppWorld experiments → Table 4 (complete) |
+| Sat-Sun | Set up AppWorld eval (sandbox server + agent loop, SessionGraph vs baselines) — DONE (apparatus built) |
+| Mon | Run AppWorld experiments (test-normal) → Table 4 (primary) |
+| Tue | Set up τ-bench eval (airline+retail) with SessionGraph + baselines |
+| Wed | Run τ-bench experiments → Table 4 (secondary) |
 | Thu | Run efficiency experiments → Figure 4 |
 | Fri | Generate Figure 5 (example walkthrough), finalize all figures |
 
@@ -529,14 +574,15 @@ The paper should present:
 
 | Risk | Likelihood | Impact | Mitigation |
 |------|-----------|--------|-----------|
-| **Benchmark too small** | Medium | High | Start with 50 sessions if 100 isn't feasible. Compensate with BFCL-V3/AppWorld external validation. |
+| **Benchmark too small** | Medium | High | Start with 50 sessions if 100 isn't feasible. Compensate with AppWorld/τ-bench external validation. |
 | **HiAgent reimplementation is wrong** | Medium | Medium | Use their published prompts and codebase. Focus comparison on the conceptual difference (subgoal vs. clustering), not just numbers. |
 | **Clustering threshold sensitivity** | Low | Medium | Report sensitivity curve in appendix. Show stable performance across 0.55-0.75. |
 | **LLM summaries have errors** | Low | Low | Ablation: compare LLM summaries vs. extractive (first sentence of each tool result). |
 | **Reviewer says "just engineering"** | High | High | Emphasize: formal problem formulation, ablation proving each component necessary, theoretical argument about why artifact awareness matters (summarization is lossy for structured data), novel benchmark contribution. |
 | **Overlap with Mem-PAL** | Medium | Medium | Crystal clear distinction in Related Work: Mem-PAL = cross-session user modeling (months), SessionGraph = in-session artifact management (one session, one user, structured tool outputs). Different hierarchy, different purpose, different evaluation. |
 | **Results don't show clear advantage** | Low | Critical | If SessionGraph doesn't beat baselines significantly, the paper doesn't work. Mitigation: extensive ablation showing that the *right* context matters more than *more* context. Hallucination rate is the fallback metric — even if task completion is similar, lower hallucination is a strong argument. |
-| **Not enough time for AppWorld** | Medium | Medium | AppWorld is nice-to-have but not essential. BFCL-V3 + ToolTurnBench is sufficient. Drop AppWorld if behind schedule. |
+| **Not enough time for τ-bench** | Medium | Low | τ-bench is the secondary external benchmark. AppWorld (primary) + ToolTurnBench is sufficient. Drop τ-bench if behind schedule. |
+| **AppWorld agent is weak (low absolute TGC)** | Medium | Medium | Use a strong agent model (e.g. Gemini 2.5 Pro) and adapt AppWorld's official react baseline so absolute TGC is competitive; the comparison is SessionGraph vs. baselines holding the agent fixed, plus the prompt-token efficiency argument which holds regardless of absolute TGC. |
 
 ---
 
@@ -552,7 +598,7 @@ The paper should present:
 
 ### Concern 3: "The benchmark is synthetic."
 
-**Rebuttal:** ToolTurnBench is constructed via a hybrid LLM+human pipeline with verified gold annotations (IAA ≥ 0.75). We additionally evaluate on two established benchmarks (BFCL-V3, AppWorld) to demonstrate external validity. The synthetic construction is a strength, not a weakness — it allows controlled variation of session length, reference distance, and domain, which natural data rarely provides.
+**Rebuttal:** ToolTurnBench is constructed via a hybrid LLM+human pipeline with verified gold annotations (IAA ≥ 0.75). We additionally evaluate on two established benchmarks (AppWorld and τ-bench) to demonstrate external validity. The synthetic construction is a strength, not a weakness — it allows controlled variation of session length, reference distance, and domain, which natural data rarely provides.
 
 ### Concern 4: "The clustering threshold seems arbitrary."
 
