@@ -160,15 +160,33 @@ class Dose:
         self.sections[name] = content
         self.total_tokens += token_count
 
-    def to_string(self) -> str:
+    # Default chat-prose section order/headers.
+    _CHAT_ORDER = [
+        ("session_overview", "## Session Context"),
+        ("referenced_turns", "## Relevant Past Interactions"),
+        ("referenced_artifacts", "## Referenced Data & Artifacts"),
+        ("recent_context", "## Recent Context"),
+    ]
+    # Compact view: lean, no narrative headers, drops the cluster-summary prose.
+    # Good for structured-generation agents (e.g. text-to-SQL) where the useful
+    # context is the referenced/recent turns + artifacts, not a session overview.
+    _COMPACT_ORDER = [
+        ("referenced_artifacts", "# Relevant prior results"),
+        ("referenced_turns", "# Relevant prior turns"),
+        ("recent_context", "# Recent turns"),
+    ]
+
+    def to_string(self, view: str = "chat") -> str:
+        """Render the Dose. ``view`` selects a built-in renderer:
+
+        - "chat" (default): narrative sections with markdown headers.
+        - "compact": lean prior-turns/results block, no session-overview prose —
+          better for structured-generation agents where context format matters.
+        """
+        order = self._COMPACT_ORDER if view == "compact" else self._CHAT_ORDER
         parts = []
-        section_order = [
-            ("session_overview", "## Session Context"),
-            ("referenced_turns", "## Relevant Past Interactions"),
-            ("referenced_artifacts", "## Referenced Data & Artifacts"),
-            ("recent_context", "## Recent Context"),
-        ]
-        for key, header in section_order:
-            if key in self.sections and self.sections[key].strip():
-                parts.append(f"{header}\n{self.sections[key]}")
+        for key, header in order:
+            content = self.sections.get(key, "")
+            if content.strip():
+                parts.append(f"{header}\n{content}")
         return "\n\n".join(parts)

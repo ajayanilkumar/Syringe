@@ -105,8 +105,18 @@ class SyringeCoSQLContext(CoSQLContext):
                  config: Optional[SyringeConfig] = None,
                  llm: Optional[LLMInterface] = None):
         self._embedding_model = embedding_model
-        self._config = config or SyringeConfig(context_budget=3000,
-                                               generate_summaries=False)
+        # The compact view drops the cluster-summary section, so don't waste
+        # budget assembling it — reallocate to referenced turns/artifacts (the
+        # prior queries the next SQL turn actually needs).
+        self._config = config or SyringeConfig(
+            context_budget=3000, generate_summaries=False,
+            budget_allocation={
+                "cluster_summaries": 0.0,
+                "recent_context": 0.30,
+                "referenced_turns": 0.40,
+                "referenced_artifacts": 0.30,
+            },
+        )
         self._llm = llm
 
     def reset(self, database_id, cosql_dir):
@@ -115,7 +125,9 @@ class SyringeCoSQLContext(CoSQLContext):
                           config=self._config, llm=self._llm)
 
     def context(self, question):
-        return self.sg.draw(question).to_string()
+        # Compact view: lean prior-queries/result-shape block, no chat-prose
+        # session overview (which is noise for SQL generation).
+        return self.sg.draw(question).to_string(view="compact")
 
     def record(self, question, sql, rows):
         self.sg.inject(
@@ -149,6 +161,7 @@ class TurnResult:
     correct: bool
     prompt_tokens: int
     is_callback: bool = False
+    callback_distance: Optional[int] = None
 
 
 @dataclass
@@ -211,5 +224,6 @@ class CoSQLAgent:
                 question=turn.utterance, pred_sql=pred_sql, correct=correct,
                 prompt_tokens=prompt_tokens,
                 is_callback=getattr(turn, "is_callback", False),
+                callback_distance=getattr(turn, "callback_distance", None),
             ))
         return trace

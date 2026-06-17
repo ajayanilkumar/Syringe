@@ -47,26 +47,25 @@ class CoSQLProtocol(Protocol):
         return artifact
 
     def compact_representation(self, artifact: ArtifactNode, max_tokens: int = 200) -> str:
+        # For context-dependent SQL, the useful prior context is the QUERY and a
+        # tiny sense of the result SHAPE -- not the result data. Dumping result
+        # rows bloats the prompt without helping the next query, so we keep only
+        # the row count and one tiny sample value.
         c = artifact.raw_content or {}
-        sql = c.get("sql", "")
+        sql = " ".join(str(c.get("sql", "")).split())  # collapse whitespace
+        line = f"SQL: {sql[:300]}"
         rows = c.get("rows")
-        parts = [f"SQL: {sql[:300]}"]
         if isinstance(rows, (list, tuple)):
-            parts.append(f"-> {len(rows)} rows")
-            if rows:
-                parts.append(f"sample: {str(rows[:3])[:200]}")
-        return "\n".join(parts)
+            shape = f" [{len(rows)} rows"
+            if rows and isinstance(rows[0], (list, tuple)):
+                shape += f" x {len(rows[0])} cols"
+            shape += "]"
+            line += shape
+        return line
 
     def render_artifact_for_context(self, artifact: ArtifactNode, max_tokens: int = 500) -> str:
-        c = artifact.raw_content or {}
-        sql = c.get("sql", "")
-        rows = c.get("rows")
-        parts = [f"Query: {sql}"]
-        if isinstance(rows, (list, tuple)):
-            n = max(3, max_tokens // 60)
-            parts.append(f"Result ({len(rows)} rows), first {min(n, len(rows))}:")
-            parts.append(str(rows[:n])[: max_tokens * 4])
-        return "\n".join(parts)
+        # Same lean representation in-context: query first, result shape only.
+        return self.compact_representation(artifact, max_tokens)
 
     def extract_entities(self, text: str) -> Set[str]:
         # data-ish identifiers from the user utterance + any SQL fragments

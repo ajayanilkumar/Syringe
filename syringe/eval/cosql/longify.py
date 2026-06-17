@@ -54,35 +54,66 @@ def _interleave(dialogues: List[CoSQLDialogue]) -> List[CoSQLTurn]:
     return out
 
 
-def _make_callbacks(turns: List[CoSQLTurn], rng: random.Random,
-                    n_callbacks: int) -> List[CoSQLTurn]:
-    """Build callback turns referencing earlier turns (by their utterance)."""
-    callbacks: List[CoSQLTurn] = []
-    # candidates: turns with non-trivial gold SQL, not too recent
-    candidates = [i for i, t in enumerate(turns) if t.query and len(turns) - i > 2]
-    rng.shuffle(candidates)
-    for idx in candidates[:n_callbacks]:
-        ref = turns[idx]
+def _insert_distant_callbacks(turns: List[CoSQLTurn], rng: random.Random,
+                              n_callbacks: int, min_distance: int) -> List[CoSQLTurn]:
+    """Interleave callback turns that reference a turn at least ``min_distance``
+    back. Callbacks are *elliptical* — they refer to the earlier question without
+    restating its SQL, so resolving them requires the earlier turn to be in scope
+    (a short sliding window that has dropped it will fail). Gold SQL = the
+    referenced turn's gold query.
+
+    Callbacks are spread through the back half of the session (not all at the
+    end), so callback distances vary and we can report accuracy by distance.
+    """
+    out = list(turns)
+    # Insert from the back so earlier insertion indices stay valid.
+    # Choose insertion points in the back 60% of the session.
+    n = len(out)
+    start_zone = n // 2
+    insert_points = sorted(
+        rng.sample(range(start_zone, n + 1),
+                   k=min(n_callbacks, max(1, n + 1 - start_zone))),
+        reverse=True,
+    )
+    for ins in insert_points:
+        # eligible sources: turns with gold SQL at least min_distance before `ins`
+        srcs = [i for i in range(0, ins - min_distance) if out[i].query
+                and not out[i].is_callback]
+        if not srcs:
+            continue
+        idx = rng.choice(srcs)
+        ref = out[idx]
         topic = ref.utterance.rstrip("?.").strip()
-        callbacks.append(CoSQLTurn(
-            utterance=f"Going back to the earlier question \"{topic}\" — "
-                      f"run that same query again.",
-            query=ref.query,             # gold = the referenced earlier query
-            is_callback=True,
+        # elliptical phrasing: reference the earlier question, ask to redo it
+        utt = rng.choice([
+            f"Earlier you answered \"{topic}\". Show me that result again.",
+            f"Let's revisit the question about \"{topic}\" from before — same query.",
+            f"Back to \"{topic}\" — give me that answer once more.",
+        ])
+        cb = CoSQLTurn(
+            utterance=utt, query=ref.query, is_callback=True,
             source_dialogue=ref.source_dialogue,
-        ))
-    return callbacks
+            callback_distance=ins - idx,
+        )
+        out.insert(ins, cb)
+    return out
 
 
 def build_cosql_long(dialogues: List[CoSQLDialogue],
-                     dialogues_per_session: int = 3,
-                     callbacks_per_session: int = 2,
+                     dialogues_per_session: int = 4,
+                     callbacks_per_session: int = 3,
+                     min_callback_distance: int = 6,
                      max_sessions: Optional[int] = None,
                      seed: int = 0) -> List[CoSQLDialogue]:
-    """Construct CoSQL-Long sessions by same-DB interleaving + injected callbacks.
+    """Construct CoSQL-Long sessions by same-DB interleaving + DISTANT callbacks.
 
-    Returns a list of augmented ``CoSQLDialogue`` (one per long session). Only
-    databases with at least ``dialogues_per_session`` dialogues are used.
+    Each callback references a turn at least ``min_callback_distance`` turns back
+    (so it falls outside a short sliding window) using elliptical phrasing that
+    requires the earlier turn to be in scope. Callbacks are interspersed through
+    the back half so distances vary; each carries ``callback_distance`` for
+    by-distance reporting.
+
+    Only databases with >= ``dialogues_per_session`` dialogues are used.
     """
     rng = random.Random(seed)
     by_db = _group_by_db(dialogues)
@@ -91,14 +122,15 @@ def build_cosql_long(dialogues: List[CoSQLDialogue],
     for db_id, ds in sorted(by_db.items()):
         if len(ds) < dialogues_per_session:
             continue
-        # chunk the db's dialogues into groups of `dialogues_per_session`
         pool = list(ds)
         rng.shuffle(pool)
         for i in range(0, len(pool) - dialogues_per_session + 1, dialogues_per_session):
             group = pool[i:i + dialogues_per_session]
             turns = _interleave(group)
-            # insert callbacks at the end (long-distance by construction)
-            turns += _make_callbacks(turns, rng, callbacks_per_session)
+            if len(turns) <= min_callback_distance:
+                continue  # too short to host distant callbacks
+            turns = _insert_distant_callbacks(turns, rng, callbacks_per_session,
+                                              min_callback_distance)
             sessions.append(CoSQLDialogue(
                 database_id=db_id,
                 turns=turns,

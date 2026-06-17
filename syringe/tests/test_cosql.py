@@ -87,16 +87,33 @@ def test_execution_match_wrong_query_fails():
 
 
 @_has
-def test_build_cosql_long_interleaves_and_adds_callbacks():
+def test_build_cosql_long_interleaves_and_adds_distant_callbacks():
     from syringe.eval.cosql import load_dialogues, build_cosql_long
     ds = load_dialogues("dev", cosql=_COSQL)
-    longs = build_cosql_long(ds, dialogues_per_session=3, callbacks_per_session=2,
-                             max_sessions=3, seed=0)
+    longs = build_cosql_long(ds, dialogues_per_session=4, callbacks_per_session=3,
+                             min_callback_distance=6, max_sessions=5, seed=0)
     assert longs, "expected at least one long session"
     s = longs[0]
-    # longer than a typical native dialogue
-    assert len(s.turns) > 6
-    # contains callbacks and multiple source dialogues (interleaved)
-    assert any(t.is_callback for t in s.turns)
+    assert len(s.turns) > 8
+    cbs = [t for t in s.turns if t.is_callback]
+    assert cbs, "expected callbacks"
+    # every callback references a turn at least min_callback_distance back
+    for t in cbs:
+        assert t.callback_distance is not None and t.callback_distance >= 6
+    # interleaved from multiple source dialogues
     srcs = {t.source_dialogue for t in s.turns if t.source_dialogue is not None}
     assert len(srcs) >= 2
+
+
+def test_dose_compact_view_drops_session_overview():
+    from syringe.core.types import Dose
+    d = Dose()
+    d.add_section("session_overview", "lots of cluster prose", 10)
+    d.add_section("referenced_artifacts", "SQL: SELECT 1 [1 rows]", 5)
+    d.add_section("recent_context", "Q: ...", 5)
+    chat = d.to_string("chat")
+    compact = d.to_string("compact")
+    assert "cluster prose" in chat            # chat keeps overview
+    assert "cluster prose" not in compact     # compact drops it
+    assert "SELECT 1" in compact              # compact keeps artifacts
+    assert "## Session Context" not in compact  # no chat headers

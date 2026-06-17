@@ -22,6 +22,7 @@ class CoSQLTurn:
     query: str                       # gold SQL (may be empty for some turns)
     is_callback: bool = False        # set by the CoSQL-Long augmenter
     source_dialogue: Optional[int] = None  # original dialogue index (augmenter)
+    callback_distance: Optional[int] = None  # turns back to the referenced turn
 
 
 @dataclass

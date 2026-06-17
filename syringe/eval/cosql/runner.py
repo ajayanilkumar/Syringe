@@ -46,6 +46,11 @@ def run_cosql_checkpointed(checkpoint, conditions: dict,
                 if cb:
                     metrics["callback_accuracy"] = mean(1.0 if t.correct else 0.0 for t in cb)
                     metrics["n_callbacks"] = len(cb)
+                    # per-callback (distance, correct) for by-distance analysis
+                    metrics["callbacks"] = [
+                        {"distance": t.callback_distance, "correct": bool(t.correct)}
+                        for t in cb
+                    ]
                 rec = CheckpointRecord(cond_name, tid, metrics, error=trace.error)
             except Exception as e:
                 rec = CheckpointRecord(cond_name, tid,
