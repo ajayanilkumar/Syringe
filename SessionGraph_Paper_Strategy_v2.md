@@ -310,12 +310,46 @@ differs per harness. The "w/o recency window" ablation isolates this effect.
   baseline and swap only the context-management layer (full-history → SessionGraph),
   isolating the memory variable.
 
+**CoSQL (Yu et al., 2019) — DATA-ANALYTICS external benchmark:**
+- Cross-domain conversational text-to-SQL: 3,000 Wizard-of-Oz dialogues, ~30K
+  turns, 200 databases / 138 domains. Each turn is a context-dependent question
+  whose gold SQL depends on the interaction history (follow-ups, elliptical
+  references — e.g. "Which models are the most popular?" after a maker query).
+- This is the natural data-analytics instantiation of our thesis: turns produce
+  SQL/result artifacts that later turns reference. It directly measures
+  **artifact-aware reference resolution** (Contribution 3) on real data.
+- **Two measurements, reported side by side so the regimes are not conflated:**
+  1. *CoSQL (native, short)* — dialogues average ~5 turns, so the context budget
+     is rarely the bottleneck. Here we measure **execution accuracy** of the
+     generated SQL (run against CoSQL's SQLite DBs, compare result sets) to test
+     whether SessionGraph supplies the right prior context for correct
+     context-dependent SQL. Baselines: full-history, sliding window, summary.
+  2. *CoSQL-Long (controlled augmentation)* — to test scaling, we construct
+     longer sessions by **interleaving multiple same-database dialogues** (topic
+     switch/return) and inserting explicit **callback turns** that reference an
+     earlier dialogue's query/result. This yields genuine long-distance
+     references over shared schema entities. We sweep session length (≈5/15/30/45
+     turns) and report execution accuracy **and** prompt tokens/turn. *This is
+     synthetic augmentation we built; the construction algorithm is in the
+     appendix, and native CoSQL is always reported alongside so the short-session
+     reality is explicit.* CoSQL-Long is the real-data analogue of ToolTurnBench's
+     controlled-length design and validates it.
+- Scoring: execution accuracy (Spider/CoSQL evaluator semantics) + tokens/turn.
+  License CC BY-SA 4.0; DBs included with the dataset.
+
 **τ-bench (Yao et al., 2024) — SECONDARY external benchmark:**
 - Airline + retail customer-service domains; multi-turn tool-agent-user dialogue
 - Measure pass@k task success with SessionGraph vs. baselines managing context
 - Moderate fit: stresses in-session *dialogue/policy* state rather than
   structured artifacts, so it exercises our reference-detection and budget
   components more than the artifact tier. Included for breadth/external validity.
+
+**PRACTIQ (Dong et al., NAACL 2025) — noted as future work, not evaluated.**
+Conversational text-to-SQL focused on *ambiguous/unanswerable* queries
+(clarification dialogue). This tests answerability/ambiguity handling rather than
+in-session memory, so it is tangential to our thesis; we note it as a direction
+for combining SessionGraph with clarification. (It is also a Python-3.10-only
+generation pipeline requiring Spider + Bedrock, a poor cost/benefit for us now.)
 
 *(BFCL-V3 is removed from the evaluation suite; see the revision note above. ReMe
 reports on BFCL-V3/AppWorld, so we retain AppWorld for head-to-head comparison.)*
@@ -368,7 +402,7 @@ HiAgent             | 0.XX           | 0.XX          | 0.XX       | 0.XX
 SessionGraph (Ours) | **XX**         | **XX**        | **XX**     | **XX**
 ```
 
-*Key narrative:* SessionGraph generalizes across domains because the core graph structure is domain-agnostic; only the adapter changes.
+*Key narrative:* SessionGraph generalizes across domains because the core graph structure is domain-agnostic; only the adapter changes. The **Data Analytics** column is grounded in real data via **native CoSQL** (execution accuracy), not only the synthetic ToolTurnBench split.
 
 ### Table 4: Results on Existing Benchmarks (External Validity)
 
@@ -402,6 +436,13 @@ SessionGraph     | 0.XX       | 0.XX  | 0.XX  | 0.XX  | 0.XX
 ```
 
 *Key narrative:* SessionGraph maintains stable performance as sessions grow. Baselines degrade. This is the production-readiness argument.
+
+We run this scaling analysis on three length-controlled sources: ToolTurnBench
+(synthetic), AppWorld (natural long sessions), and **CoSQL-Long** (real-data
+augmentation: same-database dialogue interleaving with injected callbacks,
+swept at ≈5/15/30/45 turns). Each plots execution/task accuracy and prompt
+tokens/turn vs. length. CoSQL-Long is always shown next to native CoSQL so the
+augmentation is transparent.
 
 ### Figure 1: Architecture Overview
 Three-tier diagram showing clusters → turn nodes → artifact nodes with typed edges. Clean, professional.
