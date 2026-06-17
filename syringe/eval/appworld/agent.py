@@ -170,11 +170,27 @@ class ReactCodeAgent:
                 + "Write the next python code block."
             )
             prompt_tokens = count_tokens(prompt)
-            response = self.llm.generate(prompt, max_tokens=600)
+            response = self.llm.generate(prompt, max_tokens=1024)
             code = extract_code(response)
             if not code:
-                trace.error = f"no code at step {step}: {response[:120]}"
-                break
+                # Don't abort the whole task on a malformed step — nudge once and
+                # retry. Only give up (record error, continue) after repeated misses.
+                self._no_code_streak = getattr(self, "_no_code_streak", 0) + 1
+                retry_prompt = (
+                    f"{SYSTEM_INSTRUCTIONS}\n\nTASK:\n{task_prompt}\n\n"
+                    + (f"PRIOR STEPS / CONTEXT:\n{prior}\n\n" if prior.strip() else "")
+                    + "Your previous reply did not contain a python code block. "
+                    "Respond with EXACTLY ONE fenced ```python ... ``` block and nothing else."
+                )
+                response = self.llm.generate(retry_prompt, max_tokens=1024)
+                code = extract_code(response)
+                if not code:
+                    if self._no_code_streak >= 3:
+                        trace.error = f"no code at step {step}: {response[:120]}"
+                        break
+                    continue
+            self._no_code_streak = 0
+            trace.error = None  # a later good step clears a transient miss
 
             try:
                 output = world.execute(code)

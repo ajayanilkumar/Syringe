@@ -103,3 +103,51 @@ def run_tasks(task_ids: List[str], llm,
             print(f"  [{i+1}/{len(task_ids)}] {tid}: TGC={tgc} "
                   f"steps={len(trace.steps)}" + (f" err={trace.error[:40]}" if trace.error else ""))
     return res
+
+
+def run_appworld_checkpointed(checkpoint, conditions: dict, task_ids: List[str],
+                              llm, experiment_name: str = "syringe",
+                              max_steps: int = 25,
+                              server_url: Optional[str] = "http://localhost:8123",
+                              progress: bool = True):
+    """Resumable run over (condition x task) for AppWorld. Appends a checkpoint
+    record after every task; skips any (condition, task) already recorded.
+
+    ``conditions`` maps condition-name -> a zero-arg context-manager factory.
+    Requires the AppWorld environment server (see the two-venv setup). Returns
+    the checkpoint (use ``.summary()`` for aggregates; "reward" == TGC).
+    """
+    from ..checkpoint import CheckpointRecord
+    from statistics import mean as _mean
+
+    total = len(conditions) * len(task_ids)
+    done_count = 0
+    for cond_name, factory in conditions.items():
+        for tid in task_ids:
+            if checkpoint.is_done(cond_name, tid):
+                done_count += 1
+                continue
+            try:
+                cm = factory()
+                tgc, trace = run_task(tid, llm, cm,
+                                      experiment_name=f"{experiment_name}_{cond_name}",
+                                      max_steps=max_steps, server_url=server_url)
+                toks = [s.prompt_tokens for s in trace.steps]
+                rec = CheckpointRecord(
+                    condition=cond_name, task_id=tid,
+                    metrics={"reward": tgc, "tgc": tgc, "steps": len(trace.steps),
+                             "avg_prompt_tokens": _mean(toks) if toks else float("nan")},
+                    error=trace.error,
+                )
+            except Exception as e:  # never lose the run on one bad task
+                rec = CheckpointRecord(condition=cond_name, task_id=tid,
+                                       metrics={"reward": 0.0, "tgc": 0.0, "steps": 0},
+                                       error=f"runner exception: {e}"[:200])
+            checkpoint.append(rec)
+            done_count += 1
+            if progress:
+                m = rec.metrics
+                print(f"[{done_count}/{total}] {cond_name} {tid}: "
+                      f"TGC={m.get('tgc')} steps={m.get('steps')}"
+                      + (f" ERR={rec.error[:50]}" if rec.error else ""))
+    return checkpoint
