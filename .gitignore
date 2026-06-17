@@ -226,3 +226,4 @@ __pycache__/
 data/
 experiments/
 .claude/settings.local.json
+results/

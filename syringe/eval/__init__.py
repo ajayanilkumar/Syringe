@@ -26,6 +26,7 @@ from .baselines import (
 )
 from .metrics import TurnScore, aggregate, score_turn
 from .runner import EvalResult, evaluate, evaluate_all
+from .checkpoint import CheckpointRecord, JSONLCheckpoint
 from .ablation import ABLATIONS, build_ablation_strategies
 from .sweep import ALLOCATION_GRID, scaling_curve, sweep_budget_allocation
 
@@ -53,4 +54,6 @@ __all__ = [
     "ALLOCATION_GRID",
     "sweep_budget_allocation",
     "scaling_curve",
+    "JSONLCheckpoint",
+    "CheckpointRecord",
 ]

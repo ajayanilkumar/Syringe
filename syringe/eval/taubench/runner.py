@@ -62,6 +62,69 @@ def run_tau_task(env, agent: TauToolCallingAgent, task_index: int):
     return trace
 
 
+def run_one(env_name: str, task_index: int, agent_model: str, agent_provider: str,
+            context_manager_factory: Callable[[], TauContextManager],
+            user_model: str = "gemini-2.5-flash", user_provider: str = "gemini",
+            task_split: str = "test", max_steps: int = 30, temperature: float = 0.0):
+    """Run a single (condition, task) and return its trace. Fresh env per call."""
+    from tau_bench.envs import get_env
+
+    env = get_env(env_name, user_strategy="llm", user_model=user_model,
+                  user_provider=user_provider, task_split=task_split,
+                  task_index=task_index)
+    cm = context_manager_factory()
+    agent = TauToolCallingAgent(agent_model, agent_provider, env.tools_info, cm,
+                                temperature=temperature, max_steps=max_steps)
+    return run_tau_task(env, agent, task_index)
+
+
+def run_tau_checkpointed(checkpoint, conditions: dict, env_name: str,
+                         task_indices: List[int], agent_model: str,
+                         agent_provider: str = "gemini",
+                         user_model: str = "gemini-2.5-flash",
+                         user_provider: str = "gemini", task_split: str = "test",
+                         max_steps: int = 30, temperature: float = 0.0,
+                         progress: bool = True):
+    """Resumable run over (condition x task). Appends a checkpoint record after
+    every task; skips any (condition, task) already recorded.
+
+    ``conditions`` maps condition-name -> a zero-arg context-manager factory.
+    Returns the checkpoint (use ``.summary()`` for aggregates).
+    """
+    from ..checkpoint import CheckpointRecord
+
+    total = len(conditions) * len(task_indices)
+    done_count = 0
+    for cond_name, factory in conditions.items():
+        for ti in task_indices:
+            if checkpoint.is_done(cond_name, ti):
+                done_count += 1
+                continue
+            try:
+                trace = run_one(env_name, ti, agent_model, agent_provider, factory,
+                                user_model=user_model, user_provider=user_provider,
+                                task_split=task_split, max_steps=max_steps,
+                                temperature=temperature)
+                rec = CheckpointRecord(
+                    condition=cond_name, task_id=ti,
+                    metrics={"reward": trace.reward, "steps": trace.steps,
+                             "avg_prompt_tokens": trace.avg_prompt_tokens},
+                    error=trace.error,
+                )
+            except Exception as e:  # never lose the run on one bad task
+                rec = CheckpointRecord(condition=cond_name, task_id=ti,
+                                       metrics={"reward": 0.0, "steps": 0},
+                                       error=f"runner exception: {e}"[:200])
+            checkpoint.append(rec)
+            done_count += 1
+            if progress:
+                m = rec.metrics
+                print(f"[{done_count}/{total}] {cond_name} task {ti}: "
+                      f"reward={m.get('reward')} steps={m.get('steps')}"
+                      + (f" ERR={rec.error[:50]}" if rec.error else ""))
+    return checkpoint
+
+
 def run_tau_tasks(env_name: str, task_indices: List[int],
                   agent_model: str, agent_provider: str,
                   context_manager_factory: Callable[[], TauContextManager],
