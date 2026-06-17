@@ -29,6 +29,9 @@ scikit-learn>=1.3
 # tau-bench is pydantic-v2 compatible and installs into the main venv:
 #   pip install "git+https://github.com/sierra-research/tau-bench.git"
 # It pulls in litellm, which routes Gemini via GEMINI_API_KEY.
+#
+# CoSQL needs no extra package (uses stdlib sqlite3). Download the dataset and
+# point COSQL_DIR at the 'cosql_dataset' directory (CC BY-SA 4.0).
 
 # Tests
 pytest>=7.0

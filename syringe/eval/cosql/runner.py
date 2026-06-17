@@ -1,0 +1,63 @@
+"""Checkpointed CoSQL runner: per-dialogue execution accuracy + tokens."""
+from __future__ import annotations
+
+from statistics import mean
+from typing import Callable, List, Optional
+
+from .agent import CoSQLAgent, CoSQLContext, DialogueTrace
+from .loader import CoSQLDialogue
+
+
+def run_dialogue(dialogue: CoSQLDialogue, llm, context_manager: CoSQLContext,
+                 cosql_dir: Optional[str] = None) -> DialogueTrace:
+    return CoSQLAgent(llm, context_manager, cosql_dir=cosql_dir).run(dialogue)
+
+
+def run_cosql_checkpointed(checkpoint, conditions: dict,
+                           dialogues: List[CoSQLDialogue], llm,
+                           cosql_dir: Optional[str] = None,
+                           progress: bool = True):
+    """Resumable run over (condition x dialogue). One checkpoint record per
+    dialogue with accuracy, callback-accuracy, turns, and avg prompt tokens.
+
+    ``conditions`` maps name -> zero-arg context-manager factory. Returns the
+    checkpoint (``.summary()`` aggregates; "reward" == per-dialogue accuracy).
+    """
+    from ..checkpoint import CheckpointRecord
+
+    total = len(conditions) * len(dialogues)
+    done = 0
+    for cond_name, factory in conditions.items():
+        for d in dialogues:
+            tid = d.dialogue_id
+            if checkpoint.is_done(cond_name, tid):
+                done += 1
+                continue
+            try:
+                trace = run_dialogue(d, llm, factory(), cosql_dir=cosql_dir)
+                cb = [t for t in trace.turns if t.is_callback]
+                metrics = {
+                    "reward": trace.accuracy,          # exec accuracy (all turns)
+                    "accuracy": trace.accuracy,
+                    "n_turns": len(trace.turns),
+                    "avg_prompt_tokens": trace.avg_prompt_tokens,
+                    "db": d.database_id,
+                }
+                if cb:
+                    metrics["callback_accuracy"] = mean(1.0 if t.correct else 0.0 for t in cb)
+                    metrics["n_callbacks"] = len(cb)
+                rec = CheckpointRecord(cond_name, tid, metrics, error=trace.error)
+            except Exception as e:
+                rec = CheckpointRecord(cond_name, tid,
+                                       {"reward": 0.0, "accuracy": 0.0, "n_turns": 0},
+                                       error=f"runner exception: {e}"[:200])
+            checkpoint.append(rec)
+            done += 1
+            if progress:
+                m = rec.metrics
+                cba = m.get("callback_accuracy")
+                print(f"[{done}/{total}] {cond_name} {tid} ({m.get('db')}): "
+                      f"acc={m.get('accuracy'):.2f} turns={m.get('n_turns')}"
+                      + (f" cb_acc={cba:.2f}" if cba is not None else "")
+                      + (f" ERR={rec.error[:40]}" if rec.error else ""))
+    return checkpoint
