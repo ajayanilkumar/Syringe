@@ -42,3 +42,12 @@ class SyringeConfig:
     # Behaviour toggles
     generate_summaries: bool = True   # if False, use cheap extractive summaries
     recent_turn_count: int = 2
+
+    # Ablation toggles (all True = full system). Used for the ablation study.
+    use_clustering: bool = True          # Tier 1: topical clustering
+    use_artifacts: bool = True           # Tier 3: raw artifact storage/retrieval
+    use_reference_detection: bool = True  # multi-signal reference detection
+    use_entity_overlap: bool = True      # entity-overlap signal within detection
+    use_semantic_refs: bool = True       # semantic-similarity signal within detection
+    use_budget_allocation: bool = True   # tiered budget vs. uniform split
+    use_lineage: bool = True             # artifact derived-from tracking

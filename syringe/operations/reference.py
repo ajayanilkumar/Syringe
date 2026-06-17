@@ -33,9 +33,16 @@ class ReferenceDetector:
 
     def detect(self, user_query: str, query_embedding: np.ndarray, syringe: "Syringe") -> List[Reference]:
         references: List[Reference] = []
+        # Ablation: w/o reference detection -> recency only.
+        if not self.config.use_reference_detection:
+            references.extend(self._detect_recency(syringe))
+            return self._deduplicate_and_rank(references)
+
         references.extend(self._detect_explicit_patterns(user_query))
-        references.extend(self._detect_semantic_similarity(query_embedding, syringe))
-        references.extend(self._detect_entity_overlap(user_query, syringe))
+        if self.config.use_semantic_refs:
+            references.extend(self._detect_semantic_similarity(query_embedding, syringe))
+        if self.config.use_entity_overlap:
+            references.extend(self._detect_entity_overlap(user_query, syringe))
         references.extend(self._detect_recency(syringe))
         return self._deduplicate_and_rank(references)
 

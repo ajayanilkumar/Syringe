@@ -117,7 +117,7 @@ class Syringe:
 
         self._wire_edges(turn_id, cluster_id, artifact_ids, references)
 
-        if turn_id % self.config.maintenance_interval == 0:
+        if self.config.use_clustering and turn_id % self.config.maintenance_interval == 0:
             self._maintain_clusters()
 
         return turn
@@ -197,9 +197,11 @@ class Syringe:
                 turn_id=turn_id,
             )
             # Derivation detection (against artifacts that already exist).
-            parents = self.protocol.detect_derivation(artifact, self.artifacts)
-            if parents:
-                artifact.derived_from = parents
+            # Ablation: w/o lineage -> skip derived-from tracking.
+            if self.config.use_lineage:
+                parents = self.protocol.detect_derivation(artifact, self.artifacts)
+                if parents:
+                    artifact.derived_from = parents
 
             self.artifacts[artifact.artifact_id] = artifact
             artifact_ids.append(artifact.artifact_id)
@@ -243,6 +245,14 @@ class Syringe:
     # ------------------------------------------------------------------ #
 
     def _assign_cluster(self, user_query: str, embedding: np.ndarray) -> str:
+        # Ablation: w/o clustering -> a single flat bucket holds every turn.
+        if not self.config.use_clustering:
+            if not self.clusters:
+                cid = self._create_new_cluster(user_query, embedding)
+                self.clusters[cid].label = "Session"
+                return cid
+            return next(iter(self.clusters))
+
         if not self.clusters:
             return self._create_new_cluster(user_query, embedding)
 

@@ -28,12 +28,25 @@ class Selection:
     turn_ids: Set[int] = field(default_factory=set)
     artifact_ids: Set[str] = field(default_factory=set)
     tokens: int = 0
+    # "Targeted" = items selected as genuine retrieval claims, excluding the
+    # always-on recency window. Used for a fairer precision (recency is
+    # conversational continuity, not a retrieval decision). Falls back to the
+    # full sets when a strategy doesn't distinguish them.
+    targeted_turn_ids: Optional[Set[int]] = None
+    targeted_artifact_ids: Optional[Set[str]] = None
+
+    def targeted_turns(self) -> Set[int]:
+        return self.turn_ids if self.targeted_turn_ids is None else self.targeted_turn_ids
+
+    def targeted_artifacts(self) -> Set[str]:
+        return self.artifact_ids if self.targeted_artifact_ids is None else self.targeted_artifact_ids
 
 
 class ContextStrategy:
     """Base class. Subclasses maintain their own view of session history."""
 
     name = "base"
+    _last_context: str = ""
 
     def reset(self) -> None:
         raise NotImplementedError
@@ -43,6 +56,13 @@ class ContextStrategy:
 
     def observe(self, turn: BenchTurn) -> None:
         raise NotImplementedError
+
+    def last_context(self) -> str:
+        """The context text assembled by the most recent ``select`` call.
+
+        Used by the LLM-as-judge metrics to actually prompt a model with what
+        the strategy would have surfaced."""
+        return self._last_context
 
 
 def _turn_text(turn: BenchTurn) -> str:
@@ -77,6 +97,7 @@ class FullContextStrategy(ContextStrategy):
                 sel.artifact_ids.add(aid)
             toks += count_tokens(_turn_text(t))
         sel.tokens = toks
+        self._last_context = "\n".join(_turn_text(t) for t in self._turns)
         return sel
 
     def observe(self, turn: BenchTurn):
@@ -101,6 +122,7 @@ class SlidingWindowStrategy(ContextStrategy):
             for aid in _artifact_ids(t):
                 sel.artifact_ids.add(aid)
             sel.tokens += count_tokens(_turn_text(t))
+        self._last_context = "\n".join(_turn_text(t) for t in window)
         return sel
 
     def observe(self, turn: BenchTurn):
@@ -135,9 +157,15 @@ class WindowSummaryStrategy(ContextStrategy):
         # Older turns: summarized — turn_ids credited, artifacts lost.
         for t in older:
             sel.turn_ids.add(t.turn_id)
+        summary = ""
         if older:
             summary = " ".join(t.user_query for t in older)[:2000]
             sel.tokens += count_tokens(summary)
+        parts = []
+        if summary:
+            parts.append(f"Summary of earlier turns: {summary}")
+        parts.extend(_turn_text(t) for t in recent)
+        self._last_context = "\n".join(parts)
         return sel
 
     def observe(self, turn: BenchTurn):
@@ -179,6 +207,8 @@ class SyringeStrategy(ContextStrategy):
 
     def select(self, query: str) -> Selection:
         dose = self.sg.draw(query)
+        self._last_dose = dose
+        self._last_context = dose.to_string()
         sel = Selection(tokens=dose.total_tokens)
         # Translate Syringe's internal ids back to benchmark ids.
         sel.turn_ids = {
@@ -189,6 +219,12 @@ class SyringeStrategy(ContextStrategy):
         sel.artifact_ids = {
             inv.get(aid, aid) for aid in dose.referenced_artifact_ids
         }
+        # Targeted (non-recency) sets for a fairer precision.
+        targeted_turns = set(dose.metadata.get("targeted_turn_ids", []))
+        # keep only those that actually made it into context
+        sel.targeted_turn_ids = targeted_turns & sel.turn_ids
+        targeted_arts = {inv.get(a, a) for a in dose.metadata.get("targeted_artifact_ids", [])}
+        sel.targeted_artifact_ids = targeted_arts & sel.artifact_ids
         return sel
 
     def observe(self, turn: BenchTurn):

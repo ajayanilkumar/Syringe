@@ -20,13 +20,22 @@ class ContextAssembler:
     def assemble(self, user_query: str, query_embedding: np.ndarray,
                  references: List[Reference], syringe: "Syringe") -> Dose:
         budget = self.config.context_budget
-        alloc = self.config.budget_allocation
         dose = Dose()
 
-        cluster_budget = int(budget * alloc.get("cluster_summaries", 0.15))
-        recent_budget = int(budget * alloc.get("recent_context", 0.15))
-        ref_turn_budget = int(budget * alloc.get("referenced_turns", 0.35))
-        ref_artifact_budget = int(budget * alloc.get("referenced_artifacts", 0.25))
+        # Ablation: w/o budget allocation -> split the budget uniformly across
+        # the (possibly reduced) set of active sections.
+        use_artifacts = self.config.use_artifacts
+        if self.config.use_budget_allocation:
+            alloc = self.config.budget_allocation
+            cluster_budget = int(budget * alloc.get("cluster_summaries", 0.15))
+            recent_budget = int(budget * alloc.get("recent_context", 0.15))
+            ref_turn_budget = int(budget * alloc.get("referenced_turns", 0.35))
+            ref_artifact_budget = int(budget * alloc.get("referenced_artifacts", 0.25))
+        else:
+            n_sections = 4 if use_artifacts else 3
+            even = int(budget * 0.9 / n_sections)  # leave 10% overhead headroom
+            cluster_budget = recent_budget = ref_turn_budget = even
+            ref_artifact_budget = even
 
         cluster_text = self._assemble_cluster_summaries(syringe, cluster_budget)
         dose.add_section("session_overview", cluster_text, count_tokens(cluster_text))
@@ -39,10 +48,26 @@ class ContextAssembler:
         dose.add_section("referenced_turns", ref_turn_text, count_tokens(ref_turn_text))
         dose.referenced_turn_ids = ref_turn_ids
 
-        ref_artifact_ids = self._collect_referenced_artifact_ids(references, ref_turn_ids, syringe)
-        ref_artifact_text = self._assemble_referenced_artifacts(ref_artifact_ids, syringe, ref_artifact_budget)
-        dose.add_section("referenced_artifacts", ref_artifact_text, count_tokens(ref_artifact_text))
-        dose.referenced_artifact_ids = ref_artifact_ids
+        # Record which turns/artifacts came purely from the recency signal, so
+        # evaluation can compute a precision that excludes conversational
+        # continuity (recency is not a retrieval claim against the gold).
+        recency_turns = {r.turn_id for r in references
+                         if r.ref_type == "recency" and r.turn_id is not None}
+        non_recency_turns = {r.turn_id for r in references
+                             if r.ref_type != "recency" and r.turn_id is not None}
+        dose.metadata["recency_only_turn_ids"] = list(recency_turns - non_recency_turns)
+        dose.metadata["targeted_turn_ids"] = list(non_recency_turns)
+        dose.metadata["targeted_artifact_ids"] = [
+            r.artifact_id for r in references
+            if r.ref_type != "recency" and r.artifact_id is not None
+        ]
+
+        # Ablation: w/o Tier 3 -> no raw artifacts in context at all.
+        if use_artifacts:
+            ref_artifact_ids = self._collect_referenced_artifact_ids(references, ref_turn_ids, syringe)
+            ref_artifact_text = self._assemble_referenced_artifacts(ref_artifact_ids, syringe, ref_artifact_budget)
+            dose.add_section("referenced_artifacts", ref_artifact_text, count_tokens(ref_artifact_text))
+            dose.referenced_artifact_ids = ref_artifact_ids
 
         return dose
 

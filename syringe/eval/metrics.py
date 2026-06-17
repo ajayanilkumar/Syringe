@@ -26,6 +26,7 @@ class TurnScore:
     artifact_recall: float
     combined_recall: float
     combined_precision: float
+    targeted_precision: float   # precision excluding the always-on recency window
     tokens: int
 
 
@@ -56,6 +57,10 @@ def score_turn(session_id: str, turn: BenchTurn, gold: GoldAnnotation,
     combined_recall = _recall(req_all, sel_all)
     combined_precision = _precision(req_all, sel_all)
 
+    tgt_all = {("t", x) for x in selection.targeted_turns()} | \
+              {("a", x) for x in selection.targeted_artifacts()}
+    targeted_precision = _precision(req_all, tgt_all)
+
     return TurnScore(
         session_id=session_id,
         turn_id=turn.turn_id,
@@ -65,6 +70,7 @@ def score_turn(session_id: str, turn: BenchTurn, gold: GoldAnnotation,
         artifact_recall=artifact_recall if artifact_recall is not None else float("nan"),
         combined_recall=combined_recall if combined_recall is not None else float("nan"),
         combined_precision=combined_precision if combined_precision is not None else float("nan"),
+        targeted_precision=targeted_precision if targeted_precision is not None else float("nan"),
         tokens=selection.tokens,
     )
 
@@ -82,6 +88,7 @@ def aggregate(scores: List[TurnScore]) -> Dict[str, float]:
         "n_turns": len(scores),
         "context_recall": _mean_ignore_nan([s.combined_recall for s in scores]),
         "context_precision": _mean_ignore_nan([s.combined_precision for s in scores]),
+        "targeted_precision": _mean_ignore_nan([s.targeted_precision for s in scores]),
         "turn_recall": _mean_ignore_nan([s.turn_recall for s in scores]),
         "artifact_recall": _mean_ignore_nan([s.artifact_recall for s in scores]),
         "avg_tokens": mean([s.tokens for s in scores]),

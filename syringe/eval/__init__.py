@@ -25,7 +25,9 @@ from .baselines import (
     WindowSummaryStrategy,
 )
 from .metrics import TurnScore, aggregate, score_turn
-from .runner import EvalResult, evaluate
+from .runner import EvalResult, evaluate, evaluate_all
+from .ablation import ABLATIONS, build_ablation_strategies
+from .sweep import ALLOCATION_GRID, scaling_curve, sweep_budget_allocation
 
 __all__ = [
     "BenchSession",
@@ -44,5 +46,11 @@ __all__ = [
     "score_turn",
     "aggregate",
     "evaluate",
+    "evaluate_all",
     "EvalResult",
+    "ABLATIONS",
+    "build_ablation_strategies",
+    "ALLOCATION_GRID",
+    "sweep_budget_allocation",
+    "scaling_curve",
 ]

@@ -21,7 +21,10 @@ from syringe.eval import (
     SlidingWindowStrategy,
     SyringeStrategy,
     WindowSummaryStrategy,
+    build_ablation_strategies,
     evaluate,
+    scaling_curve,
+    sweep_budget_allocation,
 )
 from syringe.eval.generate import generate_benchmark
 
@@ -65,6 +68,29 @@ def main():
         print(f"{r.strategy:>22} | {m.get('recall_easy', float('nan')):.3f} | "
               f"{m.get('recall_medium', float('nan')):.3f}  | "
               f"{m.get('recall_hard', float('nan')):.3f}")
+
+    # --- Ablation study (paper Table 2) ---
+    print("\nAblation study (each row removes one component):")
+    print(f"{'variant':>24} | {'recall':>6} | {'tgt_prec':>8} | {'art_recall':>10}")
+    print("-" * 60)
+    for strat in build_ablation_strategies(DataAnalyticsProtocol, embed, config):
+        m = evaluate(strat, sessions).metrics
+        print(f"{strat.name:>24} | {m['context_recall']:.3f} | "
+              f"{m.get('targeted_precision', float('nan')):.3f}    | "
+              f"{m['artifact_recall']:.3f}")
+
+    # --- Budget-allocation sweep (paper C4) ---
+    print("\nBudget-allocation sweep (sorted by recall, then targeted precision):")
+    print(f"{'allocation':>22} | {'recall':>6} | {'tgt_prec':>8}")
+    print("-" * 44)
+    for name, m in sweep_budget_allocation(DataAnalyticsProtocol, embed, config, sessions):
+        print(f"{name:>22} | {m['context_recall']:.3f} | {m.get('targeted_precision', float('nan')):.3f}")
+
+    # --- Scaling curve (recall vs turn position) ---
+    print("\nScaling: context recall by turn position")
+    curve = scaling_curve(lambda: SyringeStrategy(DataAnalyticsProtocol(), embed, config), sessions)
+    for b, r in zip(curve["bins"], curve["recall"]):
+        print(f"  turns {b:>7}: {r:.3f}")
 
 
 if __name__ == "__main__":
