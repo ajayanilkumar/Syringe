@@ -106,7 +106,7 @@ Episodic memory extraction from conversations. Integrates with LangGraph storage
 
 **Cross-session / external memory (orthogonal axis):** BFCL-V4 "Agentic Memory Management" (Berkeley, 2026) evaluates agents that store/retrieve facts across *separate* sessions via external memory tools (KV / vector / recursive-summary backends), in a snapshot-and-reload protocol. This is the cross-session, model-driven memory quadrant — like ReMe and LangMem. SessionGraph is orthogonal: it manages *within-session* state and is not a tool the model calls but the layer that assembles the prompt. We cite BFCL-V4 memory as concurrent work that makes the in-session vs. cross-session distinction concrete.
 
-**Open-source memory frameworks (in-session vs cross-session):** MemGPT/Letta (Packer et al., 2023) — OS-inspired tiered memory the *agent* pages via tool calls (agent-controlled, in-session); the closest conceptual predecessor and our planned agent-controlled baseline. Mem0 (2024), Graphiti/Zep (arXiv 2501.13956), Cognee, Memobase, Memary, MemoryOS — vector/graph/profile stores for *cross-session* personalization or document RAG. None represent structured tool outputs as first-class; all treat memory as text/facts/entities. MemoryOS is hierarchical but on a **temporal** axis (short/mid/long-term) rather than our **functional** axis (topic/turn/artifact). SessionGraph differs on three axes at once: in-session, system-controlled assembly, and tool-output-aware. See §9.1b for the full scoping and which become live baselines.
+**Open-source memory frameworks (in-session vs cross-session):** LlamaIndex `Memory` (run-llama) — in-session, *system-controlled* token-budget buffer that flushes to priority-ranked long-term blocks (fact-extraction / vector); structurally the closest external system to SessionGraph and our most important framework baseline (isolates the contribution to "blocks store text vs tiers store tool-output artifacts"). MemGPT/Letta (Packer et al., 2023) — OS-inspired tiered memory the *agent* pages via tool calls (agent-controlled, in-session); the closest conceptual predecessor. Mem0 (2024), Graphiti/Zep (arXiv 2501.13956), Cognee, Memobase, Memary, MemoryOS — vector/graph/profile stores for *cross-session* personalization or document RAG. None represent structured tool outputs as first-class; all treat memory as text/facts/entities. MemoryOS is hierarchical but on a **temporal** axis (short/mid/long-term) rather than our **functional** axis (topic/turn/artifact). SessionGraph differs on three axes at once: in-session, system-controlled assembly, and tool-output-aware. See §9.1b for the full scoping and which become live baselines.
 
 **Memory surveys:** Wu et al. (2025b); Zhang et al. (2025b).
 
@@ -240,7 +240,7 @@ Run three baselines (full context, sliding window, summarization) on the benchma
 
 We surveyed the readily-usable open-source memory frameworks beyond LangMem to decide which are *baselines* (run head-to-head) vs *related work* (cited). The decisive question is **not** "is it popular" but **"does it do working memory?"** — i.e. manage an evolving *within-session* context — and, secondarily, "does it run in our Gemini stack without heavy infra."
 
-**The thesis this survey establishes (evidence-backed across 8 frameworks): not one has a first-class representation for *structured tool outputs* (SQL result sets, DataFrames, code-execution output).** Every framework treats memory as text, facts, entities, or user profiles. That is precisely the gap SessionGraph fills. The survey turns this from an assertion into a documented finding.
+**The thesis this survey establishes (evidence-backed across 9 frameworks): not one has a first-class representation for *structured tool outputs* (SQL result sets, DataFrames, code-execution output).** Every framework treats memory as text, facts, entities, or user profiles. That is precisely the gap SessionGraph fills. The survey turns this from an assertion into a documented finding.
 
 **Working-memory design philosophies, and where each baseline sits.** Our live baselines must span the *kinds* of working memory, not three flavors of one kind:
 
@@ -248,11 +248,22 @@ We surveyed the readily-usable open-source memory frameworks beyond LangMem to d
 |---|---|---|---|
 | **Summarization** | a running/periodic LLM summary | LangMem, ReSum | ✅ live |
 | **Truncation** | the most recent N tokens | Recent History | ✅ live |
-| **Agent-controlled paging** | the LLM edits its own context via tools | **MemGPT / Letta** (pkg) ❌ / re-impl ⏳ | spike done — see below |
+| **System-controlled block memory** | token-budget FIFO buffer + flush to priority-ranked long-term blocks | **LlamaIndex Memory** | ✅ spike GREEN — build next (Tier-1) |
+| **Agent-controlled paging** | the LLM edits its own context via tools | **MemGPT / Letta** (pkg) ❌ / re-impl ⏳ | spike done — re-impl route |
 | **Structured store + retrieve** | extracted facts in a vector/graph store | **Mem0** | 🔬 spike-gated (Tier-2) |
 | **Hierarchical assembly (ours)** | system-assembled, budget-bounded, tool-output-aware Dose | **SessionGraph** | ✅ |
 
-The first two philosophies are lossy text compression — they are the *same kind* of thing, and SessionGraph already beats them on token-efficiency. The architecturally *different* alternatives are (3) and (4); those are the comparisons that actually test the contribution.
+The first two philosophies are lossy text compression — they are the *same kind* of thing, and SessionGraph already beats them on token-efficiency. The architecturally *different* alternatives are the rest; those are the comparisons that actually test the contribution. **LlamaIndex is the single most important of them** — it is the *closest external system to SessionGraph's own design* (in-session, system-controlled, block-based with priority/budget eviction), so it isolates the contribution to exactly one axis: *blocks store text, SessionGraph's tiers store tool-output artifacts.* A reviewer who knows LlamaIndex will ask "how is this different from `Memory` with blocks?" — having it as a live baseline answers with a number, not an argument.
+
+**Tier-1 — LlamaIndex `Memory`** (`run-llama/llama_index`, MIT). The closest external system to SessionGraph: an *in-session*, *system-controlled* working memory = a token-limited FIFO chat buffer that **flushes overflow into priority-ranked long-term blocks** (`StaticMemoryBlock`, `FactExtractionMemoryBlock`, `VectorMemoryBlock`). Eviction is by per-block `priority` under a token budget — structurally the same shape as our budget-bounded tier assembly. The gap is exactly the thesis: blocks store `ChatMessage` text / extracted facts, **never tool-output artifacts**.
+
+> **Spike result (llama-index-core 0.14.22, isolated venv) — GREEN, build it.**
+> - ✅ **Light + no infra.** `llama-index-core` + `llama-index-llms-google-genai` + `llama-index-embeddings-google-genai` = **74 packages**, zero DB/server deps (vs Letta's 248 + Postgres).
+> - ✅ **Gemini is first-class.** `GoogleGenAI(model="gemini-2.5-flash")` + `GoogleGenAIEmbedding` construct and drive the blocks; key picked up from env.
+> - ✅ **Runs fully in-process.** `Memory.from_defaults(token_limit=…, chat_history_token_ratio=…, memory_blocks=[FactExtractionMemoryBlock(llm=…)])` → `aput_messages()` / `aget()` works end-to-end on Gemini; the budget flush fires and the FactExtraction block populates. Verified an 8-turn session assembles correctly and retains all referenced ids at adequate budget.
+> - ❌ **`VectorMemoryBlock` is NOT in-process.** Its validator requires a vector store with `stores_text=True`; `SimpleVectorStore.stores_text` is hardwired `False`, so the in-memory store is rejected — that block needs Chroma/Qdrant (a server). **We therefore use the `FactExtractionMemoryBlock` config** (FIFO buffer + LLM fact-extraction long-term block) and skip VectorMemoryBlock. This is the honest comparison anyway — *system-controlled block memory over text* vs *our tiers over artifacts* — and Syringe's own embedding-shortlist already covers the vector-retrieval angle without standing up a DB.
+>
+> **Decision: build a `LlamaIndexContext` (Tier-1, do first).** Drop-in to our `record()`/`context()` interface (`aput_messages` ↔ record, `aget` ↔ context). tau-bench first (message-native), then CoSQL/AppWorld via the same turn→message mapping the LangMem adapters already use. Dependency-clash watch: it pins its own pydantic/`google-genai`; install into the main `.venv` only if versions are compatible, else an isolated `.venv-llamaindex` REST-free in-proc subprocess — but the 74-dep footprint suggests it will coexist. Confirm on install.
 
 **Tier-1 — MemGPT / Letta** (Packer et al., 2023; `letta-ai/letta`, Apache-2.0). The only surveyed framework that does genuine *in-session working-context* management. OS-inspired: a pinned "core memory" (in-context) + external archival storage, where **the agent itself issues tool calls** (`memory_replace`, `memory_insert`, `archival_memory_insert/search`, `conversation_search`) to page data in/out under context-window pressure. This is the *honest hard comparison*: it isolates one clean axis — **agent-controlled self-editing** vs SessionGraph's **system-controlled automated assembly** (who decides what's in context). It still has no tool-output tier (memory blocks are text strings).
 
@@ -272,7 +283,12 @@ The first two philosophies are lossy text compression — they are the *same kin
 - **Mem0 / Cognee / Memobase / Memary** — vector/graph fact-or-profile stores oriented to cross-session personalization or document RAG. (Mem0 doubles as a Tier-2 build candidate above.)
 - **MineContext** — desktop screen-capture context engineering; different problem domain. Skip.
 
-**Net effect on the live baseline set.** Today: `full_history · recent_history · langmem · resum · syringe`. The two philosophies *not yet represented* are agent-controlled paging and structured store-retrieve. Spike outcome: the **MemGPT paradigm** is worth representing but the **Letta package is not vendorable** (Postgres-bound async path, 248-dep clash risk) — so it becomes a thin paper-faithful re-implementation (route A above), exactly as we did for ReSum. **Mem0** remains spike-gated (Gemini LLM+embedder + local vector store). Neither is a blind build — same discipline that caught the unfaithful ReSum.
+**Net effect on the live baseline set.** Today: `full_history · recent_history · langmem · resum · syringe`. Build priority for the architecturally-different philosophies, post-spike:
+1. **LlamaIndex `Memory`** — spike GREEN, vendorable, in-process, light. **Build first** (`LlamaIndexContext`); it is the single most important framework baseline (closest design to ours; isolates the artifact contribution).
+2. **MemGPT paradigm** — worth representing, but the **Letta package is not vendorable** (Postgres-bound async path, 248-dep clash). Thin paper-faithful re-implementation (route A), exactly as we did for ReSum.
+3. **Mem0** — still spike-gated (Gemini LLM+embedder + local vector store); the off-quadrant "naive structured store" baseline.
+
+None is a blind build — same discipline that caught the unfaithful ReSum and the Letta Postgres trap.
 
 ### 9.2 Ablation Variants
 
