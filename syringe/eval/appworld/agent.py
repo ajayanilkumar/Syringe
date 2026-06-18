@@ -99,16 +99,20 @@ class SyringeContext(ContextManager):
 
     def __init__(self, embedding_model: EmbeddingModel,
                  config: Optional[SyringeConfig] = None,
-                 llm: Optional[LLMInterface] = None):
+                 llm: Optional[LLMInterface] = None,
+                 retrieval_llm: Optional[LLMInterface] = None):
         self._embedding_model = embedding_model
         self._config = config or SyringeConfig(context_budget=6000,
                                                generate_summaries=False)
         self._llm = llm
+        # v3 cascade reasoning LLM; defaults to the generation LLM.
+        self._retrieval_llm = retrieval_llm or llm
 
     def reset(self, task_prompt: str):
         self.sg = Syringe(protocol=AppWorldProtocol(),
                           embedding_model=self._embedding_model,
-                          config=self._config, llm=self._llm)
+                          config=self._config, llm=self._llm,
+                          retrieval_llm=self._retrieval_llm)
         self._pending_query = task_prompt
 
     def context(self) -> str:

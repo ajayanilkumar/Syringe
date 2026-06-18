@@ -103,7 +103,8 @@ class SyringeCoSQLContext(CoSQLContext):
 
     def __init__(self, embedding_model: EmbeddingModel,
                  config: Optional[SyringeConfig] = None,
-                 llm: Optional[LLMInterface] = None):
+                 llm: Optional[LLMInterface] = None,
+                 retrieval_llm: Optional[LLMInterface] = None):
         self._embedding_model = embedding_model
         # The compact view drops the cluster-summary section, so don't waste
         # budget assembling it — reallocate to referenced turns/artifacts (the
@@ -118,11 +119,15 @@ class SyringeCoSQLContext(CoSQLContext):
             },
         )
         self._llm = llm
+        # v3 cascade reasoning LLM; defaults to the generation LLM so notebooks
+        # that already pass a Gemini llm exercise the cascade with no extra wiring.
+        self._retrieval_llm = retrieval_llm or llm
 
     def reset(self, database_id, cosql_dir):
         self.sg = Syringe(protocol=CoSQLProtocol(),
                           embedding_model=self._embedding_model,
-                          config=self._config, llm=self._llm)
+                          config=self._config, llm=self._llm,
+                          retrieval_llm=self._retrieval_llm)
 
     def context(self, question):
         # Compact view: lean prior-queries/result-shape block, no chat-prose
