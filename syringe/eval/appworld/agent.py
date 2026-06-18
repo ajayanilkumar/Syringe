@@ -117,17 +117,38 @@ class SyringeContext(ContextManager):
                           config=self._config, llm=self._llm,
                           summary_llm=self._summary_llm,
                           reasoning_llm=self._reasoning_llm)
-        self._pending_query = task_prompt
+        self._task_prompt = task_prompt
+        # Verbatim recent-step window (code, output) pairs. Recall-first lesson
+        # from tau-bench: a REPL agent's RECENT outputs (tokens, ids, records it
+        # just produced) are working data it must see whole -- never compress
+        # them away. Older steps go to the Syringe Dose.
+        self._recent_steps: list = []
+        # how many recent (code,output) cycles to keep verbatim
+        self._recent_keep = getattr(self._config, "appworld_recent_keep", 4)
 
     def context(self) -> str:
-        # Draw context relevant to the next step. We use the task prompt plus a
-        # generic "next step" cue; the recency signal keeps the last steps.
-        dose = self.sg.draw(self._pending_query)
-        return dose.to_string()
+        # Older steps: Syringe-assembled, budget-bounded memory (drawn against the
+        # most recent code, i.e. "what I'm working on now").
+        last_code = self._recent_steps[-1][0] if self._recent_steps else self._task_prompt
+        dose = self.sg.draw(last_code)
+        older = dose.to_string()
+
+        parts = []
+        if older.strip():
+            parts.append("# Earlier steps (compressed memory)\n" + older)
+        # Recent steps kept verbatim (whole outputs).
+        recent = self._recent_steps[-self._recent_keep:]
+        if recent:
+            block = "\n\n".join(
+                f"Code:\n```python\n{c}\n```\nOutput:\n```\n{o[:4000]}\n```"
+                for c, o in recent)
+            parts.append("# Recent steps\n" + block)
+        return "\n\n".join(parts)
 
     def record(self, code: str, output: str):
+        self._recent_steps.append((code, output))
         # Each REPL step is a turn: the "user query" is the code intent, the
-        # tool output is the execution result (stored as an artifact).
+        # tool output is the execution result (stored as an artifact for recall).
         self.sg.inject(
             user_query=code,
             tool_calls=[ToolCallRecord("repl", {"code": code}, "")],

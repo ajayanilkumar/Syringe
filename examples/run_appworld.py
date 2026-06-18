@@ -51,15 +51,22 @@ def main():
     print(f"AppWorld {args.split}: {len(task_ids)} tasks | model {args.model} "
           f"| budget {args.budget}\n")
 
-    llm = GeminiLLM(model=args.model)
+    llm = GeminiLLM(model=args.model)               # code generation
     embed = GeminiEmbeddingModel()
+    # v3 two-tier cascade: light for summaries/gate/routing, heavier for
+    # selection/fragmenting. generate_summaries=True so the router routes on
+    # real summaries (recall-first).
+    summary_llm = GeminiLLM(model="gemini-3.1-flash-lite")
+    reasoning_llm = GeminiLLM(model="gemini-3.5-flash")
     syringe_config = SyringeConfig(context_budget=args.budget,
-                                   generate_summaries=False,
+                                   generate_summaries=True,
                                    cluster_threshold=0.55)
 
     factories = {
         "full_history": lambda: FullHistoryContext(),
-        "syringe": lambda: SyringeContext(embed, syringe_config, llm),
+        "syringe": lambda: SyringeContext(embed, syringe_config, llm,
+                                          summary_llm=summary_llm,
+                                          reasoning_llm=reasoning_llm),
     }
 
     results = []

@@ -86,6 +86,21 @@ class AppWorldProtocol(Protocol):
         prefix = ("\n".join(head) + "\n") if head else ""
         return prefix + text[:char_budget]
 
+    def fragment_preview(self, artifact: ArtifactNode, max_chars: int = 600) -> str:
+        # Rich preview: which APIs produced it + record count/fields + a sample,
+        # so the fragmenter can choose the right form/slice.
+        schema = artifact.schema or {}
+        text = artifact.raw_content if isinstance(artifact.raw_content, str) else str(artifact.raw_content)
+        bits = []
+        if schema.get("apis"):
+            bits.append("apis: " + ", ".join(schema["apis"][:4]))
+        if "count" in schema:
+            bits.append(f"{schema['count']} records")
+        if schema.get("keys"):
+            bits.append("fields: " + ", ".join(schema["keys"][:12]))
+        bits.append("sample: " + text[:300])
+        return " | ".join(bits)[:max_chars]
+
     def fragment(self, artifact: ArtifactNode, form: str = "full",
                  fragment_spec=None) -> str:
         # form='slice' selects JSON fields/records; other forms render the output
