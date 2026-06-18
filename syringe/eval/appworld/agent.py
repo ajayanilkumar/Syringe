@@ -34,11 +34,11 @@ work in a loop: you write ONE python code block, the environment runs it and \
 shows the Output, and you use that Output to decide the next code block.
 
 # How to work
-- Begin each reply with a short PLAN comment (1-2 lines) of your next concrete \
-step, then the code. Think before you act.
-- Write a SINGLE fenced ```python ... ``` block per reply. Keep each step small \
-and verifiable — call one or two APIs, print the result, then react to it.
-- ALWAYS print() the results you need to read; you only see what you print.
+- EVERY reply MUST be exactly one fenced ```python ... ``` block and nothing \
+else (no prose outside the block). Put any planning as a `# comment` on the \
+first line INSIDE the block, then the code.
+- Keep each step small and verifiable — call one or two APIs, print the result, \
+then react to it. ALWAYS print() the results you need; you only see what you print.
 
 # Discovering and using APIs (do this — do not guess API names/params)
   print(apis.api_docs.show_app_descriptions())                 # list apps
@@ -82,7 +82,7 @@ doc, log in, page through show_playlist_library to count, then:
 apis.supervisor.complete_task(answer=playlist_count)
 ```
 
-Respond with exactly one ```python ... ``` block (a PLAN comment then code)."""
+Reply with EXACTLY ONE ```python ... ``` block and no text outside it."""
 
 
 def extract_code(text: str) -> Optional[str]:
@@ -232,6 +232,7 @@ class ReactCodeAgent:
         """``world`` is an appworld.AppWorld instance. Returns the trace."""
         self.ctx.reset(task_prompt)
         trace = AgentTrace()
+        no_code_streak = 0
 
         for step in range(self.max_steps):
             prior = self.ctx.context()
@@ -244,24 +245,27 @@ class ReactCodeAgent:
             prompt_tokens = count_tokens(prompt)
             response = self.llm.generate(prompt, max_tokens=1024)
             code = extract_code(response)
+
             if not code:
-                # Don't abort the whole task on a malformed step — nudge once and
-                # retry. Only give up (record error, continue) after repeated misses.
-                self._no_code_streak = getattr(self, "_no_code_streak", 0) + 1
-                retry_prompt = (
+                # One forceful retry this step; record the wasted step so its
+                # tokens are counted (no NaN), then continue or give up.
+                no_code_streak += 1
+                retry = (
                     f"{SYSTEM_INSTRUCTIONS}\n\nTASK:\n{task_prompt}\n\n"
                     + (f"PRIOR STEPS / CONTEXT:\n{prior}\n\n" if prior.strip() else "")
-                    + "Your previous reply did not contain a python code block. "
-                    "Respond with EXACTLY ONE fenced ```python ... ``` block and nothing else."
+                    + "Your previous reply had NO ```python``` code block. You must "
+                    "reply with EXACTLY ONE fenced ```python ... ``` block and no "
+                    "other text. Write your next code now."
                 )
-                response = self.llm.generate(retry_prompt, max_tokens=1024)
+                response = self.llm.generate(retry, max_tokens=1024)
                 code = extract_code(response)
                 if not code:
-                    if self._no_code_streak >= 3:
+                    trace.steps.append(StepTrace(step, "", "[no code emitted]", prompt_tokens))
+                    if no_code_streak >= 3:
                         trace.error = f"no code at step {step}: {response[:120]}"
                         break
                     continue
-            self._no_code_streak = 0
+            no_code_streak = 0
             trace.error = None  # a later good step clears a transient miss
 
             try:
