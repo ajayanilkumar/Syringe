@@ -108,6 +108,8 @@ Episodic memory extraction from conversations. Integrates with LangGraph storage
 
 **Open-source memory frameworks (in-session vs cross-session):** LlamaIndex `Memory` (run-llama) — in-session, *system-controlled* token-budget buffer that flushes to priority-ranked long-term blocks (fact-extraction / vector); structurally the closest external system to SessionGraph and our most important framework baseline (isolates the contribution to "blocks store text vs tiers store tool-output artifacts"). MemGPT/Letta (Packer et al., 2023) — OS-inspired tiered memory the *agent* pages via tool calls (agent-controlled, in-session); the closest conceptual predecessor. Mem0 (2024) — LLM fact-extraction store, run in-session as our structured-store baseline; notably its docs *name* "working memory (tool outputs)" as a category yet still fact-extract tool results into lossy prose (e.g. a SQL result row → a paraphrased sentence), the sharpest illustration of the gap. Graphiti/Zep (arXiv 2501.13956), Cognee, Memobase, Memary, MemoryOS — vector/graph/profile stores for *cross-session* personalization or document RAG. None represent structured tool outputs as first-class; all treat memory as text/facts/entities. MemoryOS is hierarchical but on a **temporal** axis (short/mid/long-term) rather than our **functional** axis (topic/turn/artifact). SessionGraph differs on three axes at once: in-session, system-controlled assembly, and tool-output-aware. See §9.1b for the full scoping and which become live baselines.
 
+**Conversational-memory benchmarks (the frameworks' yardstick):** LongMemEval (Wu et al., 2025) — 500 cross-session, timestamped chat-history QA instances over 5 abilities (extraction, multi-session reasoning, knowledge updates, temporal, abstention); _S/_M/Oracle variants. LoCoMo (Maharana et al., 2024) — very-long-term multi-session dialogue QA (single/multi-hop, temporal, adversarial) + event summarization; public `locomo10` is 10 long conversations. Both are cross-session, purely conversational (no tool outputs), and are where Mem0/Zep/LangMem report — we adopt them as a secondary **external-validity / framework-comparison** axis (§9.4b), kept distinct from our in-session artifact thesis.
+
 **Memory surveys:** Wu et al. (2025b); Zhang et al. (2025b).
 
 **Procedural/experience memory:** CER (Liu et al., 2025b); AgentKB (Tang et al., 2025); ExpeL (Zhao et al., 2024); A-Mem (Xu et al., 2025); Reflexion (Shinn et al., 2023).
@@ -167,7 +169,7 @@ Existing benchmarks don't test the core capability we're claiming:
 - **BFCL-V4 memory:** Tests *cross-session* recall via external memory tools the model calls itself (snapshot-and-reload across sessions). Orthogonal to our in-session scope — cited as related work, not an eval target.
 - **AppWorld:** Tests interactive coding agent task completion with long sessions and real cross-step artifact reuse. It has no *per-turn* gold context requirements, so it can't isolate *why* an agent fails — but its objective TGC makes it our primary downstream external benchmark (we hold the agent fixed and vary context management).
 - **AgentBoard:** Tests long-horizon planning tasks. Text action-observation pairs only. No structured artifacts (DataFrames, SQL).
-- **LongMemEval:** Tests long-term memory recall. Cross-session, mostly factual recall.
+- **LongMemEval / LoCoMo:** Test long-term *cross-session* conversational memory recall (factual QA over many timestamped sessions) — no tool outputs or per-turn artifact-context annotations, so they can't isolate in-session artifact reuse the way ToolTurnBench does. We still **adopt them as a secondary framework-comparison axis** (§9.4b) because they are the standard yardstick the memory frameworks (Mem0/Zep/LangMem) report on; they are not a substitute for ToolTurnBench's per-turn context labels.
 
 **ToolTurnBench fills the gap:** Multi-turn sessions with tool outputs, annotated per-turn with which past turns and artifacts are required context — the only way to measure context recall/precision directly (which AppWorld/τ-bench cannot).
 
@@ -251,6 +253,7 @@ We surveyed the readily-usable open-source memory frameworks beyond LangMem to d
 | **System-controlled block memory** | token-budget FIFO buffer + flush to priority-ranked long-term blocks | **LlamaIndex Memory** | ✅ BUILT (all 3 harnesses) |
 | **Agent-controlled paging** | the LLM edits its own context via tools | **MemGPT / Letta** (pkg) ❌ / re-impl ⏳ | spike done — re-impl route |
 | **Structured store + retrieve** | extracted facts in a vector/graph store | **Mem0** | ✅ BUILT (all 3 harnesses) |
+| **Temporal knowledge graph** | bi-temporal entity/relationship triplets, graph search | **Zep / Graphiti** | 🔬 scoped — heavy-infra, conv-mem-only (see below) |
 | **Hierarchical assembly (ours)** | system-assembled, budget-bounded, tool-output-aware Dose | **SessionGraph** | ✅ |
 
 The first two philosophies are lossy text compression — they are the *same kind* of thing, and SessionGraph already beats them on token-efficiency. The architecturally *different* alternatives are the rest; those are the comparisons that actually test the contribution. **LlamaIndex is the single most important of them** — it is the *closest external system to SessionGraph's own design* (in-session, system-controlled, block-based with priority/budget eviction), so it isolates the contribution to exactly one axis: *blocks store text, SessionGraph's tiers store tool-output artifacts.* A reviewer who knows LlamaIndex will ask "how is this different from `Memory` with blocks?" — having it as a live baseline answers with a number, not an argument.
@@ -286,8 +289,18 @@ The first two philosophies are lossy text compression — they are the *same kin
 >
 > **BUILT.** `Mem0Memory` helper (`eval/memory_baselines.py`) + `Mem0{Tau,CoSQL,}Context` across all three harnesses; verified live end-to-end in each. `query_mode` toggles recall-first `get_all` (default for tau) vs query-ranked `search` (default for CoSQL/AppWorld, which have a natural query). Installed into the main `.venv` — no dependency clash (it bumps sqlalchemy 1.4→2.0, suite stays green). `mem0_available()` gates the import.
 
+**Tier-3 (scoped, conditional build) — Zep / Graphiti** (`getzep/graphiti`, Apache-2.0; arXiv 2501.13956). The *temporal knowledge graph* philosophy and the strongest graph-memory system in the field. Two layers, from a thorough docs read:
+- **Graphiti** (the open engine): ingests **episodes** (raw text or structured JSON) and an LLM extracts **entities (nodes)** + **facts/relationships (edges)** as triplets, each edge carrying a **bi-temporal validity window** (when it became true / when superseded). Retrieval is hybrid: semantic + full-text (BM25) + graph traversal, rerankable by graph distance (search recipes). Classes: `Graphiti()`, `GeminiClient`, `GeminiEmbedder`/`GeminiEmbedderConfig`, `GeminiRerankerClient`.
+- **Zep** (the product on top): conversation **threads** get auto-generated natural-language **thread summaries**; `thread.get_user_context(thread_id=…)` returns a **token-efficient, prompt-ready text block** assembling user summary + timestamped **facts** (`"<fact> (Date range: from - to)"`) + relevant entities/episodes + thread summary, via "Smart Context Assembly" over the last two messages. The returned context is **natural-language text, not structured data**.
+
+> **Scoping verdict — strong as a graph foil, but heavy and off-quadrant; build only conditionally.**
+> - ✅ **Gemini is first-class** across LLM, embedder, AND reranker (`GeminiClient`/`GeminiEmbedder`/`GeminiRerankerClient`).
+> - ❌ **Mandatory graph-DB server.** Graphiti *cannot run standalone* — it needs **Neo4j 5.26+ / FalkorDB 1.1.2+ / Neptune+OpenSearch** (Kuzu embedded is deprecated). FalkorDB-Lite (embedded, Py3.12+) is the only no-server option and is the path to try. This is the heavy-infra cost we filter out; if built, it goes behind a **third venv + container** like AppWorld, not the main `.venv`.
+> - ❌ **Cross-session by design, conversational, no tool-output structure.** `get_user_context` retrieves across *any* thread of a user (cross-session); everything is LLM-extracted triplets / NL facts. No first-class structured tool outputs — same gap as Mem0, just graph-shaped.
+> - **Decision:** Zep/Graphiti is the right **graph-memory baseline specifically for the conversational-memory benchmarks (§9.4b, LongMemEval/LoCoMo)** — that is its home turf and where Mem0/Zep papers already compete. It is **not** worth running on the tool-output harnesses (AppWorld/CoSQL/τ), where the graph-DB infra buys nothing against the artifact tier. So: **build a `ZepContext` only for the convmem harness**, behind FalkorDB-Lite (or a containerised Neo4j), gated on a spike that confirms (a) FalkorDB-Lite runs embedded with Gemini and (b) `get_user_context` can be scoped to a single thread for a fair within-benchmark comparison. Until then it stays cited.
+
 **Cited as related work, not built (cross-session / wrong-domain quadrant; would be strawmen run in-session):**
-- **Graphiti / Zep** (`getzep/graphiti`, arXiv 2501.13956) — strongest temporal knowledge-graph memory; explicit Gemini support, but **requires Neo4j/FalkorDB** and targets cross-session factual memory. The graph foil: graph structure helps, but without artifact awareness it doesn't solve the in-session tool-output problem.
+- **Graphiti / Zep** — see the Tier-3 scoped entry above; cited for the tool-output harnesses, candidate baseline only for the convmem benchmarks.
 - **MemoryOS** (`BAI-LAB/MemoryOS`) — hierarchical like us, but the tiers are **temporal** (short/mid/long-term) for cross-session personalization, not **functional** (topic/turn/artifact). A sharp contrast for §5: same word "hierarchy," different axis.
 - **Mem0 / Cognee / Memobase / Memary** — vector/graph fact-or-profile stores oriented to cross-session personalization or document RAG. (Mem0 doubles as a Tier-2 build candidate above.)
 - **MineContext** — desktop screen-capture context engineering; different problem domain. Skip.
@@ -433,6 +446,65 @@ generation pipeline requiring Spider + Bedrock, a poor cost/benefit for us now.)
 
 *(BFCL-V3 is removed from the evaluation suite; see the revision note above. ReMe
 reports on BFCL-V3/AppWorld, so we retain AppWorld for head-to-head comparison.)*
+
+### 9.4b Conversational-Memory Benchmarks (LongMemEval + LoCoMo) — SCOPING
+
+**Why add these, given they are cross-session and conversational (not our thesis).**
+The memory *frameworks* we now run as baselines — Mem0, Zep, LangMem, LlamaIndex —
+all report on **LongMemEval and LoCoMo**. These two are the field's *de facto*
+yardstick for "LLM agent memory." Adopting them puts SessionGraph on the **same
+scoreboard the framework community already uses**, which is the cleanest way to
+earn external validity against those baselines and to pre-empt "why didn't you run
+the standard memory benchmarks?" They are explicitly a **framework-comparison /
+external-validity axis**, kept *separate* from the artifact-tier thesis that
+AppWorld + CoSQL + τ-bench carry — we will not overclaim them as evidence for
+tool-output memory (they have none).
+
+**The honest tension (state it in-paper).** Both are **cross-session** (memory
+across many timestamped sessions) and **purely conversational text** — no tool
+outputs, SQL, or code artifacts. That is the quadrant SessionGraph distinguishes
+itself *from*. So they test the *general* value of structured, budget-bounded
+in-context assembly over naive summary/fact stores, **not** the artifact tier. We
+position results as: "even on cross-session conversational QA — the frameworks'
+home turf — SessionGraph's assembly is competitive/leaner; and our *unique* gains
+are on the tool-output benchmarks where the others have no first-class
+representation." Treat as secondary external validity, not a headline.
+
+**LongMemEval (Wu et al., 2025; `xiaowu0162/LongMemEval`, MIT).**
+- 500 instances (incl. 30 abstention). Each = a timestamped multi-session chat
+  history + a question whose evidence is scattered across sessions, with
+  turn-level evidence labels. Variants: **_S** (~115k tokens / ~40 sessions),
+  **_M** (~500 sessions), **Oracle** (gold retrieval).
+- Measures 5 abilities: information extraction, multi-session reasoning, knowledge
+  updates, temporal reasoning, abstention.
+- Data on HF (`xiaowu0162/longmemeval-cleaned`); corpus via Drive. QA accuracy
+  (LLM-judge) is the metric.
+- **Fit:** start with **_S** (fits a single long context window for the
+  full-history oracle and our budget-bounded assembly head-to-head). _M is the
+  scaling stress (forces real retrieval). No tool outputs → conversational-only.
+
+**LoCoMo (Maharana et al., 2024; `snap-research/locomo`, custom LICENSE.txt).**
+- Very-long-term multi-session dialogues with timestamps. Public release is
+  **`data/locomo10.json` = 10 conversations** (the longest, sampled from 50),
+  multiple sessions each. Note the public set is **multimodal** (dialogues +
+  images w/ captions) and ships generated observations + session summaries for RAG
+  eval — we use the **text QA** portion only.
+- Tasks: QA (categories incl. single-hop, multi-hop, temporal, open-domain,
+  adversarial), event summarization, multimodal generation. We use **QA** (and
+  optionally event summarization); skip multimodal.
+- Metric: QA accuracy / F1 (LLM-judge for open-ended), per category.
+- **Fit:** smaller than LongMemEval (10 convs) but heavily used by Mem0/Zep papers
+  — good for a direct, cheap framework head-to-head. Caveat: small N → report
+  per-category, treat as corroborating not primary.
+
+**Build plan (deferred; scoping only).** A new `syringe/eval/convmem/` harness:
+load LongMemEval/LoCoMo sessions → feed each session's turns to a ContextManager
+(reuse the exact `record()`/`context()` baselines we already have: full_history,
+recent_history, langmem, resum, llamaindex, mem0, **zep**, syringe) → at question
+time, assemble context and answer with Gemini → **LLM-judge** the answer vs gold
+(reuse `eval/compression.py`'s judge plumbing). Because every baseline already
+implements the same interface, this harness is mostly a loader + a QA-judge loop.
+Run it in the consolidated pass once keys are wired.
 
 ---
 
