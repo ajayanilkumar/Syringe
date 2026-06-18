@@ -98,11 +98,13 @@ These principles should guide every implementation decision:
 
 3. **Tool-Artifact Awareness:** The memory system has first-class representations for tool invocations and their structured outputs. A DataFrame is not the same as a chat message — it has a schema, row count, column types. An SQL query is not prose — it's executable code. The system understands these distinctions.
 
-4. **Fixed Context Budget:** At inference time, the assembled context must fit within a configurable token budget (e.g., 4K, 8K, 16K tokens). The system uses a priority-based allocation strategy to distribute tokens across tiers.
+4. **Reasoned, Minimal Injection (v3 — primary selling point):** Context is selected by *reasoning*, not heuristics, and only what the turn requires is injected — **nothing** when nothing is required. Retrieval is a coarse-to-fine LLM cascade (§6.3-NEW) where each layer emits a typed decision *with its rationale*. A fixed token budget is retained only as a safety cap; it is no longer the primary selector. We deliberately spend retrieval-side LLM tokens to keep the *agent's* context clean, minimal, and justified.
 
-5. **Domain Agnostic Core, Domain-Specific Adapters:** The graph structure, clustering, reference detection, and context assembly are domain-agnostic. Domain-specific behavior (how to extract schema from a DataFrame, how to compact-represent a code output) is injected through adapter interfaces.
+5. **Domain Agnostic Core, Domain-Specific Adapters:** The graph structure, clustering, retrieval cascade, and artifact fragmenting are domain-agnostic. Domain-specific behavior (how to extract schema from a DataFrame, how to fragment a code output) is injected through adapter interfaces.
 
 6. **Append-Only Within Session:** No information is ever deleted during a session. Summaries are generated alongside raw data, not instead of it. The system compresses what enters the *context window*, not what's stored in *memory*.
+
+7. **No Heuristics in the Selection Decision:** Regex patterns and hand-coded similarity/recency scores are removed from retrieval. Embeddings may *bound* the candidate set (shortlist), but the decision about what to inject is always made by an LLM and is auditable via the schema's reasoning fields.
 
 ---
 
@@ -522,7 +524,234 @@ def _create_new_cluster(self, user_query: str, embedding: np.ndarray) -> str:
 
 **Config parameter `cluster_threshold`:** Default 0.65. Cosine similarity threshold above which a new turn is merged into an existing cluster. Lower values (0.5) create fewer, broader clusters. Higher values (0.8) create many narrow clusters. This should be tunable.
 
-### 6.3 Reference Detection
+> **Note (v3 architecture):** Cluster *assignment* on the write path now uses the
+> hybrid shortlist→LLM mechanism described in §6.3-NEW (embedding cosine to
+> shortlist candidate clusters, LLM to pick the cluster or decide to start a new
+> one). The pure-cosine version above is retained as a fallback / ablation.
+
+---
+
+## 6.3-NEW: Smart Hierarchical Retrieval (v3 Architecture)
+
+> **This section supersedes §6.3 (Reference Detection) and §6.4 (Context
+> Retrieval & Assembly) below, which are retained for historical/ablation
+> reference and marked SUPERSEDED.** The public API is unchanged: `draw(query)`
+> still returns a `Dose`. Only the internals change — from a 4-signal heuristic
+> scorer to a hierarchical, LLM-driven, schema-constrained retrieval cascade.
+
+### Motivation
+
+The heuristic retriever (regex patterns + fixed cosine/recency scores + greedy
+budget filling) is not production-grade and not *reasoned*: scores are
+hand-coded constants that aren't comparable across signals, the explicit-pattern
+signal pins nothing, evidence isn't fused, and selection is top-k-then-truncate.
+It also *always injects something*, even when the current turn needs no memory.
+
+v3 replaces this with a **coarse-to-fine retrieval cascade** that mirrors how a
+human analyst recalls context: first check what's immediately at hand, then
+narrow to the right topic, then the right turns, then the exact piece of a tool
+output. Each layer is an **embedding-shortlist → LLM-decide** step that emits a
+**typed (Pydantic) decision with explicit reasoning**. The cascade *compounds*
+context layer by layer and can **exit early with empty memory** when the turn is
+self-contained.
+
+**Selling point:** the agent receives *only the context it requires* for each
+turn — and **nothing** when nothing is required. We trade LLM tokens (spent on
+retrieval reasoning) for a clean, minimal, justified agent context. Cost is
+explicitly not the headline; *context cleanliness + reasoned minimality* is.
+
+### The hybrid mechanism (used at every layer with a growable candidate set)
+
+> **shortlist-all-if-few, cap-if-many.** If the candidate set (clusters, or turns
+> in a cluster) is ≤ a cap, hand the LLM *all* of them (no information lost to a
+> filter — full reasoning on small sessions). If it exceeds the cap, use the
+> query/turn embedding to cosine-shortlist the top-N candidates, then let the LLM
+> decide over that bounded set. Embeddings only **bound the search space; they
+> never decide what is injected.** The selection decision is always the LLM's.
+
+This keeps the "no heuristics in the *selection*" claim accurate while scaling to
+long sessions with many clusters/turns.
+
+### The cascade
+
+```
+draw(query):
+
+  Layer 0 — RECENCY GATE
+    Input : query + the last k turns (verbatim)
+    LLM   : "Is the context needed to answer this turn already present in these
+             recent turns? Does this turn need ANY past memory at all?"
+    Out   : RecencyDecision{ needs_memory, sufficient_in_recent, recent_turn_ids,
+                             reasoning }
+    Exit  : if not needs_memory          -> return EMPTY Dose (zero memory tokens)
+            if sufficient_in_recent      -> return Dose with only those recent turns
+
+  Layer 1 — CLUSTER ROUTER
+    Input : query + candidate cluster summaries (shortlist-all-if-few/cap-if-many)
+    LLM   : "Which topic cluster(s), if any, must we dive into for this query?"
+    Out   : ClusterRouteDecision{ cluster_ids[], reasoning }
+    Exit  : if cluster_ids == []          -> return EMPTY/recent-only Dose
+            (a genuinely new topic -> a new cluster will be created on inject;
+             no past memory is injected)
+
+  Layer 2 — TURN SELECTOR  (per chosen cluster)
+    Input : query + candidate turn summaries in the cluster (shortlist hybrid)
+    LLM   : "Which specific past turns (and their tool calls) does this query
+             reference or depend on?"
+    Out   : TurnSelectionDecision{ selections: [{turn_id, reasoning}] }
+
+  Layer 3 — ARTIFACT FRAGMENTER  (per selected turn)
+    Input : query + the selected turns' tool outputs (artifact contents/summaries)
+    LLM   : "For each artifact, is it needed? If yes, return ONLY the relevant
+             FRAGMENT (specific rows / columns / a single function / a passage),
+             not the whole output."
+    Out   : ArtifactFragmentDecision{ fragments: [{artifact_id, include,
+                                       fragment_spec, rendered_fragment, reasoning}] }
+
+  COMPOUND -> Memory (Pydantic) -> render into Dose
+```
+
+Every layer can shrink the result to nothing. A turn that needs no memory pays
+for **one** LLM call (the recency gate) and injects **zero** tokens.
+
+### Early-exit / cost control
+
+- The recency gate short-circuits the entire cascade for self-contained turns.
+- An empty cluster route stops before turns/artifacts.
+- Layers run only over the candidates the previous layer selected, so cost is
+  proportional to *what is actually referenced*, not session size.
+- Embedding shortlists cap each LLM prompt regardless of session length.
+
+### Pydantic schemas (`syringe/schemas.py`)
+
+All layer decisions and the final memory use Pydantic models so structured LLM
+output can be parsed and validated, and so every injected piece carries its
+*why*. Sketch:
+
+```python
+from pydantic import BaseModel, Field
+from typing import List, Optional
+
+class RecencyDecision(BaseModel):
+    needs_memory: bool = Field(..., description="Does this turn need ANY past memory?")
+    sufficient_in_recent: bool = Field(..., description="Is all needed context in the recent turns?")
+    recent_turn_ids: List[int] = Field(default_factory=list)
+    reasoning: str
+
+class ClusterRouteDecision(BaseModel):
+    cluster_ids: List[str] = Field(default_factory=list, description="Clusters to dive into; [] = none")
+    reasoning: str
+
+class TurnSelection(BaseModel):
+    turn_id: int
+    reasoning: str
+
+class TurnSelectionDecision(BaseModel):
+    selections: List[TurnSelection] = Field(default_factory=list)
+
+class ArtifactFragment(BaseModel):
+    artifact_id: str
+    include: bool
+    fragment_spec: Optional[str] = Field(None, description="e.g. 'rows 0-4', 'function parse_config', 'columns region,revenue'")
+    rendered_fragment: Optional[str] = Field(None, description="the extracted fragment text to inject")
+    reasoning: str
+
+class ArtifactFragmentDecision(BaseModel):
+    fragments: List[ArtifactFragment] = Field(default_factory=list)
+
+class ClusterAssignmentDecision(BaseModel):   # write path (inject)
+    cluster_id: Optional[str] = Field(None, description="existing cluster to join; None = start new")
+    reasoning: str
+
+# --- final injected memory ---
+class MemoryItem(BaseModel):
+    source_turn_id: int
+    kind: str                      # "recent" | "turn" | "artifact_fragment"
+    content: str
+    reasoning: str                 # why this piece is in the context
+
+class Memory(BaseModel):
+    items: List[MemoryItem] = Field(default_factory=list)
+    used_memory: bool = True       # False when the cascade injected nothing
+    cascade_trace: dict = Field(default_factory=dict)  # per-layer decisions for audit
+    def is_empty(self) -> bool: ...
+    def to_string(self, view: str = "chat") -> str: ...
+```
+
+`Dose` wraps a `Memory` (or *is* refactored to carry these fields) so
+`dose.to_string()` / `to_string(view="compact")` continue to work for all
+existing benchmark harnesses unchanged.
+
+### Modularity
+
+Each layer implements a small, swappable interface so layers can be tested,
+replaced, reordered, or ablated independently:
+
+```python
+class RetrievalLayer(ABC):
+    @abstractmethod
+    def run(self, query: str, state: "RetrievalState") -> "BaseModel": ...
+
+class Retriever:
+    """Runs the cascade. layers = [RecencyGate, ClusterRouter, TurnSelector,
+    ArtifactFragmenter]; each may short-circuit via RetrievalState."""
+    def retrieve(self, query: str, sg: "Syringe") -> Memory: ...
+```
+
+A shared `structured_generate(prompt, schema) -> BaseModel` helper wraps the
+LLM's JSON / `response_schema` mode (Gemini supports this natively) and is the
+single place structured parsing lives.
+
+### Protocol extension: artifact fragmenting
+
+Layer 3 needs domain-specific sub-extraction. The `Protocol`/adapter interface
+gains:
+
+```python
+@abstractmethod
+def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
+    """Return only the requested fragment of an artifact (e.g. specific
+    DataFrame rows/columns, one function from a code blob, a document passage)."""
+```
+
+The LLM proposes a `fragment_spec`; the protocol *executes* it against the real
+artifact (so we don't trust the LLM to reproduce data verbatim — it selects,
+the protocol extracts). For a DataFrame: row/column slicing; for code: function
+extraction; for documents: passage selection.
+
+### Config (additions)
+
+```python
+recency_gate_k: int = 4            # turns shown to the recency gate
+cluster_shortlist_cap: int = 8     # if <= cap, show LLM all clusters; else embed-shortlist top-N
+turn_shortlist_cap: int = 12       # same, for turns within a cluster
+retrieval_model: str = "gemini-2.5-flash"   # LLM used for cascade decisions
+enable_fragmenting: bool = True    # Layer 3 fragment extraction (else whole-artifact)
+```
+
+### Worked example (the elliptical-reference turn)
+
+Query: *"Compare the churn rates with the regional revenue from earlier"* after
+turns 0-1 (sales/revenue) and turn 2 (churn):
+
+- **L0 Recency gate:** last 2 turns are churn-loading; revenue is *not* present
+  → `needs_memory=True, sufficient_in_recent=False`.
+- **L1 Cluster router:** sees "Sales Revenue" and "Customer Churn" cluster
+  summaries → picks **both** (`reasoning`: query compares across both topics).
+- **L2 Turn selector:** in Sales cluster picks turn 1 (the by-region revenue
+  table); in Churn cluster picks turn 2 (the churn data).
+- **L3 Artifact fragmenter:** for turn 1's artifact, returns the 3-row
+  `region,revenue` table (whole — it's small & exactly relevant); for turn 2,
+  returns only the `region,churn` columns (fragment, not all 80 customer rows).
+- **Memory:** two small, justified fragments + reasoning. The 80-row customer
+  dump that the old assembler injected is **gone**.
+
+Contrast with a self-contained query (*"What's 2+2 in SQL?"*): L0 returns
+`needs_memory=False` → **empty Dose**, one LLM call, zero injected tokens.
+
+---
+
+### 6.3 Reference Detection — SUPERSEDED (see §6.3-NEW)
 
 This is one of the most important components. It determines what past context to pull in for a new turn.
 
@@ -663,7 +892,7 @@ class ReferenceDetector:
         return ranked[:self.config.max_references]  # default 10
 ```
 
-### 6.4 Context Retrieval & Assembly
+### 6.4 Context Retrieval & Assembly — SUPERSEDED (see §6.3-NEW)
 
 ```python
 class ContextAssembler:
@@ -1322,12 +1551,21 @@ sessiongraph/
 │   ├── config.py            # SessionGraphConfig
 │   ├── types.py             # all dataclasses (ArtifactNode, TurnNode, etc.)
 │   └── edges.py             # Edge, EdgeType
+├── schemas.py               # (v3) Pydantic decision + Memory schemas
 ├── operations/
 │   ├── __init__.py
 │   ├── ingestion.py         # turn processing pipeline
-│   ├── clustering.py        # cluster assignment and maintenance
-│   ├── reference.py         # ReferenceDetector
-│   ├── assembly.py          # ContextAssembler
+│   ├── clustering.py        # cluster assignment (hybrid shortlist->LLM) + maintenance
+│   ├── retrieval/           # (v3) the smart retrieval cascade — replaces reference.py/assembly.py
+│   │   ├── __init__.py
+│   │   ├── retriever.py     # Retriever: runs the layer cascade -> Memory
+│   │   ├── recency_gate.py  # Layer 0
+│   │   ├── cluster_router.py# Layer 1
+│   │   ├── turn_selector.py # Layer 2
+│   │   ├── fragmenter.py    # Layer 3 (artifact fragment extraction)
+│   │   └── shortlist.py     # shortlist-all-if-few / cap-if-many helper
+│   ├── reference.py         # SUPERSEDED (kept for ablation/back-compat)
+│   ├── assembly.py          # SUPERSEDED (kept for ablation/back-compat)
 │   └── summarization.py     # LLM-based summary generation
 ├── adapters/
 │   ├── __init__.py
@@ -1367,6 +1605,7 @@ sessiongraph/
 # Core
 numpy>=1.24
 dataclasses-json>=0.6     # for serialization
+pydantic>=2.7             # (v3) structured retrieval decisions + Memory schema
 
 # Embeddings (one of)
 openai>=1.0               # for OpenAI embeddings
