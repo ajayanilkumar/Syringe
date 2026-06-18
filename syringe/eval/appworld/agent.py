@@ -265,6 +265,36 @@ class LlamaIndexContext(ContextManager):
                             {"role": "assistant", "content": f"Output:\n{output[:4000]}"}])
 
 
+class Mem0Context(ContextManager):
+    """Mem0 baseline for AppWorld — the *structured store + retrieve* philosophy.
+    Each REPL step maps to (user=code, assistant=output) and is fed to the real
+    Mem0, which LLM-fact-extracts it (storing paraphrased facts, NOT raw outputs/
+    ids — the gap Syringe fills) into in-memory Qdrant (fully local Gemini).
+    ``context()`` retrieves the facts, query-ranked against the task when
+    ``query_mode``."""
+
+    name = "mem0"
+
+    def __init__(self, llm_model: str = "gemini-2.5-flash", top_k: int = 20,
+                 query_mode: bool = True):
+        self._llm_model = llm_model
+        self._top_k = top_k
+        self._query_mode = query_mode
+
+    def reset(self, task_prompt: str):
+        from ..memory_baselines import Mem0Memory
+        self._task_prompt = task_prompt
+        self._mem = Mem0Memory(llm_model=self._llm_model, top_k=self._top_k,
+                               query_mode=self._query_mode)
+
+    def context(self) -> str:
+        return self._mem.context(query=self._task_prompt)
+
+    def record(self, code: str, output: str):
+        self._mem.add_turns([{"role": "user", "content": f"Code:\n{code}"},
+                            {"role": "assistant", "content": f"Output:\n{output[:4000]}"}])
+
+
 class ReSumContext(ContextManager):
     """ReSum baseline (Wu et al., 2026) for AppWorld: append REPL steps until the
     rendered history exceeds ``summary_trigger_tokens``, then summarize the FULL

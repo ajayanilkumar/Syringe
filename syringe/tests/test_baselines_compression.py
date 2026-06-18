@@ -175,6 +175,23 @@ def test_llamaindex_context_names_reflect_block_mode():
     assert LlamaIndexTauContext(block_mode="facts").name == "llamaindex_facts"
 
 
+# --- Mem0 baseline (availability + structural) ---
+
+def test_mem0_available_or_skips():
+    from syringe.eval.memory_baselines import mem0_available
+    assert isinstance(mem0_available(), bool)
+
+
+def test_mem0_context_managers_construct_lazily():
+    # construction is lazy (Mem0 built in reset), so these need no key.
+    from syringe.eval.cosql.agent import Mem0CoSQLContext
+    from syringe.eval.appworld.agent import Mem0Context
+    from syringe.eval.taubench.agent import Mem0TauContext
+    assert Mem0CoSQLContext().name == "mem0"
+    assert Mem0Context().name == "mem0"
+    assert Mem0TauContext().name == "mem0"
+
+
 # --- LangMem availability (skipped if not installed) ---
 
 def test_langmem_available_or_skips():

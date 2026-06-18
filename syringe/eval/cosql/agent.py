@@ -237,6 +237,37 @@ class LlamaIndexCoSQLContext(CoSQLContext):
                              {"role": "assistant", "content": ans}])
 
 
+class Mem0CoSQLContext(CoSQLContext):
+    """Mem0 baseline for CoSQL — the *structured store + retrieve* philosophy.
+    Each turn maps to (user=question, assistant=SQL+result) and is fed to the real
+    Mem0, which LLM-fact-extracts it (storing paraphrased facts, NOT the raw SQL or
+    result rows — the gap Syringe fills) into in-memory Qdrant (fully local Gemini).
+    ``context(question)`` retrieves the facts, query-ranked when ``query_mode``."""
+
+    name = "mem0"
+
+    def __init__(self, llm_model: str = "gemini-2.5-flash", top_k: int = 20,
+                 query_mode: bool = True):
+        self._llm_model = llm_model
+        self._top_k = top_k
+        self._query_mode = query_mode
+
+    def reset(self, database_id, cosql_dir):
+        from ..memory_baselines import Mem0Memory
+        self._mem = Mem0Memory(llm_model=self._llm_model, top_k=self._top_k,
+                               query_mode=self._query_mode)
+
+    def context(self, question):
+        return self._mem.context(query=question)
+
+    def record(self, question, sql, rows):
+        ans = f"SQL: {sql}"
+        if isinstance(rows, (list, tuple)):
+            ans += f"\nResult: {str(rows[:3])[:200]} ({len(rows)} rows)"
+        self._mem.add_turns([{"role": "user", "content": question},
+                             {"role": "assistant", "content": ans}])
+
+
 class ReSumCoSQLContext(CoSQLContext):
     """ReSum baseline (Wu et al., 2026) for CoSQL: append prior turns until the
     rendered block exceeds ``summary_trigger_tokens``, then summarize the FULL

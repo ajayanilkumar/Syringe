@@ -42,6 +42,14 @@ llama-index-embeddings-google-genai>=0.1
 llama-index-vector-stores-chroma>=0.4
 chromadb>=1.5
 
+# Mem0 baseline (the REAL package) — the structured-store-and-retrieve philosophy:
+# add() LLM-fact-extracts each turn, embeds, stores in a vector DB; search()/
+# get_all() retrieves. Run fully local: Gemini LLM + embedder + in-memory Qdrant
+# (QdrantClient(location=':memory:'), no server, no hosted mem0.ai key). It names
+# "working memory (tool outputs)" but still fact-extracts them to lossy prose — the
+# gap Syringe fills. (bumps sqlalchemy 1.4->2.0; suite stays green.)
+mem0ai>=2.0
+
 # External benchmarks (optional)
 # AppWorld must be installed in a SEPARATE venv (pins pydantic<2). See
 # examples/run_appworld.py and the two-venv setup notes.

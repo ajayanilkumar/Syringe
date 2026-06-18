@@ -313,6 +313,68 @@ class LlamaIndexTauContext(TauContextManager):
         self._push({"role": "user", "content": content})
 
 
+class Mem0TauContext(TauContextManager):
+    """Mem0 baseline — the *structured store + retrieve* philosophy.
+
+    Each turn is fed to the real Mem0, which LLM-fact-extracts it into
+    natural-language facts and stores them in an in-memory Qdrant (fully local,
+    Gemini LLM + embedder, no hosted key). The retrieved facts ride as a system
+    memory block; a small verbatim recent window is kept for tau's tool-call
+    threading. Mem0 stores paraphrased facts, never raw tool outputs — the gap
+    this baseline measures.
+
+    ``query_mode=True`` ranks facts by the latest user turn (Mem0's intended
+    search); default returns the session's facts (recall-first)."""
+
+    name = "mem0"
+
+    def __init__(self, llm_model: str = "gemini-2.5-flash", top_k: int = 20,
+                 query_mode: bool = False, recent_keep: int = 4):
+        self._llm_model = llm_model
+        self._top_k = top_k
+        self._query_mode = query_mode
+        self._recent_keep = recent_keep
+
+    def reset(self, wiki: str, first_user_obs: str):
+        from ..memory_baselines import Mem0Memory
+        self.wiki = wiki
+        self._mem = Mem0Memory(llm_model=self._llm_model, top_k=self._top_k,
+                               query_mode=self._query_mode)
+        first = {"role": "user", "content": first_user_obs}
+        self._mem.add_turns([first])
+        self._recent: List[Dict[str, Any]] = [first]
+        self._last_user = first_user_obs
+
+    def _push(self, msg: Dict[str, Any]):
+        self._mem.add_turns([{"role": msg.get("role", "user"),
+                              "content": _msg_text(msg)}])
+        self._recent.append(msg)
+        if msg.get("role") == "user":
+            self._last_user = _msg_text(msg)
+
+    def messages(self):
+        facts = self._mem.context(query=self._last_user)
+        sys = self.wiki
+        if facts.strip():
+            sys = (f"{self.wiki}\n\n# Working memory (Mem0 facts)\n"
+                   "Facts extracted from earlier turns; use them for follow-ups.\n"
+                   f"{facts}")
+        recent = self._recent[-self._recent_keep:]
+        while recent and recent[0].get("role") == "tool":
+            recent = recent[1:]
+        return [{"role": "system", "content": sys}] + recent
+
+    def record_assistant(self, message):
+        self._push(message)
+
+    def record_tool_result(self, tool_name, tool_call_id, args, content):
+        self._push({"role": "tool", "tool_call_id": tool_call_id,
+                    "name": tool_name, "content": content})
+
+    def record_user(self, content):
+        self._push({"role": "user", "content": content})
+
+
 def _lc_to_dict(m) -> Dict[str, Any]:
     """Convert a LangChain message back to the litellm dict format."""
     t = getattr(m, "type", "human")

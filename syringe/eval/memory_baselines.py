@@ -322,3 +322,98 @@ class LlamaIndexMemory:
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
             return ex.submit(asyncio.run, coro).result()
+
+
+# --------------------------------------------------------------------------- #
+# Mem0 (real package)
+# --------------------------------------------------------------------------- #
+
+def mem0_available() -> bool:
+    try:
+        import mem0  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+class Mem0Memory:
+    """Wraps the REAL Mem0 (``mem0ai``) as an in-session working memory.
+
+    Mem0 is the *structured store + retrieve* philosophy: ``add()`` runs an LLM
+    **fact-extraction** step that distills each turn into natural-language facts,
+    embeds them, and stores them in a vector DB; ``search()`` retrieves the
+    top-relevant facts. We scope to a single session via ``run_id`` (Mem0's
+    within-session layer) and run **fully local** — Gemini LLM + Gemini embedder +
+    an in-memory Qdrant store (``on_disk=False``), no hosted mem0.ai key.
+
+    Crucially, Mem0 stores **paraphrased facts, not raw tool outputs** — e.g.
+    "order W1001 shipped $25, 4 items" becomes "Order W1001, valued at $25 and
+    containing 4 items, has been shipped." That lossy text distillation (it even
+    labels "working memory (tool outputs)" as a category yet still fact-extracts
+    it) is exactly the gap Syringe's artifact tier fills. This baseline makes that
+    measurable.
+
+    Recall-first: ``context()`` returns the session's stored facts, optionally
+    ranked by a query (``search``) but defaulting to the full set (``get_all``),
+    so the agent — which assembles its own prompt — sees what it needs.
+    """
+
+    # gemini-embedding-001 default output dim; the vector store must match it.
+    _EMBED_DIMS = 768
+
+    def __init__(self, llm_model: str = "gemini-2.5-flash",
+                 embed_model: str = "models/gemini-embedding-001",
+                 session_id: str = "syringe_baseline", top_k: int = 20,
+                 query_mode: bool = False):
+        from mem0 import Memory
+        from qdrant_client import QdrantClient
+
+        self._session = f"{session_id}_{uuid.uuid4().hex[:8]}"  # isolate sessions
+        # Mem0's local Qdrant otherwise defaults every instance to a shared on-disk
+        # path (~/.mem0, /tmp/qdrant) and collides on the file lock when >1 session
+        # runs in a process. Passing our OWN in-memory client (location=":memory:")
+        # bypasses all path logic -> truly in-process, isolated, no server.
+        self._qdrant_client = QdrantClient(location=":memory:")
+        self._top_k = top_k
+        # query_mode=False -> recall-first: return ALL session facts (get_all).
+        # query_mode=True  -> rank by the current query (search), Mem0's intended
+        # retrieval; useful as a precision-leaning variant.
+        self._query_mode = query_mode
+        cfg = {
+            "llm": {"provider": "gemini", "config": {"model": llm_model}},
+            "embedder": {"provider": "gemini",
+                         "config": {"model": embed_model,
+                                    "embedding_dims": self._EMBED_DIMS}},
+            "vector_store": {"provider": "qdrant",
+                             "config": {"client": self._qdrant_client,
+                                        "collection_name": self._session,
+                                        "embedding_model_dims": self._EMBED_DIMS}},
+        }
+        self._mem = Memory.from_config(cfg)
+
+    def add_turns(self, messages: List[Dict[str, Any]]) -> None:
+        """Fact-extract + store the turns (Mem0's ``add`` over a run/session)."""
+        lc = [{"role": m.get("role", "user"), "content": m.get("content") or ""}
+              for m in messages if (m.get("content") or "").strip()]
+        if lc:
+            self._mem.add(lc, run_id=self._session)
+
+    def context(self, query: Optional[str] = None) -> str:
+        """Assembled memory as a string: the session's stored facts (recall-first
+        ``get_all``), or query-ranked facts when ``query_mode`` and a query given."""
+        try:
+            if self._query_mode and query:
+                res = self._mem.search(query, filters={"run_id": self._session},
+                                       limit=self._top_k)
+            else:
+                res = self._mem.get_all(filters={"run_id": self._session},
+                                        limit=self._top_k)
+        except Exception:
+            return ""
+        items = res.get("results", res) if isinstance(res, dict) else res
+        facts = []
+        for it in (items or []):
+            txt = it.get("memory") if isinstance(it, dict) else str(it)
+            if txt and txt.strip():
+                facts.append(f"- {txt.strip()}")
+        return "\n".join(facts)

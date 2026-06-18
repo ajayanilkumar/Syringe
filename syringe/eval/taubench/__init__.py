@@ -21,7 +21,7 @@ from .protocol import TauBenchProtocol
 from .agent import (
     TauContextManager, FullHistoryTauContext, SyringeTauContext,
     LangMemTauContext, ReSumTauContext, RecentHistoryTauContext,
-    LlamaIndexTauContext)
+    LlamaIndexTauContext, Mem0TauContext)
 from .runner import run_tau_task, run_tau_tasks, TauRunResult
 
 __all__ = [
@@ -33,6 +33,7 @@ __all__ = [
     "ReSumTauContext",
     "RecentHistoryTauContext",
     "LlamaIndexTauContext",
+    "Mem0TauContext",
     "run_tau_task",
     "run_tau_tasks",
     "TauRunResult",
