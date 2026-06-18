@@ -307,6 +307,15 @@ class Syringe:
         if not self.clusters:
             return self._create_new_cluster(user_query, embedding)
 
+        # v3: hybrid shortlist -> LLM decides which cluster to join (or new).
+        if self.config.llm_cluster_assignment:
+            from ..operations.retrieval.cluster_assign import decide_cluster_assignment
+            decision = decide_cluster_assignment(user_query, embedding, self)
+            if decision.cluster_id and decision.cluster_id in self.clusters:
+                return decision.cluster_id
+            return self._create_new_cluster(user_query, embedding)
+
+        # Fallback: cosine-threshold assignment (offline / ablation).
         best_cluster_id = None
         best_similarity = -1.0
         for cluster_id, cluster in self.clusters.items():

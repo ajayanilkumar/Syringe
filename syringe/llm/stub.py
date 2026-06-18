@@ -24,6 +24,7 @@ from .base import LLMInterface
 from ..schemas import (
     ArtifactFragment,
     ArtifactFragmentDecision,
+    ClusterAssignmentDecision,
     ClusterRouteDecision,
     RecencyDecision,
     TurnSelection,
@@ -65,6 +66,42 @@ class StubRetrievalLLM(LLMInterface):
                 fragments=[ArtifactFragment(artifact_id=a, include=True,
                                             fragment_spec=None, reasoning="stub")
                            for a in ids])
+        if schema is ClusterAssignmentDecision:
+            return self._assign_cluster_stub(prompt)
         # default: empty instance
         from .base import _empty_instance
         return _empty_instance(schema)
+
+    def _assign_cluster_stub(self, prompt: str) -> ClusterAssignmentDecision:
+        """Deterministic proxy: join the candidate cluster sharing the most
+        *content* words with the NEW TURN (generic verbs/nouns excluded so a new
+        topic like 'churn' doesn't join 'sales' just because both say 'load
+        data'); start new if no meaningful overlap."""
+        parts = prompt.split("NEW TURN:")
+        clusters_blob = parts[0]
+        turn_text = parts[1] if len(parts) > 1 else ""
+
+        def content_words(text):
+            return {w for w in re.findall(r"[a-z]{3,}", text.lower())
+                    if w not in _GENERIC}
+
+        turn_words = content_words(turn_text)
+        best_id, best_overlap = None, 0
+        for line in clusters_blob.splitlines():
+            m = _CLUSTER_ID.search(line)
+            if not m:
+                continue
+            overlap = len(turn_words & content_words(line))
+            if overlap > best_overlap:
+                best_overlap, best_id = overlap, m.group(1)
+        return ClusterAssignmentDecision(
+            cluster_id=best_id if best_overlap >= 1 else None, reasoning="stub")
+
+
+# Generic words that shouldn't drive a topic-join decision in the stub.
+_GENERIC = {
+    "load", "show", "data", "dataset", "the", "and", "now", "all", "from",
+    "get", "give", "list", "into", "with", "for", "this", "that", "turn",
+    "tools", "response", "loaded", "warehouse", "records", "rows", "summary",
+    "cluster", "topic", "query", "result", "tool", "executed", "sql",
+}
