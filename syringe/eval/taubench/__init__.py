@@ -20,7 +20,7 @@ Runs in the main venv (pydantic v2 compatible, unlike AppWorld).
 from .protocol import TauBenchProtocol
 from .agent import (
     TauContextManager, FullHistoryTauContext, SyringeTauContext,
-    LangMemTauContext, ReSumTauContext)
+    LangMemTauContext, ReSumTauContext, RecentHistoryTauContext)
 from .runner import run_tau_task, run_tau_tasks, TauRunResult
 
 __all__ = [
@@ -30,6 +30,7 @@ __all__ = [
     "SyringeTauContext",
     "LangMemTauContext",
     "ReSumTauContext",
+    "RecentHistoryTauContext",
     "run_tau_task",
     "run_tau_tasks",
     "TauRunResult",

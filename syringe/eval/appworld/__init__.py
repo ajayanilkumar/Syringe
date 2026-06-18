@@ -12,7 +12,8 @@ Requires the optional ``appworld`` package and a one-time data download:
     pip install appworld && appworld install && appworld download data
 """
 from .protocol import AppWorldProtocol
-from .agent import ReactCodeAgent, ContextManager, FullHistoryContext, SyringeContext
+from .agent import (ReactCodeAgent, ContextManager, FullHistoryContext,
+                    SyringeContext, ReSumContext, RecentHistoryContext)
 from .runner import run_task, run_tasks, AppWorldRunResult
 
 __all__ = [
@@ -21,6 +22,8 @@ __all__ = [
     "ContextManager",
     "FullHistoryContext",
     "SyringeContext",
+    "ReSumContext",
+    "RecentHistoryContext",
     "run_task",
     "run_tasks",
     "AppWorldRunResult",

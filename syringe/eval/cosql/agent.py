@@ -121,6 +121,84 @@ class SlidingWindowCoSQLContext(CoSQLContext):
         self._turns.append((question, sql, rows))
 
 
+def _format_turns(turns, indices=None) -> str:
+    """Render (question, sql, rows) triples as the prior-turns block."""
+    parts = []
+    seq = enumerate(turns) if indices is None else zip(indices, turns)
+    for i, (q, sql, rows) in seq:
+        line = f"Q{i+1}: {q}\nSQL{i+1}: {sql}"
+        if isinstance(rows, (list, tuple)):
+            line += f"\nResult{i+1}: {str(rows[:3])[:200]} ({len(rows)} rows)"
+        parts.append(line)
+    return "\n\n".join(parts)
+
+
+class RecentHistoryCoSQLContext(CoSQLContext):
+    """Recent History baseline (Wu et al., 2026), token-budgeted: keep the most
+    recent prior turns that fit ``budget_tokens``, drop older ones (no summary).
+    The turn-count ``SlidingWindowCoSQLContext`` is the simpler k-window variant;
+    this matches the paper's token-budget truncation for a clean ReSum contrast."""
+
+    name = "recent_history"
+
+    def __init__(self, budget_tokens: int = 2000):
+        self._budget = budget_tokens
+
+    def reset(self, database_id, cosql_dir):
+        self._turns: List[tuple] = []
+
+    def context(self, question):
+        kept, idx, total = [], [], 0
+        for i in range(len(self._turns) - 1, -1, -1):
+            block = _format_turns([self._turns[i]], indices=[i])
+            t = count_tokens(block)
+            if total + t > self._budget and kept:
+                break
+            kept.append(self._turns[i]); idx.append(i); total += t
+        kept.reverse(); idx.reverse()
+        return _format_turns(kept, indices=idx)
+
+    def record(self, question, sql, rows):
+        self._turns.append((question, sql, rows))
+
+
+class ReSumCoSQLContext(CoSQLContext):
+    """ReSum baseline (Wu et al., 2026) for CoSQL: append prior turns until the
+    rendered block exceeds ``summary_trigger_tokens``, then summarize the FULL
+    prior history (essential evidence: which queries ran, what they returned, key
+    ids/values) and hard-reset, carrying only the summary forward. No
+    verbatim-recent window (that is Recent History)."""
+
+    name = "resum"
+
+    def __init__(self, llm: LLMInterface, summary_trigger_tokens: int = 2000,
+                 max_summary_tokens: int = 512):
+        self._llm = llm
+        self._trigger = summary_trigger_tokens
+        self._max_summary_tokens = max_summary_tokens
+
+    def reset(self, database_id, cosql_dir):
+        from ..memory_baselines import ReSumSummarizer
+        self._summarizer = ReSumSummarizer(self._llm, self._max_summary_tokens)
+        self._summary = ""
+        self._turns: List[tuple] = []
+
+    def context(self, question):
+        block = _format_turns(self._turns)
+        if self._summary:
+            block = (f"<summary>{self._summary}</summary>\n\n{block}"
+                     if block else self._summary)
+        if count_tokens(block) >= self._trigger:
+            # Re-summarize the full prior history fresh and hard-reset.
+            self._summary = self._summarizer.summarize(question, block)
+            self._turns = []
+            block = self._summary
+        return block
+
+    def record(self, question, sql, rows):
+        self._turns.append((question, sql, rows))
+
+
 class SyringeCoSQLContext(CoSQLContext):
     name = "syringe"
 

@@ -162,6 +162,77 @@ class FullHistoryContext(ContextManager):
         self._steps.append((code, output))
 
 
+def _format_step(code: str, output: str, out_cap: int = 4000) -> str:
+    return f"Code:\n```python\n{code}\n```\nOutput:\n```\n{output[:out_cap]}\n```"
+
+
+class RecentHistoryContext(ContextManager):
+    """Recent History baseline (Wu et al., 2026): keep the most recent REPL steps
+    that fit ``budget_tokens``; drop older ones with no summary. Isolates "drop
+    old" from "summarize old" (ReSum) for a clean comparison."""
+
+    name = "recent_history"
+
+    def __init__(self, budget_tokens: int = 6000):
+        self._budget = budget_tokens
+
+    def reset(self, task_prompt: str):
+        self._task_prompt = task_prompt
+        self._steps: List[Tuple[str, str]] = []
+
+    def context(self) -> str:
+        kept, total = [], 0
+        for code, out in reversed(self._steps):
+            block = _format_step(code, out)
+            t = count_tokens(block)
+            if total + t > self._budget and kept:
+                break
+            kept.append((code, out)); total += t
+        kept.reverse()
+        return "\n\n".join(_format_step(c, o) for c, o in kept)
+
+    def record(self, code: str, output: str):
+        self._steps.append((code, output))
+
+
+class ReSumContext(ContextManager):
+    """ReSum baseline (Wu et al., 2026) for AppWorld: append REPL steps until the
+    rendered history exceeds ``summary_trigger_tokens``, then summarize the FULL
+    step history (essential evidence: what was loaded/computed, ids, values,
+    intermediate results) and hard-reset, carrying only the summary forward. No
+    verbatim-recent window (that is Recent History). The task prompt plays the
+    role of ReSum's question ``q``."""
+
+    name = "resum"
+
+    def __init__(self, llm: LLMInterface, summary_trigger_tokens: int = 6000,
+                 max_summary_tokens: int = 768):
+        self._llm = llm
+        self._trigger = summary_trigger_tokens
+        self._max_summary_tokens = max_summary_tokens
+
+    def reset(self, task_prompt: str):
+        from ..memory_baselines import ReSumSummarizer
+        self._task_prompt = task_prompt
+        self._summarizer = ReSumSummarizer(self._llm, self._max_summary_tokens)
+        self._summary = ""
+        self._steps: List[Tuple[str, str]] = []
+
+    def context(self) -> str:
+        block = "\n\n".join(_format_step(c, o) for c, o in self._steps)
+        if self._summary:
+            block = (f"<summary>{self._summary}</summary>\n\n{block}"
+                     if block else self._summary)
+        if count_tokens(block) >= self._trigger:
+            self._summary = self._summarizer.summarize(self._task_prompt, block)
+            self._steps = []
+            block = self._summary
+        return block
+
+    def record(self, code: str, output: str):
+        self._steps.append((code, output))
+
+
 class SyringeContext(ContextManager):
     name = "syringe"
 

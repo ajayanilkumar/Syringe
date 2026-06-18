@@ -91,6 +91,58 @@ class FullHistoryTauContext(TauContextManager):
         self._messages.append({"role": "user", "content": content})
 
 
+class RecentHistoryTauContext(TauContextManager):
+    """Recent History baseline (Wu et al., 2026): truncate the conversation to the
+    most recent ``budget_tokens`` whenever the history exceeds the limit. Unlike
+    ReSum, no summary is produced — the older turns are simply dropped. This is the
+    paper's distinct truncation baseline; it isolates "drop old" from "summarize
+    old" so the ReSum comparison is clean.
+
+    The first user observation (the task request ``q``) is always retained so the
+    agent never loses the goal, and we snap the truncation to a user/assistant
+    boundary so tool-call/tool-result pairs stay threaded.
+    """
+
+    name = "recent_history"
+
+    def __init__(self, budget_tokens: int = 4000):
+        self._budget = budget_tokens
+
+    def reset(self, wiki: str, first_user_obs: str):
+        self.wiki = wiki
+        self._first_user = {"role": "user", "content": first_user_obs}
+        self._messages: List[Dict[str, Any]] = [dict(self._first_user)]
+
+    def messages(self):
+        kept: List[Dict[str, Any]] = []
+        total = 0
+        # Walk from the newest backward, keeping turns until the budget is hit.
+        for m in reversed(self._messages):
+            t = count_tokens(_msg_text(m))
+            if total + t > self._budget and kept:
+                break
+            kept.append(m)
+            total += t
+        kept.reverse()
+        # Never start on an orphaned tool result (would break threading).
+        while kept and kept[0].get("role") == "tool":
+            kept = kept[1:]
+        # Always re-anchor the original task request if it was truncated away.
+        if not kept or kept[0].get("content") != self._first_user["content"]:
+            kept = [dict(self._first_user)] + kept
+        return [{"role": "system", "content": self.wiki}] + kept
+
+    def record_assistant(self, message):
+        self._messages.append(message)
+
+    def record_tool_result(self, tool_name, tool_call_id, args, content):
+        self._messages.append({"role": "tool", "tool_call_id": tool_call_id,
+                               "name": tool_name, "content": content})
+
+    def record_user(self, content):
+        self._messages.append({"role": "user", "content": content})
+
+
 class LangMemTauContext(TauContextManager):
     """LangMem baseline: real langmem.summarize_messages (running summary +
     verbatim recent messages). The canonical short-term-memory mechanism."""

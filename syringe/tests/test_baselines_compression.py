@@ -74,6 +74,53 @@ def test_resum_tau_triggers_summary_and_hard_resets():
                for m in msgs[1:])
 
 
+# --- Recent History baseline (tau): drop old, no summary ---
+
+def test_recent_history_tau_truncates_and_anchors_question():
+    from syringe.eval.taubench import RecentHistoryTauContext
+    cm = RecentHistoryTauContext(budget_tokens=30)
+    cm.reset("WIKI", "cancel order W555")
+    for i in range(8):
+        cm.record_assistant({"role": "assistant", "content": f"step {i} " * 8})
+        cm.record_user(f"reply {i} " * 8)
+    msgs = cm.messages()
+    assert msgs[0]["role"] == "system"
+    # truncated (not all 17 turns) but the task request is always re-anchored
+    assert len(msgs) < 17
+    assert any("W555" in (m.get("content") or "") for m in msgs[1:])
+    # no summary block — Recent History only drops, never summarizes
+    assert "Summary" not in msgs[0]["content"]
+
+
+# --- CoSQL + AppWorld ports (offline, structural) ---
+
+def test_resum_and_recent_history_cosql():
+    from syringe.eval.cosql.agent import ReSumCoSQLContext, RecentHistoryCoSQLContext
+    rh = RecentHistoryCoSQLContext(budget_tokens=40)
+    rs = ReSumCoSQLContext(ExtractiveLLM(), summary_trigger_tokens=40)
+    for cm in (rh, rs):
+        cm.reset("db", None)
+        for i in range(6):
+            cm.record(f"question {i} " * 6, f"SELECT {i} " * 6, [(i,)])
+        ctx = cm.context("what now? " * 6)
+        assert isinstance(ctx, str)
+    # ReSum should have triggered a reset, leaving only the summary (no raw turns)
+    assert rs._summary != "" and rs._turns == []
+
+
+def test_resum_and_recent_history_appworld():
+    from syringe.eval.appworld.agent import ReSumContext, RecentHistoryContext
+    rh = RecentHistoryContext(budget_tokens=60)
+    rs = ReSumContext(ExtractiveLLM(), summary_trigger_tokens=60)
+    for cm in (rh, rs):
+        cm.reset("Find my latest Spotify playlist")
+        for i in range(6):
+            cm.record(f"print(api.call_{i}())", f"result {i} " * 10)
+        ctx = cm.context()
+        assert isinstance(ctx, str)
+    assert rs._summary != "" and rs._steps == []
+
+
 # --- LangMem availability (skipped if not installed) ---
 
 def test_langmem_available_or_skips():
