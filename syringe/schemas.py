@@ -1,0 +1,114 @@
+"""Pydantic schemas for the v3 smart-retrieval cascade (spec §6.3-NEW).
+
+Every retrieval layer emits a typed decision *with reasoning*, and the final
+injected context is a typed ``Memory``. Structured LLM output is parsed into
+these models, so each injected piece carries an auditable rationale.
+
+Kept dependency-light: only pydantic. These models are provider-agnostic — the
+Gemini structured-output helper builds its response schema from them.
+"""
+from __future__ import annotations
+
+from typing import Dict, List, Optional
+
+from pydantic import BaseModel, Field
+
+
+# --------------------------------------------------------------------------- #
+# Per-layer decisions
+# --------------------------------------------------------------------------- #
+
+class RecencyDecision(BaseModel):
+    """Layer 0 — recency gate. Decides whether ANY past memory is needed."""
+
+    needs_memory: bool = Field(
+        ..., description="True if answering this turn needs context beyond the "
+                         "current user query itself (any past turns/artifacts).")
+    sufficient_in_recent: bool = Field(
+        ..., description="True if ALL needed context is already in the recent "
+                         "turns shown (no deeper retrieval required).")
+    recent_turn_ids: List[int] = Field(
+        default_factory=list,
+        description="Which of the shown recent turn ids are actually relevant.")
+    reasoning: str = Field(..., description="Why this decision was made.")
+
+
+class ClusterRouteDecision(BaseModel):
+    """Layer 1 — cluster router. Picks topic cluster(s) to dive into."""
+
+    cluster_ids: List[str] = Field(
+        default_factory=list,
+        description="Ids of clusters to retrieve from; empty list = none needed "
+                    "(a new/unrelated topic).")
+    reasoning: str = Field(..., description="Why these clusters (or none).")
+
+
+class TurnSelection(BaseModel):
+    turn_id: int
+    reasoning: str = Field(..., description="Why this turn is relevant to the query.")
+
+
+class TurnSelectionDecision(BaseModel):
+    """Layer 2 — turn selector. Picks specific turns within chosen cluster(s)."""
+
+    selections: List[TurnSelection] = Field(default_factory=list)
+
+
+class ArtifactFragment(BaseModel):
+    """Layer 3 — one artifact's fragment decision."""
+
+    artifact_id: str
+    include: bool = Field(..., description="Whether this artifact is needed at all.")
+    fragment_spec: Optional[str] = Field(
+        None, description="A protocol-executable spec for the relevant slice, "
+                          "e.g. 'rows 0-4', 'columns region,revenue', "
+                          "'function parse_config'. Null/empty = whole artifact.")
+    reasoning: str = Field(..., description="Why include (or exclude) and why this fragment.")
+    # Filled by the protocol after executing fragment_spec (NOT produced by the
+    # LLM). excluded from the response schema so JSON-mode output stays clean.
+    rendered_fragment: Optional[str] = Field(default=None, exclude=True)
+
+
+class ArtifactFragmentDecision(BaseModel):
+    """Layer 3 — artifact fragmenter. Decides which artifacts/fragments to inject."""
+
+    fragments: List[ArtifactFragment] = Field(default_factory=list)
+
+
+class ClusterAssignmentDecision(BaseModel):
+    """Write path (inject) — which existing cluster a new turn joins, or new."""
+
+    cluster_id: Optional[str] = Field(
+        None, description="Existing cluster id to join; null = start a new cluster.")
+    reasoning: str = Field(..., description="Why join this cluster or start new.")
+
+
+# --------------------------------------------------------------------------- #
+# Final injected memory
+# --------------------------------------------------------------------------- #
+
+class MemoryItem(BaseModel):
+    """One justified piece of injected context."""
+
+    kind: str = Field(..., description="'recent' | 'turn' | 'artifact_fragment'")
+    source_turn_id: Optional[int] = None
+    source_artifact_id: Optional[str] = None
+    content: str = Field(..., description="The text injected into the agent prompt.")
+    reasoning: str = Field(default="", description="Why this piece is present.")
+
+
+class Memory(BaseModel):
+    """The final, reasoned, minimal context produced by the cascade.
+
+    ``used_memory=False`` means the cascade decided the turn needed nothing — we
+    inject zero memory tokens (the v3 selling point).
+    """
+
+    items: List[MemoryItem] = Field(default_factory=list)
+    used_memory: bool = True
+    cascade_trace: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Per-layer reasoning, for audit/debug (layer_name -> reasoning).")
+
+    def is_empty(self) -> bool:
+        return not self.items

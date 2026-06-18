@@ -1,8 +1,10 @@
 """LLM providers. Gemini/OpenAI/Anthropic imported lazily (optional deps)."""
 from .base import LLMInterface
 from .extractive import ExtractiveLLM
+from .stub import StubRetrievalLLM
 
-__all__ = ["LLMInterface", "ExtractiveLLM", "GeminiLLM", "OpenAILLM", "AnthropicLLM"]
+__all__ = ["LLMInterface", "ExtractiveLLM", "StubRetrievalLLM",
+           "GeminiLLM", "OpenAILLM", "AnthropicLLM"]
 
 
 def __getattr__(name):

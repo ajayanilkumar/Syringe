@@ -12,6 +12,7 @@ license = { text = "Apache-2.0" }
 authors = [{ name = "Syringe authors" }]
 dependencies = [
     "numpy>=1.24",
+    "pydantic>=2.7",
 ]
 
 [project.optional-dependencies]

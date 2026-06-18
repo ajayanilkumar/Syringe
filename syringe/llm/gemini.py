@@ -68,3 +68,28 @@ class GeminiLLM(LLMInterface):
             else:
                 raise
         return (resp.text or "").strip()
+
+    def generate_structured(self, prompt, schema, max_tokens: int = 1024):
+        """Gemini native structured output via response_schema (JSON mode)."""
+        from .base import parse_json_into
+
+        kwargs = dict(temperature=self.temperature, max_output_tokens=max_tokens,
+                      response_mime_type="application/json", response_schema=schema)
+        if self.thinking_budget is not None and not self._thinking_unsupported:
+            try:
+                kwargs["thinking_config"] = self._types.ThinkingConfig(
+                    thinking_budget=self.thinking_budget)
+            except Exception:
+                self._thinking_unsupported = True
+        try:
+            resp = self.client.models.generate_content(
+                model=self.model, contents=prompt,
+                config=self._types.GenerateContentConfig(**kwargs))
+            # google-genai parses response_schema into .parsed when possible
+            parsed = getattr(resp, "parsed", None)
+            if isinstance(parsed, schema):
+                return parsed
+            return parse_json_into(resp.text or "", schema)
+        except Exception:
+            # Fall back to the prompt-embedded-JSON default.
+            return super().generate_structured(prompt, schema, max_tokens=max_tokens)

@@ -43,6 +43,14 @@ class SyringeConfig:
     generate_summaries: bool = True   # if False, use cheap extractive summaries
     recent_turn_count: int = 2
 
+    # --- v3 smart-retrieval cascade (spec §6.3-NEW) ---
+    recency_gate_k: int = 4            # turns shown to the recency gate (Layer 0)
+    cluster_shortlist_cap: int = 8     # <= cap: show LLM all clusters; else embed-shortlist top-N
+    turn_shortlist_cap: int = 12       # same, for turns within a cluster
+    retrieval_max_tokens: int = 1024   # max output tokens per cascade LLM decision
+    enable_fragmenting: bool = True    # Layer 3 fragment extraction (else whole-artifact)
+    fragment_max_tokens: int = 600     # cap per rendered artifact fragment
+
     # Ablation toggles (all True = full system). Used for the ablation study.
     use_clustering: bool = True          # Tier 1: topical clustering
     use_artifacts: bool = True           # Tier 3: raw artifact storage/retrieval

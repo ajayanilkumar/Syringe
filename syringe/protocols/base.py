@@ -42,3 +42,17 @@ class Protocol(ABC):
     ) -> Optional[List[str]]:
         """Detect parent artifact_ids this artifact was derived from."""
         return None
+
+    def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
+        """Return only the requested fragment of an artifact (spec §6.3-NEW L3).
+
+        ``fragment_spec`` is an LLM-proposed, protocol-executable description of
+        the relevant slice (e.g. "rows 0-4", "columns region,revenue",
+        "function parse_config", "first 200 chars"). The protocol *executes* it
+        against the real artifact so injected data is faithful (the LLM selects,
+        the protocol extracts).
+
+        Default: ignore the spec and render the whole artifact. Domain protocols
+        override this to do real sub-extraction.
+        """
+        return self.render_artifact_for_context(artifact)

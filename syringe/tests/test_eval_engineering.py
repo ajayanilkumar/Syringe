@@ -75,8 +75,11 @@ def test_full_ablation_matches_plain_syringe(embed, base_config, da_bench):
 # --- metric upgrade: targeted precision ---
 
 def test_targeted_precision_at_least_combined(embed, base_config, da_bench):
-    res = evaluate(SyringeStrategy(DataAnalyticsProtocol(), embed, base_config), da_bench)
-    # Excluding recency noise should not lower precision.
+    from syringe.llm import StubRetrievalLLM
+    res = evaluate(SyringeStrategy(DataAnalyticsProtocol(), embed, base_config,
+                                   retrieval_llm=StubRetrievalLLM()), da_bench)
+    # v3: the cascade already does targeted selection (no recency-noise split),
+    # so targeted precision == combined precision; never lower.
     assert res.metrics["targeted_precision"] >= res.metrics["context_precision"] - 1e-9
 
 

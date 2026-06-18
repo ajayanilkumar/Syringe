@@ -67,6 +67,23 @@ class CoSQLProtocol(Protocol):
         # Same lean representation in-context: query first, result shape only.
         return self.compact_representation(artifact, max_tokens)
 
+    def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
+        """For SQL artifacts, the relevant fragment is almost always the QUERY
+        (so a follow-up can reference/modify it). Result rows are returned only
+        when the spec explicitly asks for them."""
+        from ...utils import fragment_spec as fs  # noqa
+        c = artifact.raw_content or {}
+        sql = " ".join(str(c.get("sql", "")).split())
+        out = f"SQL: {sql}"
+        rng = fs.parse_rows(fragment_spec)
+        rows = c.get("rows")
+        if rng and isinstance(rows, (list, tuple)):
+            lo, hi = rng
+            out += f"\nResult rows {lo}-{hi}: {rows[lo:hi+1]}"
+        elif "result" in fragment_spec.lower() and isinstance(rows, (list, tuple)):
+            out += f"\nResult ({len(rows)} rows): {str(rows[:5])[:300]}"
+        return out
+
     def extract_entities(self, text: str) -> Set[str]:
         # data-ish identifiers from the user utterance + any SQL fragments
         ents: Set[str] = set()

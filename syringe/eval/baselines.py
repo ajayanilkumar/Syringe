@@ -187,11 +187,13 @@ class SyringeStrategy(ContextStrategy):
         embedding_model: EmbeddingModel,
         config: Optional[SyringeConfig] = None,
         llm: Optional[LLMInterface] = None,
+        retrieval_llm: Optional[LLMInterface] = None,
     ):
         self._protocol = protocol
         self._embedding_model = embedding_model
         self._config = config
         self._llm = llm
+        self._retrieval_llm = retrieval_llm
         self.reset()
 
     def reset(self):
@@ -200,6 +202,7 @@ class SyringeStrategy(ContextStrategy):
             embedding_model=self._embedding_model,
             config=self._config,
             llm=self._llm,
+            retrieval_llm=self._retrieval_llm,
         )
         # Map benchmark output_ref -> the artifact_id Syringe assigned.
         self._ref_to_artifact: dict = {}
@@ -219,12 +222,15 @@ class SyringeStrategy(ContextStrategy):
         sel.artifact_ids = {
             inv.get(aid, aid) for aid in dose.referenced_artifact_ids
         }
-        # Targeted (non-recency) sets for a fairer precision.
-        targeted_turns = set(dose.metadata.get("targeted_turn_ids", []))
-        # keep only those that actually made it into context
-        sel.targeted_turn_ids = targeted_turns & sel.turn_ids
-        targeted_arts = {inv.get(a, a) for a in dose.metadata.get("targeted_artifact_ids", [])}
-        sel.targeted_artifact_ids = targeted_arts & sel.artifact_ids
+        # Targeted (non-recency) sets for a fairer precision. The legacy
+        # assembler exposed a targeted/recency split via dose.metadata; the v3
+        # cascade already returns only reasoned selections, so when that metadata
+        # is absent we leave the targeted sets as None (-> they default to the
+        # full selection in Selection.targeted_*()).
+        if "targeted_turn_ids" in dose.metadata:
+            sel.targeted_turn_ids = set(dose.metadata["targeted_turn_ids"]) & sel.turn_ids
+            targeted_arts = {inv.get(a, a) for a in dose.metadata.get("targeted_artifact_ids", [])}
+            sel.targeted_artifact_ids = targeted_arts & sel.artifact_ids
         return sel
 
     def observe(self, turn: BenchTurn):

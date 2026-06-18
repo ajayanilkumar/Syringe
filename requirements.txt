@@ -1,5 +1,6 @@
 # Core
 numpy>=1.24
+pydantic>=2.7             # v3 structured retrieval decisions + Memory schema
 
 # Gemini provider (primary)
 google-genai>=0.3.0

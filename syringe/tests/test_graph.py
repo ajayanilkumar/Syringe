@@ -4,15 +4,19 @@ import pytest
 
 from syringe import Syringe, SyringeConfig, DataAnalyticsProtocol, ToolCallRecord
 from syringe.embeddings import HashingEmbeddingModel
+from syringe.llm import StubRetrievalLLM
 
 
 @pytest.fixture
 def session():
+    # v3 retrieval is LLM-driven; use the deterministic stub so the cascade logic
+    # (route -> select -> fragment) is exercised offline without a real model.
     sg = Syringe(
         protocol=DataAnalyticsProtocol(),
         embedding_model=HashingEmbeddingModel(dim=512),
         config=SyringeConfig(context_budget=8000, generate_summaries=False,
                              cluster_threshold=0.35),
+        retrieval_llm=StubRetrievalLLM(),
     )
 
     sales = pd.DataFrame({

@@ -90,6 +90,36 @@ class DataAnalyticsProtocol(Protocol):
             return "\n".join(parts)
         return self.compact_representation(artifact, max_tokens)
 
+    def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
+        """Extract the requested DataFrame slice (rows/columns) per the spec."""
+        from ..utils import fragment_spec as fs
+
+        df = artifact.raw_content
+        if artifact.artifact_type != ArtifactType.DATAFRAME or not hasattr(df, "shape"):
+            return self.render_artifact_for_context(artifact)
+
+        view = df
+        cols = fs.parse_columns(fragment_spec)
+        if cols:
+            keep = [c for c in cols if c in view.columns]
+            if keep:
+                view = view[keep]
+        rng = fs.parse_rows(fragment_spec)
+        if rng:
+            lo, hi = rng
+            view = view.iloc[max(0, lo): hi + 1]
+        else:
+            last = fs.parse_last_rows(fragment_spec)
+            if last:
+                view = view.tail(last)
+            else:
+                # no explicit row selector -> cap to a small head to stay minimal
+                view = view.head(min(len(view), 10))
+
+        header = f"DataFrame fragment ({view.shape[0]} rows x {view.shape[1]} cols)"
+        src = f"\nSource query: {artifact.tool_params['query']}" if "query" in artifact.tool_params else ""
+        return f"{header} [spec: {fragment_spec}]:\n{view.to_string()}{src}"
+
     def extract_entities(self, text: str) -> Set[str]:
         entities: Set[str] = set()
         text_lower = text.lower()

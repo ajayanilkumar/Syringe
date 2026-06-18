@@ -42,11 +42,15 @@ class Syringe:
         embedding_model: EmbeddingModel,
         config: Optional[SyringeConfig] = None,
         llm: Optional[LLMInterface] = None,
+        retrieval_llm: Optional[LLMInterface] = None,
     ):
         self.protocol = protocol
         self.embedding_model = embedding_model
         self.config = config or SyringeConfig()
         self.llm = llm or ExtractiveLLM()
+        # The cascade's reasoning LLM. Defaults to the summary LLM; structured
+        # output (Gemini response_schema) is used when available.
+        self.retrieval_llm = retrieval_llm or self.llm
 
         self.turns: Dict[int, TurnNode] = {}
         self.artifacts: Dict[str, ArtifactNode] = {}
@@ -54,19 +58,66 @@ class Syringe:
         self.edges: List[Edge] = []
         self._turn_counter = 0
 
+        # v3 smart-retrieval cascade (spec §6.3-NEW).
+        from ..operations.retrieval import Retriever
+        self.retriever = Retriever()
+        self.summarizer = Summarizer(self.llm, self.config)
+        # Retained for ablation/back-compat; not used by draw() in v3.
         self.reference_detector = ReferenceDetector(self.config)
         self.assembler = ContextAssembler(self.config)
-        self.summarizer = Summarizer(self.llm, self.config)
 
     # ------------------------------------------------------------------ #
     # Public API
     # ------------------------------------------------------------------ #
 
     def draw(self, user_query: str) -> Dose:
-        """Assemble a context Dose for an upcoming turn (read-only)."""
-        query_embedding = self.embedding_model.embed(user_query)
-        references = self.reference_detector.detect(user_query, query_embedding, self)
-        return self.assembler.assemble(user_query, query_embedding, references, self)
+        """Assemble a context Dose for an upcoming turn (read-only).
+
+        v3: runs the hierarchical LLM retrieval cascade and renders the resulting
+        ``Memory`` into a ``Dose``. A self-contained turn yields an empty Dose
+        (zero injected memory)."""
+        memory = self.retriever.retrieve(user_query, self)
+        return self._memory_to_dose(memory)
+
+    def _memory_to_dose(self, memory) -> Dose:
+        """Render a cascade Memory into the stable Dose surface."""
+        from ..utils.tokens import count_tokens
+        dose = Dose()
+        dose.metadata["memory"] = memory
+        dose.metadata["used_memory"] = memory.used_memory
+        dose.metadata["cascade_trace"] = memory.cascade_trace
+        if memory.is_empty():
+            return dose  # nothing injected
+
+        turn_lines, artifact_blocks, recent_lines = [], [], []
+        for item in memory.items:
+            if item.kind == "artifact_fragment":
+                artifact_blocks.append(
+                    f"[Artifact {item.source_artifact_id} from Turn {item.source_turn_id}]\n"
+                    f"{item.content}")
+                if item.source_turn_id is not None:
+                    dose.referenced_artifact_ids.append(item.source_artifact_id)
+            elif item.kind == "recent":
+                recent_lines.append(item.content)
+                if item.source_turn_id is not None:
+                    dose.referenced_turn_ids.append(item.source_turn_id)
+            else:  # "turn"
+                turn_lines.append(item.content)
+                if item.source_turn_id is not None:
+                    dose.referenced_turn_ids.append(item.source_turn_id)
+
+        if turn_lines:
+            txt = "\n\n".join(turn_lines)
+            dose.add_section("referenced_turns", txt, count_tokens(txt))
+        if artifact_blocks:
+            txt = "\n\n".join(artifact_blocks)
+            dose.add_section("referenced_artifacts", txt, count_tokens(txt))
+        if recent_lines:
+            txt = "\n\n".join(recent_lines)
+            dose.add_section("recent_context", txt, count_tokens(txt))
+        dose.referenced_turn_ids = list(dict.fromkeys(dose.referenced_turn_ids))
+        dose.referenced_artifact_ids = list(dict.fromkeys(dose.referenced_artifact_ids))
+        return dose
 
     def inject(
         self,

@@ -67,13 +67,17 @@ def test_window_summary_loses_artifacts(bench):
 
 
 def test_syringe_strategy_runs_and_beats_sliding_window(bench):
+    from syringe.llm import StubRetrievalLLM
     embed = HashingEmbeddingModel(dim=512)
     config = SyringeConfig(context_budget=8000, generate_summaries=False,
                            cluster_threshold=0.30)
-    syr = evaluate(SyringeStrategy(DataAnalyticsProtocol(), embed, config), bench)
+    # v3 retrieval is LLM-driven -> use the deterministic stub for offline tests.
+    syr = evaluate(SyringeStrategy(DataAnalyticsProtocol(), embed, config,
+                                   retrieval_llm=StubRetrievalLLM()), bench)
     sw = evaluate(SlidingWindowStrategy(k=5), bench)
     assert 0.0 <= syr.metrics["context_recall"] <= 1.0
-    # Syringe should retrieve long-distance references the window drops.
+    # The recall-maximal stub cascade should retrieve long-distance refs the
+    # window drops.
     assert syr.metrics["context_recall"] >= sw.metrics["context_recall"]
 
 

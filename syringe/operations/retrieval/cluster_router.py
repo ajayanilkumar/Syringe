@@ -1,0 +1,57 @@
+"""Layer 1 — cluster router (spec §6.3-NEW).
+
+Shows the LLM the query + candidate cluster summaries (shortlist-all-if-few /
+embed-cap-if-many) and asks which cluster(s), if any, to dive into. An empty
+result means a new/unrelated topic — no past memory is injected.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, List
+
+import numpy as np
+
+from ...schemas import ClusterRouteDecision
+from .shortlist import shortlist
+
+if TYPE_CHECKING:
+    from ...core.graph import Syringe
+
+_PROMPT = """You are routing a user query to the right topic(s) in a session's \
+memory. Below are the topic clusters discovered so far, each with a label and a \
+rolling summary.
+
+CLUSTERS:
+{clusters}
+
+CURRENT QUERY:
+{query}
+
+Decide which cluster id(s) the agent must retrieve from to handle this query. \
+Return an empty list if the query starts a genuinely new/unrelated topic that \
+needs none of the existing context. Include a brief reasoning."""
+
+
+def run_cluster_router(query: str, query_embedding: np.ndarray,
+                       syringe: "Syringe") -> ClusterRouteDecision:
+    cfg = syringe.config
+    clusters = list(syringe.clusters.values())
+    if not clusters:
+        return ClusterRouteDecision(cluster_ids=[], reasoning="No clusters yet.")
+
+    cands = shortlist(
+        clusters, cfg.cluster_shortlist_cap,
+        query_embedding=query_embedding,
+        candidate_embeddings=[c.centroid for c in clusters],
+    )
+    rendered = "\n".join(
+        f"[{c.cluster_id}] {c.label} (turns {', '.join(map(str, c.turn_ids))}): "
+        f"{c.summary or '(no summary)'}"
+        for c in cands
+    )
+    prompt = _PROMPT.format(clusters=rendered, query=query)
+    decision = syringe.retrieval_llm.generate_structured(
+        prompt, ClusterRouteDecision, max_tokens=cfg.retrieval_max_tokens)
+    # keep only ids that actually exist (LLM hallucination guard)
+    valid = {c.cluster_id for c in cands}
+    decision.cluster_ids = [cid for cid in decision.cluster_ids if cid in valid]
+    return decision
