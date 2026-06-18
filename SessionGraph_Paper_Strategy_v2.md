@@ -308,7 +308,17 @@ differs per harness. The "w/o recency window" ablation isolates this effect.
   SDK), so we run its sandbox as a separate HTTP server and drive it from the
   agent process over REST. We adapt AppWorld's official `react_code_agent`
   baseline and swap only the context-management layer (full-history → SessionGraph),
-  isolating the memory variable.
+  isolating the memory variable. The agent uses Pydantic structured output
+  (`{plan, code}`) so step parsing is deterministic (no regex/format failures).
+- **SGC (Scenario Goal Completion) — deferred, the key multi-step stress test.**
+  AppWorld groups related tasks into *scenarios* sharing one world; SGC requires
+  ALL tasks in a scenario to succeed *together*, catching collateral damage /
+  leftover state across tasks. It is STRICTER than TGC and is exactly where
+  context management should matter most (state from early tasks must survive into
+  later ones — a >15-20-step horizon). Our current harness scores each task in
+  isolation; adding SGC needs scenario-grouped sequential runs against shared
+  state. **This is the primary planned stress test for showing SessionGraph beats
+  full-context** (where short single tasks tie).
 
 **CoSQL (Yu et al., 2019) — DATA-ANALYTICS external benchmark:**
 - Cross-domain conversational text-to-SQL: 3,000 Wizard-of-Oz dialogues, ~30K

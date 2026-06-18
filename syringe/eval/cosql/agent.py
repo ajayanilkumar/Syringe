@@ -15,6 +15,8 @@ import re
 from dataclasses import dataclass, field
 from typing import List, Optional
 
+from pydantic import BaseModel, Field
+
 from ...core.config import SyringeConfig
 from ...core.graph import Syringe
 from ...core.types import ToolCallRecord
@@ -26,6 +28,27 @@ from .protocol import CoSQLProtocol
 from .score import execute_sql, execution_match
 
 _SQL_FENCE_RE = re.compile(r"```(?:sql)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+class SQLAction(BaseModel):
+    """Structured SQL answer. response_schema output removes the brittle regex
+    parsing of free-text SQL (which could drop/mangle the query)."""
+
+    sql: str = Field(..., description="The single SQLite query answering the "
+                     "current question. Just the SQL — no markdown fences, no prose.")
+
+
+def next_sql(llm: LLMInterface, prompt: str, max_tokens: int = 512) -> str:
+    """Get the predicted SQL, preferring Pydantic structured output (no brittle
+    regex) and falling back to text+regex extraction."""
+    try:
+        action = llm.generate_structured(prompt, SQLAction, max_tokens=max_tokens)
+        sql = extract_sql(getattr(action, "sql", "") or "")
+        if sql:
+            return sql
+    except Exception:
+        pass
+    return extract_sql(llm.generate(prompt, max_tokens=max_tokens))
 
 
 def extract_sql(text: str) -> str:
@@ -201,7 +224,9 @@ class CoSQLAgent:
                                     question=turn.utterance)
             prompt_tokens = count_tokens(prompt)
             try:
-                pred_sql = extract_sql(self.llm.generate(prompt, max_tokens=512))
+                # Structured output (validated {sql}) -> deterministic, no regex
+                # parse failure; GeminiLLM retries transient errors internally.
+                pred_sql = next_sql(self.llm, prompt, max_tokens=512)
             except Exception as e:
                 trace.error = f"gen error: {e}"
                 pred_sql = ""
