@@ -164,37 +164,49 @@ class SyringeTauContext(TauContextManager):
         return [{"role": "system", "content": sys}] + recent
 
     def _recent_window(self) -> List[Dict[str, Any]]:
-        """Most-recent messages whose total tokens fit the recency budget, snapped
-        to a valid boundary (never start on an orphan ``tool`` message)."""
+        """Most-recent messages that fit the recency budget, snapped to a valid
+        conversation boundary.
+
+        CRITICAL (recall-first): the window must NEVER strand the agent. A
+        tool-calling agent needs the latest ``user`` message live to act on, and
+        the threaded ``assistant->tool`` actions since it. So we always keep from
+        the LAST user message onward, even if that exceeds the token budget."""
         budget = self._recent_token_budget
+
+        # The non-negotiable tail: from the last user message to the end. This is
+        # the live turn the agent must respond to + its threaded actions.
+        last_user = self._last_user_index()
+        if last_user is None:
+            # No user message yet (shouldn't happen after reset) -> keep all.
+            return list(self._history)
+        mandatory = self._history[last_user:]
+
         if budget <= 0:
-            return self._first_valid_tail(len(self._history))  # -> [] effectively
-        kept: List[Dict[str, Any]] = []
-        used = 0
-        for msg in reversed(self._history):
-            t = count_tokens(_msg_text(msg))
-            if kept and used + t > budget:
+            # Ablation "no recency window": still keep the mandatory live tail so
+            # the agent isn't stranded; older context goes to compressed memory.
+            return mandatory
+
+        # Try to extend further back (more recent threaded context) within budget,
+        # snapping the start to a user boundary so message ordering stays valid.
+        kept_start = last_user
+        used = sum(count_tokens(_msg_text(m)) for m in mandatory)
+        for i in range(last_user - 1, -1, -1):
+            t = count_tokens(_msg_text(self._history[i]))
+            if used + t > budget:
                 break
-            kept.append(msg)
+            kept_start = i
             used += t
-        kept.reverse()
-        start = len(self._history) - len(kept)
-        return self._first_valid_tail(start)
-
-    def _first_valid_tail(self, start: int) -> List[Dict[str, Any]]:
-        """Snap the window to a valid conversation boundary.
-
-        Gemini requires that a function-call (assistant tool_call) turn come
-        immediately after a user turn or a function-response turn. After the
-        system prompt, the safest entry point is a ``user`` message. So we
-        advance ``start`` to the first ``user`` message at or after it — this
-        also skips orphan ``tool`` messages and orphan ``assistant`` tool_calls
-        whose context was compressed into the system prompt."""
-        n = len(self._history)
-        s = max(0, min(start, n))
-        while s < n and self._history[s].get("role") != "user":
+        # snap to a user boundary at-or-after kept_start (never past last_user)
+        s = kept_start
+        while s < last_user and self._history[s].get("role") != "user":
             s += 1
         return self._history[s:]
+
+    def _last_user_index(self):
+        for i in range(len(self._history) - 1, -1, -1):
+            if self._history[i].get("role") == "user":
+                return i
+        return None
 
     def _ingest_through(self, upto: int):
         """Feed older messages [self._ingested:upto) into Syringe as turns so the

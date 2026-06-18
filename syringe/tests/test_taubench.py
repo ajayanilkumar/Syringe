@@ -66,8 +66,8 @@ def test_syringe_context_keeps_recent_threading_verbatim():
 
 
 def test_syringe_context_compresses_older_turns():
-    # Zero recency budget -> full compression (the ablation): older turns go to
-    # the Dose, recent window is empty, artifacts are ingested.
+    # Zero recency budget -> older turns compressed into the Dose, artifacts
+    # ingested. But the LIVE user turn must still survive (recall-first).
     cm = SyringeTauContext(HashingEmbeddingModel(dim=256), recent_token_budget=0)
     cm.reset("WIKI", "exchange order W123")
     cm.record_assistant({"role": "assistant", "tool_calls": [
@@ -77,9 +77,28 @@ def test_syringe_context_compresses_older_turns():
                           '{"order_id":"W123","status":"delivered"}')
     cm.record_user("now also check order W999")
     msgs = cm.messages()
-    # everything compressed -> only system + (the live last user, snapped tail)
     assert msgs[0]["role"] == "system"
-    assert len(cm.sg.artifacts) >= 1  # the tool output was ingested
+    assert len(cm.sg.artifacts) >= 1            # the tool output was ingested
+    assert msgs[-1]["role"] == "user"           # live user turn survives
+    assert "W999" in msgs[-1]["content"]
+
+
+def test_recency_window_never_strands_the_agent():
+    """Regression: the window must NEVER collapse to empty even after a long
+    action sequence with a tiny budget — the agent always sees the live user
+    turn to act on. (This bug zeroed tau-bench: window -> [] -> agent loops.)"""
+    cm = SyringeTauContext(HashingEmbeddingModel(dim=256), recent_token_budget=50)
+    cm.reset("WIKI", "start")
+    # long threaded action sequence with big tool outputs (won't fit the budget)
+    for k in range(8):
+        cm.record_assistant({"role": "assistant", "tool_calls": [
+            {"id": f"c{k}", "function": {"name": "f", "arguments": "{}"}}]})
+        cm.record_tool_result("f", f"c{k}", {}, "x" * 400)
+    cm.record_user("please finish the task now")
+    msgs = cm.messages()
+    tail = [m for m in msgs if m["role"] != "system"]
+    assert tail, "recency window collapsed to empty -> agent stranded"
+    assert tail[-1]["role"] == "user" and "finish" in tail[-1]["content"]
 
 
 def test_recent_window_starts_on_user_boundary():
