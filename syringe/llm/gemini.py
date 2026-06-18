@@ -55,16 +55,34 @@ class GeminiLLM(LLMInterface):
                 self._thinking_unsupported = True
         return self._types.GenerateContentConfig(**kwargs)
 
+    def _call_with_retry(self, fn, attempts: int = 4):
+        """Retry transient API errors (503/429/500/UNAVAILABLE/overloaded) with
+        backoff so a momentary hiccup doesn't crash a whole eval task."""
+        import time
+        for i in range(attempts):
+            try:
+                return fn()
+            except Exception as e:
+                msg = str(e).lower()
+                transient = any(k in msg for k in (
+                    "503", "429", "500", "unavailable", "overloaded",
+                    "rate limit", "deadline", "timeout"))
+                if transient and i < attempts - 1:
+                    time.sleep(2 ** i)
+                    continue
+                raise
+
     def generate(self, prompt: str, max_tokens: int = 512) -> str:
-        try:
-            resp = self.client.models.generate_content(
+        def _call():
+            return self.client.models.generate_content(
                 model=self.model, contents=prompt, config=self._config(max_tokens))
+        try:
+            resp = self._call_with_retry(_call)
         except Exception:
             # Retry once without the thinking config for models that reject it.
             if not self._thinking_unsupported:
                 self._thinking_unsupported = True
-                resp = self.client.models.generate_content(
-                    model=self.model, contents=prompt, config=self._config(max_tokens))
+                resp = self._call_with_retry(_call)
             else:
                 raise
         return (resp.text or "").strip()
@@ -82,9 +100,9 @@ class GeminiLLM(LLMInterface):
             except Exception:
                 self._thinking_unsupported = True
         try:
-            resp = self.client.models.generate_content(
+            resp = self._call_with_retry(lambda: self.client.models.generate_content(
                 model=self.model, contents=prompt,
-                config=self._types.GenerateContentConfig(**kwargs))
+                config=self._types.GenerateContentConfig(**kwargs)))
             # google-genai parses response_schema into .parsed when possible
             parsed = getattr(resp, "parsed", None)
             if isinstance(parsed, schema):

@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
+from pydantic import BaseModel, Field
+
 from ...core.config import SyringeConfig
 from ...core.graph import Syringe
 from ...core.types import ToolCallRecord
@@ -28,61 +30,36 @@ from .protocol import AppWorldProtocol
 
 _CODE_RE = re.compile(r"```(?:python)?\s*(.*?)```", re.DOTALL)
 
-SYSTEM_INSTRUCTIONS = """You are a highly capable AI assistant that completes a \
-user's day-to-day task by writing Python that calls real app APIs in a REPL. You \
-work in a loop: you write ONE python code block, the environment runs it and \
-shows the Output, and you use that Output to decide the next code block.
 
-# How to work
-- EVERY reply MUST be exactly one fenced ```python ... ``` block and nothing \
-else (no prose outside the block). Put any planning as a `# comment` on the \
-first line INSIDE the block, then the code.
-- Keep each step small and verifiable — call one or two APIs, print the result, \
-then react to it. ALWAYS print() the results you need; you only see what you print.
+class AgentAction(BaseModel):
+    """Structured agent step. Using Gemini response_schema for this removes the
+    brittle regex parsing of free-text code blocks (which silently dropped valid
+    code and caused 'no code at step N' failures)."""
 
-# Discovering and using APIs (do this — do not guess API names/params)
-  print(apis.api_docs.show_app_descriptions())                 # list apps
-  print(apis.api_docs.show_api_descriptions(app_name='spotify'))  # list an app's APIs
-  print(apis.api_docs.show_api_doc(app_name='spotify', api_name='login'))  # exact params
-Authenticate before using an app that needs login. Get the supervisor's own info \
-and credentials with:
-  print(apis.supervisor.show_profile())
-  print(apis.supervisor.show_account_passwords())
-Then log in, e.g. token = apis.spotify.login(username=..., password=...).
+    plan: str = Field(default="", description="One line: the next concrete step.")
+    code: str = Field(..., description="The Python code to execute this step. "
+                      "Just the code — no markdown fences, no prose.")
 
-# Practical tips (these cause most failures)
-- Many list APIs are PAGINATED. Loop over pages (page_index / page_limit per the \
-api_doc) until you have all items before computing an answer.
-- Re-read the api_doc for the exact parameter names and the exact field names in \
-the returned records; don't assume.
-- Verify intermediate results by printing them; if an output is truncated in your \
-context, re-print just the specific field/value you need rather than re-deriving it.
-- Handle errors: if a call errors, print the error, read it, and adjust — don't \
-repeat the same failing call.
+SYSTEM_INSTRUCTIONS = """You complete a day-to-day task by writing Python that \
+calls app APIs in a REPL. Each step you return one short plan + the Python code; \
+the environment runs it and returns the Output, which you use for the next step. \
+You only see what you print().
 
-# Finishing — the task is NOT complete until you submit
-- End by calling apis.supervisor.complete_task(...).
-- If the task asks a QUESTION, you MUST pass the answer with the correct TYPE and \
-FORMAT the task asks for (a title string, a number, a list of ids, etc):
-      apis.supervisor.complete_task(answer=<your_answer>)
-  Printing the answer is NOT enough — an unsubmitted answer scores ZERO.
-- For an action task (no question), call apis.supervisor.complete_task() once the \
-action is done and verified.
-- Do not stop, idle, or keep exploring after you have the answer — submit it.
+Discover APIs (don't guess names/params):
+  apis.api_docs.show_app_descriptions()
+  apis.api_docs.show_api_descriptions(app_name='spotify')
+  apis.api_docs.show_api_doc(app_name='spotify', api_name='login')
+Credentials: apis.supervisor.show_profile() and show_account_passwords(); then \
+log in before using an app.
 
-# One worked step (illustrative)
-TASK: "How many playlists do I have in Spotify?"
-PLAN: discover spotify APIs.
-```python
-print(apis.api_docs.show_api_descriptions(app_name='spotify'))
-```
-(Output lists login, show_playlist_library, ...) -> next you'd check the login \
-doc, log in, page through show_playlist_library to count, then:
-```python
-apis.supervisor.complete_task(answer=playlist_count)
-```
+Tips: list APIs are often PAGINATED — page through all items before computing an \
+answer. Use exact field names from the api_doc. Print and read intermediate \
+results; on an error, read it and adjust.
 
-Reply with EXACTLY ONE ```python ... ``` block and no text outside it."""
+FINISH: you MUST call apis.supervisor.complete_task(...) to finish. If the task \
+asks a question, submit the answer with the right type/format: \
+apis.supervisor.complete_task(answer=<answer>) — printing it is NOT enough \
+(unsubmitted scores zero)."""
 
 
 def extract_code(text: str) -> Optional[str]:
@@ -93,6 +70,30 @@ def extract_code(text: str) -> Optional[str]:
     if text and ("apis." in text or "print(" in text):
         return text.strip()
     return None
+
+
+def _clean_code(code: str) -> str:
+    """Strip stray markdown fences the model may include even in structured mode."""
+    code = (code or "").strip()
+    if code.startswith("```"):
+        code = re.sub(r"^```(?:python)?\s*", "", code)
+        code = re.sub(r"\s*```$", "", code)
+    return code.strip()
+
+
+def next_code(llm: LLMInterface, prompt: str, max_tokens: int = 1024) -> Optional[str]:
+    """Get the next code block, preferring Pydantic structured output (no brittle
+    regex parsing) and falling back to text+regex if the LLM lacks structured
+    output or returns something off."""
+    try:
+        action = llm.generate_structured(prompt, AgentAction, max_tokens=max_tokens)
+        code = _clean_code(getattr(action, "code", "") or "")
+        if code:
+            return code
+    except Exception:
+        pass
+    # Fallback: free-text + fenced-block extraction.
+    return extract_code(llm.generate(prompt, max_tokens=max_tokens))
 
 
 # --------------------------------------------------------------------------- #
@@ -240,31 +241,19 @@ class ReactCodeAgent:
                 f"{SYSTEM_INSTRUCTIONS}\n\n"
                 f"TASK:\n{task_prompt}\n\n"
                 + (f"PRIOR STEPS / CONTEXT:\n{prior}\n\n" if prior.strip() else "")
-                + "Write the next python code block."
+                + "Decide the next step and return its Python code."
             )
             prompt_tokens = count_tokens(prompt)
-            response = self.llm.generate(prompt, max_tokens=1024)
-            code = extract_code(response)
+            # Structured output -> a validated {plan, code}; no regex parse failure.
+            code = next_code(self.llm, prompt, max_tokens=1024)
 
             if not code:
-                # One forceful retry this step; record the wasted step so its
-                # tokens are counted (no NaN), then continue or give up.
                 no_code_streak += 1
-                retry = (
-                    f"{SYSTEM_INSTRUCTIONS}\n\nTASK:\n{task_prompt}\n\n"
-                    + (f"PRIOR STEPS / CONTEXT:\n{prior}\n\n" if prior.strip() else "")
-                    + "Your previous reply had NO ```python``` code block. You must "
-                    "reply with EXACTLY ONE fenced ```python ... ``` block and no "
-                    "other text. Write your next code now."
-                )
-                response = self.llm.generate(retry, max_tokens=1024)
-                code = extract_code(response)
-                if not code:
-                    trace.steps.append(StepTrace(step, "", "[no code emitted]", prompt_tokens))
-                    if no_code_streak >= 3:
-                        trace.error = f"no code at step {step}: {response[:120]}"
-                        break
-                    continue
+                trace.steps.append(StepTrace(step, "", "[no code emitted]", prompt_tokens))
+                if no_code_streak >= 3:
+                    trace.error = f"no code at step {step}"
+                    break
+                continue
             no_code_streak = 0
             trace.error = None  # a later good step clears a transient miss
 

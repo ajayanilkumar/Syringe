@@ -8,11 +8,15 @@ import pytest
 from syringe.core.types import ArtifactType
 from syringe.eval.appworld.protocol import AppWorldProtocol
 from syringe.eval.appworld.agent import (
+    AgentAction,
     FullHistoryContext,
     SyringeContext,
     extract_code,
+    next_code,
+    _clean_code,
 )
 from syringe.embeddings import HashingEmbeddingModel
+from syringe.llm import StubRetrievalLLM
 
 import os
 
@@ -37,6 +41,40 @@ def test_extract_code_fenced():
 
 def test_extract_code_fallback():
     assert "apis.spotify" in extract_code("apis.spotify.login()")
+
+
+def test_agent_action_schema_requires_code():
+    a = AgentAction(plan="do x", code="print(1)")
+    assert a.code == "print(1)"
+
+
+def test_clean_code_strips_stray_fences():
+    assert _clean_code("```python\nprint(1)\n```") == "print(1)"
+    assert _clean_code("print(2)") == "print(2)"
+
+
+class _StructLLM:
+    """LLM returning a structured AgentAction (simulates Gemini response_schema)."""
+    def __init__(self, code): self._code = code
+    def generate(self, prompt, max_tokens=512): return "garbage no code here"
+    def generate_structured(self, prompt, schema, max_tokens=1024):
+        return schema(plan="p", code=self._code)
+
+
+def test_next_code_prefers_structured_output():
+    # even when generate() would return un-parseable prose, structured wins
+    assert next_code(_StructLLM("apis.spotify.login()"), "task") == "apis.spotify.login()"
+
+
+class _TextLLM:
+    """LLM with no usable structured output -> falls back to text+regex."""
+    def generate(self, prompt, max_tokens=512): return "```python\nprint(9)\n```"
+    def generate_structured(self, prompt, schema, max_tokens=1024):
+        raise RuntimeError("no structured support")
+
+
+def test_next_code_falls_back_to_text():
+    assert next_code(_TextLLM(), "task") == "print(9)"
 
 
 def test_protocol_parses_json_output():
