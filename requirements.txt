@@ -24,6 +24,13 @@ python-dotenv>=1.0
 matplotlib>=3.7
 scikit-learn>=1.3
 
+# Short-term memory baselines (LangMem = the real package; ReSum/Window+Summary
+# are implemented in-repo). LangMem drives Gemini via langchain-google-genai.
+# A-Mem (cross-session) and HiAgent (subgoal) are DEFERRED — cited as related
+# work, not built (different memory quadrant, heavy deps).
+langmem>=0.0.27
+langchain-google-genai>=2.0
+
 # External benchmarks (optional)
 # AppWorld must be installed in a SEPARATE venv (pins pydantic<2). See
 # examples/run_appworld.py and the two-venv setup notes.

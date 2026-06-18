@@ -223,11 +223,15 @@ Run three baselines (full context, sliding window, summarization) on the benchma
 | **Full Context** | Upper bound | Concatenate all past turns. Exceeds context limits at ~15 turns for data-heavy sessions. Measure with large-context model (Gemini Pro) as oracle. |
 | **Sliding Window (k=5)** | Simple truncation | Keep last 5 turns only. Standard practice in many chatbot systems. |
 | **Sliding Window + Summary** | Common practice | Keep last 5 turns + LLM-generated summary of turns 1 through N-5. Similar to LangChain's ConversationSummaryBufferMemory. |
-| **HiAgent** (Hu et al., 2024) | Subgoal-based hierarchy | Implement subgoal generation + observation summarization + trajectory retrieval. Use their published prompts. |
-| **ReSum** | Recursive summarization | Recursively summarize dialogue history. No artifact awareness. |
-| **LangMem Episodic** | Framework baseline | LangChain's episodic memory extraction. |
-| **A-Mem** (Xu et al., 2025) | Agentic memory | Self-organizing memory graph. Reproduce with published code. |
+| **HiAgent** (Hu et al., 2024) | Subgoal-based hierarchy | DEFERRED (see below). Subgoal generation + observation summarization + trajectory retrieval. |
+| **ReSum** | Recursive summarization | ✅ BUILT. One rolling recursive summary of the full history, no verbatim recent window, no artifact awareness — the lossy-summarization baseline. `syringe/eval/memory_baselines.py::ReSumSummarizer` + per-harness `ReSum*Context`. |
+| **LangMem (short-term)** | Framework baseline | ✅ BUILT, real package. The canonical `langmem.short_term.summarize_messages` (running summary + verbatim recent), driven by Gemini via `langchain-google-genai`. `memory_baselines.py::LangMemSummarizer` + `LangMemTauContext`. |
+| **A-Mem** (Xu et al., 2025) | Agentic memory | DEFERRED (see below). Self-organizing cross-session memory graph (ChromaDB). |
 | **SessionGraph (Ours)** | Full system | Complete framework. |
+
+**Implemented now:** Full Context, Sliding Window (+Summary), **LangMem (real package)**, **ReSum**, SessionGraph. Each compressor is scored uniformly with the **compression-quality module** (`syringe/eval/compression.py`): compression ratio, info-retention (fraction of query-critical ids/values/entities retained — the real quality signal), faithfulness (LLM-judge: did the summary invent anything), and ROUGE-L (content-overlap proxy, secondary).
+
+**Deferred — A-Mem & HiAgent.** Both target a *different* memory quadrant than SessionGraph and pull heavy deps. A-Mem is cross-session, self-organizing external memory (ChromaDB) the model queries across separate sessions; HiAgent assumes explicit subgoal task-decomposition and treats all context as text (no artifact tier). We are an *in-session* prompt-assembly layer. They are cited as related work (§5); we build them only if a reviewer asks for a direct in-session port.
 
 ### 9.2 Ablation Variants
 

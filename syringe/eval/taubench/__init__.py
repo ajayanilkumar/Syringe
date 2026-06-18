@@ -18,7 +18,9 @@ Requires the optional ``tau_bench`` package (git+https://github.com/sierra-resea
 Runs in the main venv (pydantic v2 compatible, unlike AppWorld).
 """
 from .protocol import TauBenchProtocol
-from .agent import TauContextManager, FullHistoryTauContext, SyringeTauContext
+from .agent import (
+    TauContextManager, FullHistoryTauContext, SyringeTauContext,
+    LangMemTauContext, ReSumTauContext)
 from .runner import run_tau_task, run_tau_tasks, TauRunResult
 
 __all__ = [
@@ -26,6 +28,8 @@ __all__ = [
     "TauContextManager",
     "FullHistoryTauContext",
     "SyringeTauContext",
+    "LangMemTauContext",
+    "ReSumTauContext",
     "run_tau_task",
     "run_tau_tasks",
     "TauRunResult",

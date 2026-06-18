@@ -91,6 +91,100 @@ class FullHistoryTauContext(TauContextManager):
         self._messages.append({"role": "user", "content": content})
 
 
+class LangMemTauContext(TauContextManager):
+    """LangMem baseline: real langmem.summarize_messages (running summary +
+    verbatim recent messages). The canonical short-term-memory mechanism."""
+
+    name = "langmem"
+
+    def __init__(self, model_name: str = "gemini-3.1-flash-lite", max_tokens: int = 3000):
+        from ..memory_baselines import LangMemSummarizer
+        self._summarizer = LangMemSummarizer(model_name=model_name, max_tokens=max_tokens)
+
+    def reset(self, wiki: str, first_user_obs: str):
+        self.wiki = wiki
+        self._messages: List[Dict[str, Any]] = [
+            {"role": "user", "content": first_user_obs}]
+
+    def messages(self):
+        # langmem compresses older turns into a summary, keeps recent verbatim.
+        lc = self._summarizer.summarize(self._messages)
+        out = [{"role": "system", "content": self.wiki}] + [
+            _lc_to_dict(m) for m in lc]
+        return out
+
+    def record_assistant(self, message):
+        self._messages.append(message)
+
+    def record_tool_result(self, tool_name, tool_call_id, args, content):
+        self._messages.append({"role": "tool", "tool_call_id": tool_call_id,
+                               "name": tool_name, "content": content})
+
+    def record_user(self, content):
+        self._messages.append({"role": "user", "content": content})
+
+
+class ReSumTauContext(TauContextManager):
+    """ReSum baseline: ONE recursive rolling summary of all prior turns + the
+    live recent window for tool-call threading (no verbatim older turns)."""
+
+    name = "resum"
+
+    def __init__(self, llm: "LLMInterface", recent_keep: int = 4):
+        self._llm = llm
+        self._recent_keep = recent_keep
+
+    def reset(self, wiki: str, first_user_obs: str):
+        from ..memory_baselines import ReSumSummarizer
+        self.wiki = wiki
+        self._summarizer = ReSumSummarizer(self._llm)
+        self._recent: List[Dict[str, Any]] = [
+            {"role": "user", "content": first_user_obs}]
+
+    def messages(self):
+        # fold all but the recent window into the running summary
+        if len(self._recent) > self._recent_keep:
+            older = self._recent[:-self._recent_keep]
+            for m in older:
+                self._summarizer.add(f"{m.get('role')}: {(m.get('content') or '')[:300]}")
+            self._recent = self._recent[-self._recent_keep:]
+            # snap to a user boundary so threading stays valid
+            while self._recent and self._recent[0].get("role") == "tool":
+                self._recent = self._recent[1:]
+        sys = self.wiki
+        summ = self._summarizer.context()
+        if summ.strip():
+            sys = f"{self.wiki}\n\n# Summary of earlier turns\n{summ}"
+        return [{"role": "system", "content": sys}] + self._recent
+
+    def record_assistant(self, message):
+        self._recent.append(message)
+
+    def record_tool_result(self, tool_name, tool_call_id, args, content):
+        self._recent.append({"role": "tool", "tool_call_id": tool_call_id,
+                             "name": tool_name, "content": content})
+
+    def record_user(self, content):
+        self._recent.append({"role": "user", "content": content})
+
+
+def _lc_to_dict(m) -> Dict[str, Any]:
+    """Convert a LangChain message back to the litellm dict format."""
+    t = getattr(m, "type", "human")
+    content = m.content if isinstance(m.content, str) else str(m.content)
+    if t == "system":
+        return {"role": "system", "content": content}
+    if t == "ai":
+        d = {"role": "assistant", "content": content}
+        if getattr(m, "tool_calls", None):
+            d["tool_calls"] = m.tool_calls
+        return d
+    if t == "tool":
+        return {"role": "tool", "content": content,
+                "tool_call_id": getattr(m, "tool_call_id", "")}
+    return {"role": "user", "content": content}
+
+
 class SyringeTauContext(TauContextManager):
     """Hybrid context: a verbatim recent window + a compressed older tail.
 
