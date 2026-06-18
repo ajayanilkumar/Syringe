@@ -74,8 +74,10 @@ class RemoteAppWorld:
         return bool(out.get("output", False)) if isinstance(out, dict) else bool(out)
 
     def evaluate(self) -> "EvalResultLike":
+        # report=False returns a parseable dict (success/passes/failures);
+        # report=True returns a formatted STRING report we can't read for success.
         out = self._post("/evaluate", {"task_id": self.task_id,
-                                       "suppress_errors": True, "report": True})
+                                       "suppress_errors": True, "report": False})
         data = out.get("output", out) if isinstance(out, dict) else {}
         success = bool(data.get("success")) if isinstance(data, dict) else False
         return EvalResultLike(success=success, raw=data)

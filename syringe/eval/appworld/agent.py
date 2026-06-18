@@ -37,9 +37,20 @@ it and returns the Output, which you use for the next step. Discover apps/APIs w
   print(apis.api_docs.show_api_descriptions(app_name='spotify'))
   print(apis.api_docs.show_api_doc(app_name='spotify', api_name='login'))
 
-Credentials are available via apis.supervisor.show_account_passwords(). When the \
-task is complete, call apis.supervisor.complete_task() (pass an answer= if the \
-task asks a question). Always respond with exactly one ```python ... ``` block."""
+Credentials are available via apis.supervisor.show_account_passwords().
+
+CRITICAL — HOW TO FINISH (the task is NOT complete until you do this):
+- You MUST end by calling apis.supervisor.complete_task(...).
+- If the task asks a QUESTION, you MUST pass the answer:
+      apis.supervisor.complete_task(answer=<your_answer>)
+  (the answer value/type must match what the task asks for — a title string, a
+  number, a list, etc). Printing the answer is NOT enough; it must be SUBMITTED
+  via complete_task(answer=...).
+- If the task is an action (no question), call apis.supervisor.complete_task().
+- Do not stop or go idle before calling complete_task — an unsubmitted task scores
+  zero even if you found the right answer.
+
+Always respond with exactly one ```python ... ``` block."""
 
 
 def extract_code(text: str) -> Optional[str]:
