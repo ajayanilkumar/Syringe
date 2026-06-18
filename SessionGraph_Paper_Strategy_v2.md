@@ -106,6 +106,8 @@ Episodic memory extraction from conversations. Integrates with LangGraph storage
 
 **Cross-session / external memory (orthogonal axis):** BFCL-V4 "Agentic Memory Management" (Berkeley, 2026) evaluates agents that store/retrieve facts across *separate* sessions via external memory tools (KV / vector / recursive-summary backends), in a snapshot-and-reload protocol. This is the cross-session, model-driven memory quadrant — like ReMe and LangMem. SessionGraph is orthogonal: it manages *within-session* state and is not a tool the model calls but the layer that assembles the prompt. We cite BFCL-V4 memory as concurrent work that makes the in-session vs. cross-session distinction concrete.
 
+**Open-source memory frameworks (in-session vs cross-session):** MemGPT/Letta (Packer et al., 2023) — OS-inspired tiered memory the *agent* pages via tool calls (agent-controlled, in-session); the closest conceptual predecessor and our planned agent-controlled baseline. Mem0 (2024), Graphiti/Zep (arXiv 2501.13956), Cognee, Memobase, Memary, MemoryOS — vector/graph/profile stores for *cross-session* personalization or document RAG. None represent structured tool outputs as first-class; all treat memory as text/facts/entities. MemoryOS is hierarchical but on a **temporal** axis (short/mid/long-term) rather than our **functional** axis (topic/turn/artifact). SessionGraph differs on three axes at once: in-session, system-controlled assembly, and tool-output-aware. See §9.1b for the full scoping and which become live baselines.
+
 **Memory surveys:** Wu et al. (2025b); Zhang et al. (2025b).
 
 **Procedural/experience memory:** CER (Liu et al., 2025b); AgentKB (Tang et al., 2025); ExpeL (Zhao et al., 2024); A-Mem (Xu et al., 2025); Reflexion (Shinn et al., 2023).
@@ -233,6 +235,36 @@ Run three baselines (full context, sliding window, summarization) on the benchma
 **Implemented now:** Full Context, Sliding Window (+Summary), **Recent History (all harnesses)**, **LangMem (real package, all harnesses)**, **ReSum (all harnesses)**, SessionGraph. Each compressor is scored uniformly with the **compression-quality module** (`syringe/eval/compression.py`): compression ratio, info-retention (fraction of query-critical ids/values/entities retained — the real quality signal), faithfulness (LLM-judge: did the summary invent anything), and ROUGE-L (content-overlap proxy, secondary).
 
 **Deferred — A-Mem & HiAgent.** Both target a *different* memory quadrant than SessionGraph and pull heavy deps. A-Mem is cross-session, self-organizing external memory (ChromaDB) the model queries across separate sessions; HiAgent assumes explicit subgoal task-decomposition and treats all context as text (no artifact tier). We are an *in-session* prompt-assembly layer. They are cited as related work (§5); we build them only if a reviewer asks for a direct in-session port.
+
+### 9.1b Open-Source Memory-Framework Landscape (Scoping)
+
+We surveyed the readily-usable open-source memory frameworks beyond LangMem to decide which are *baselines* (run head-to-head) vs *related work* (cited). The decisive question is **not** "is it popular" but **"does it do working memory?"** — i.e. manage an evolving *within-session* context — and, secondarily, "does it run in our Gemini stack without heavy infra."
+
+**The thesis this survey establishes (evidence-backed across 8 frameworks): not one has a first-class representation for *structured tool outputs* (SQL result sets, DataFrames, code-execution output).** Every framework treats memory as text, facts, entities, or user profiles. That is precisely the gap SessionGraph fills. The survey turns this from an assertion into a documented finding.
+
+**Working-memory design philosophies, and where each baseline sits.** Our live baselines must span the *kinds* of working memory, not three flavors of one kind:
+
+| Philosophy | "What is memory?" | Baseline | Status |
+|---|---|---|---|
+| **Summarization** | a running/periodic LLM summary | LangMem, ReSum | ✅ live |
+| **Truncation** | the most recent N tokens | Recent History | ✅ live |
+| **Agent-controlled paging** | the LLM edits its own context via tools | **MemGPT / Letta** | 🔬 spike-gated (Tier-1) |
+| **Structured store + retrieve** | extracted facts in a vector/graph store | **Mem0** | 🔬 spike-gated (Tier-2) |
+| **Hierarchical assembly (ours)** | system-assembled, budget-bounded, tool-output-aware Dose | **SessionGraph** | ✅ |
+
+The first two philosophies are lossy text compression — they are the *same kind* of thing, and SessionGraph already beats them on token-efficiency. The architecturally *different* alternatives are (3) and (4); those are the comparisons that actually test the contribution.
+
+**Tier-1 build candidate — MemGPT / Letta** (Packer et al., 2023; `letta-ai/letta`, Apache-2.0). The only surveyed framework that does genuine *in-session working-context* management. OS-inspired: a pinned "core memory" (in-context) + external archival storage, where **the agent itself issues tool calls** (`memory_replace`, `memory_insert`, `archival_memory_insert/search`, `conversation_search`) to page data in/out under context-window pressure. This is the *honest hard comparison*: it isolates one clean axis — **agent-controlled self-editing** vs SessionGraph's **system-controlled automated assembly** (who decides what's in context). It still has no tool-output tier (memory blocks are text strings). *Spike gates before build:* (a) does a single Letta agent run in-process via pip and drive **Gemini** by config (it is model-agnostic but Gemini was unconfirmed in docs); (b) does it avoid standing Postgres/server infra. If both pass, build a `MemGPTContext` for tau-bench first (message-native, cleanest fit), then CoSQL/AppWorld.
+
+**Tier-2 build candidate — Mem0** (`mem0ai/mem0`, Apache-2.0). Marketed cross-session, but its `add()`/`search()` store-and-retrieve loop *can* be driven in-session as a working memory: ingest each turn's facts, retrieve top-k for the next turn. Useful as the "naive structured store, no hierarchy, no budget assembly, no artifact awareness" baseline — it shows what hierarchy + tool-output tiering buy you. *Spike gates:* confirm Gemini LLM **and** embedder config, and a fully local vector store (chromadb/qdrant) with no hosted dependency. Acknowledge in-paper that it is being run off its primary (cross-session) design point.
+
+**Cited as related work, not built (cross-session / wrong-domain quadrant; would be strawmen run in-session):**
+- **Graphiti / Zep** (`getzep/graphiti`, arXiv 2501.13956) — strongest temporal knowledge-graph memory; explicit Gemini support, but **requires Neo4j/FalkorDB** and targets cross-session factual memory. The graph foil: graph structure helps, but without artifact awareness it doesn't solve the in-session tool-output problem.
+- **MemoryOS** (`BAI-LAB/MemoryOS`) — hierarchical like us, but the tiers are **temporal** (short/mid/long-term) for cross-session personalization, not **functional** (topic/turn/artifact). A sharp contrast for §5: same word "hierarchy," different axis.
+- **Mem0 / Cognee / Memobase / Memary** — vector/graph fact-or-profile stores oriented to cross-session personalization or document RAG. (Mem0 doubles as a Tier-2 build candidate above.)
+- **MineContext** — desktop screen-capture context engineering; different problem domain. Skip.
+
+**Net effect on the live baseline set.** Today: `full_history · recent_history · langmem · resum · syringe`. The two philosophies *not yet represented* are agent-controlled paging (MemGPT) and structured store-retrieve (Mem0); each is gated behind a small install/Gemini spike, not a blind build — same discipline that caught the unfaithful ReSum.
 
 ### 9.2 Ablation Variants
 
