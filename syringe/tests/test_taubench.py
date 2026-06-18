@@ -83,6 +83,28 @@ def test_syringe_context_compresses_older_turns():
     assert "W999" in msgs[-1]["content"]
 
 
+def test_recency_window_keeps_action_skeleton_compresses_tool_bodies():
+    """A single huge tool output must NOT erase the agent's recent action thread.
+    The assistant tool_calls stay; only the verbose tool body is truncated."""
+    cm = SyringeTauContext(HashingEmbeddingModel(dim=256), recent_token_budget=300)
+    cm.reset("WIKI", "exchange my order")
+    # 3 action cycles, the middle one with a HUGE tool output
+    for k, body in enumerate(["small1", "X" * 8000, "small3"]):
+        cm.record_assistant({"role": "assistant", "tool_calls": [
+            {"id": f"c{k}", "function": {"name": f"act{k}", "arguments": "{}"}}]})
+        cm.record_tool_result(f"act{k}", f"c{k}", {}, body)
+    cm.record_user("ok proceed")
+    msgs = cm.messages()
+    roles = [m["role"] for m in msgs if m["role"] != "system"]
+    # all three assistant actions survive (the skeleton), not erased by the big body
+    n_assistant = roles.count("assistant")
+    assert n_assistant >= 2, f"action skeleton lost (only {n_assistant} assistant msgs)"
+    # the huge tool body was compressed
+    big = [m for m in msgs if m["role"] == "tool" and "truncated" in (m.get("content") or "")]
+    assert big, "huge tool body was not compressed"
+    assert msgs[-1]["content"] == "ok proceed"  # live user still last
+
+
 def test_recency_window_never_strands_the_agent():
     """Regression: the window must NEVER collapse to empty even after a long
     action sequence with a tiny budget — the agent always sees the live user

@@ -28,6 +28,7 @@ if os.getenv("GOOGLE_API_KEY") and not os.getenv("GEMINI_API_KEY"):
 
 from syringe import SyringeConfig
 from syringe.embeddings import GeminiEmbeddingModel
+from syringe.llm import GeminiLLM
 from syringe.eval.taubench import FullHistoryTauContext, SyringeTauContext
 from syringe.eval.taubench.runner import run_tau_tasks
 
@@ -54,15 +55,20 @@ def main():
           f"agent {args.agent_model} | user {args.user_model} | budget {args.budget}\n")
 
     embed = GeminiEmbeddingModel()
+    # v3 two-tier cascade LLMs (tau's agent runs on litellm, so pass explicitly).
+    summary_llm = GeminiLLM(model="gemini-3.1-flash-lite")
+    reasoning_llm = GeminiLLM(model="gemini-3.5-flash")
     syringe_config = SyringeConfig(context_budget=args.budget,
-                                   generate_summaries=False, cluster_threshold=0.55)
+                                   generate_summaries=True, cluster_threshold=0.55)
     factories = {
         "full_history": lambda: FullHistoryTauContext(),
-        "syringe": lambda: SyringeTauContext(embed, syringe_config),
-        # Ablation: full compression, no verbatim recency window. Expected to
-        # hurt the native tool-calling agent -> motivates the hybrid design.
+        "syringe": lambda: SyringeTauContext(embed, syringe_config,
+                                             summary_llm=summary_llm,
+                                             reasoning_llm=reasoning_llm),
+        # Ablation: full compression, no verbatim recency window.
         "syringe_no_recency": lambda: SyringeTauContext(
-            embed, syringe_config, recent_token_budget=0),
+            embed, syringe_config, recent_token_budget=0,
+            summary_llm=summary_llm, reasoning_llm=reasoning_llm),
     }
 
     results = []

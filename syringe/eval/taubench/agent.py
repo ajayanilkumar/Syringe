@@ -128,6 +128,9 @@ class SyringeTauContext(TauContextManager):
             recent_token_budget if recent_token_budget is not None
             else int(self._config.context_budget * 0.4)
         )
+        # Per-message cap (chars) for compressing verbose tool RESULT bodies so a
+        # single big JSON output can't erase the agent's recent action thread.
+        self._tool_body_char_cap = 500
 
     def reset(self, wiki: str, first_user_obs: str):
         self.wiki = wiki
@@ -164,43 +167,63 @@ class SyringeTauContext(TauContextManager):
         return [{"role": "system", "content": sys}] + recent
 
     def _recent_window(self) -> List[Dict[str, Any]]:
-        """Most-recent messages that fit the recency budget, snapped to a valid
-        conversation boundary.
+        """Build the recent-message window (recall-first).
 
-        CRITICAL (recall-first): the window must NEVER strand the agent. A
-        tool-calling agent needs the latest ``user`` message live to act on, and
-        the threaded ``assistant->tool`` actions since it. So we always keep from
-        the LAST user message onward, even if that exceeds the token budget."""
+        Two principles for a tool-calling agent:
+        1. NEVER strand the agent — always keep the live conversation tail.
+        2. Keep the recent ACTION SKELETON intact so the agent knows what it has
+           already done. assistant tool_calls are tiny and kept verbatim; the
+           agent needs to see them. Only the verbose ``tool`` RESULT bodies are
+           compressed (truncated, key fields preserved) so one big JSON output
+           can't blow the window and erase the agent's recent actions.
+
+        We keep as many recent messages as fit the budget AFTER tool-body
+        compression, snapped to a user boundary, but always at least from the
+        last user message onward."""
         budget = self._recent_token_budget
-
-        # The non-negotiable tail: from the last user message to the end. This is
-        # the live turn the agent must respond to + its threaded actions.
         last_user = self._last_user_index()
         if last_user is None:
-            # No user message yet (shouldn't happen after reset) -> keep all.
             return list(self._history)
-        mandatory = self._history[last_user:]
 
         if budget <= 0:
-            # Ablation "no recency window": still keep the mandatory live tail so
-            # the agent isn't stranded; older context goes to compressed memory.
-            return mandatory
+            # Ablation: keep only the live tail (compressed tool bodies).
+            return [self._compress_tool_body(m) for m in self._history[last_user:]]
 
-        # Try to extend further back (more recent threaded context) within budget,
-        # snapping the start to a user boundary so message ordering stays valid.
-        kept_start = last_user
-        used = sum(count_tokens(_msg_text(m)) for m in mandatory)
-        for i in range(last_user - 1, -1, -1):
-            t = count_tokens(_msg_text(self._history[i]))
-            if used + t > budget:
+        # Walk back from the end, compressing tool bodies, keeping the skeleton.
+        kept: List[Dict[str, Any]] = []
+        used = 0
+        for i in range(len(self._history) - 1, -1, -1):
+            msg = self._compress_tool_body(self._history[i])
+            t = count_tokens(_msg_text(msg))
+            # Always include everything from last_user onward (mandatory live
+            # tail), even if over budget; extend further back only within budget.
+            if i >= last_user or used + t <= budget:
+                kept.append(msg)
+                used += t
+            else:
                 break
-            kept_start = i
-            used += t
-        # snap to a user boundary at-or-after kept_start (never past last_user)
-        s = kept_start
-        while s < last_user and self._history[s].get("role") != "user":
+        kept.reverse()
+        # snap to a user boundary so message ordering is valid for the API
+        s = 0
+        while s < len(kept) and kept[s].get("role") != "user":
             s += 1
-        return self._history[s:]
+        # never drop past the live user turn
+        snapped = kept[s:] if s < len(kept) else kept
+        return snapped or [self._compress_tool_body(self._history[last_user])]
+
+    def _compress_tool_body(self, msg: Dict[str, Any]) -> Dict[str, Any]:
+        """Truncate an oversized ``tool`` result body, preserving its head (which
+        holds the key fields/ids the agent needs). assistant/user msgs untouched."""
+        if msg.get("role") != "tool":
+            return msg
+        content = msg.get("content") or ""
+        cap = self._tool_body_char_cap
+        if len(content) <= cap:
+            return msg
+        compressed = content[:cap] + f"\n...[+{len(content) - cap} chars truncated]"
+        out = dict(msg)
+        out["content"] = compressed
+        return out
 
     def _last_user_index(self):
         for i in range(len(self._history) - 1, -1, -1):
