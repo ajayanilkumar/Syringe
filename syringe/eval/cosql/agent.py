@@ -204,6 +204,39 @@ class LangMemCoSQLContext(CoSQLContext):
         self._turns.append((question, sql, rows))
 
 
+class LlamaIndexCoSQLContext(CoSQLContext):
+    """LlamaIndex ``Memory`` baseline for CoSQL — the closest external system to
+    Syringe. Each turn maps to (user=question, assistant=SQL+result) and is fed to
+    the real LlamaIndex Memory (FIFO buffer + fact-extraction or embedded-Chroma
+    vector block); ``context()`` returns its assembled output. Run as its own pass,
+    compared head-to-head with Syringe on the same metrics."""
+
+    name = "llamaindex"
+
+    def __init__(self, llm_model: str = "gemini-2.5-flash", token_limit: int = 3000,
+                 block_mode: str = "facts"):
+        self._llm_model = llm_model
+        self._token_limit = token_limit
+        self._block_mode = block_mode
+        self.name = f"llamaindex_{block_mode}"
+
+    def reset(self, database_id, cosql_dir):
+        from ..memory_baselines import LlamaIndexMemory
+        self._mem = LlamaIndexMemory(llm_model=self._llm_model,
+                                     token_limit=self._token_limit,
+                                     block_mode=self._block_mode)
+
+    def context(self, question):
+        return self._mem.context()
+
+    def record(self, question, sql, rows):
+        ans = f"SQL: {sql}"
+        if isinstance(rows, (list, tuple)):
+            ans += f"\nResult: {str(rows[:3])[:200]} ({len(rows)} rows)"
+        self._mem.add_turns([{"role": "user", "content": question},
+                             {"role": "assistant", "content": ans}])
+
+
 class ReSumCoSQLContext(CoSQLContext):
     """ReSum baseline (Wu et al., 2026) for CoSQL: append prior turns until the
     rendered block exceeds ``summary_trigger_tokens``, then summarize the FULL

@@ -14,7 +14,7 @@ Requires the optional ``appworld`` package and a one-time data download:
 from .protocol import AppWorldProtocol
 from .agent import (ReactCodeAgent, ContextManager, FullHistoryContext,
                     SyringeContext, ReSumContext, RecentHistoryContext,
-                    LangMemContext)
+                    LangMemContext, LlamaIndexContext)
 from .runner import run_task, run_tasks, AppWorldRunResult
 
 __all__ = [
@@ -26,6 +26,7 @@ __all__ = [
     "ReSumContext",
     "RecentHistoryContext",
     "LangMemContext",
+    "LlamaIndexContext",
     "run_task",
     "run_tasks",
     "AppWorldRunResult",

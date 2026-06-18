@@ -149,6 +149,32 @@ def test_langmem_appworld_maps_steps_to_message_pairs():
     assert cm.context() == ""
 
 
+# --- LlamaIndex Memory baseline (availability + structural) ---
+
+def test_llamaindex_available_or_skips():
+    from syringe.eval.memory_baselines import llamaindex_available
+    assert isinstance(llamaindex_available(), bool)
+
+
+def test_llamaindex_block_mode_validated():
+    from syringe.eval.memory_baselines import LlamaIndexMemory, llamaindex_available
+    if not llamaindex_available():
+        pytest.skip("llama-index not installed")
+    with pytest.raises(ValueError):
+        LlamaIndexMemory(block_mode="bogus")
+
+
+def test_llamaindex_context_names_reflect_block_mode():
+    # construction of the context wrappers is lazy (LLM built in reset), so we can
+    # check the naming contract without a key.
+    from syringe.eval.cosql.agent import LlamaIndexCoSQLContext
+    from syringe.eval.appworld.agent import LlamaIndexContext as AWLlama
+    from syringe.eval.taubench.agent import LlamaIndexTauContext
+    assert LlamaIndexCoSQLContext(block_mode="vector").name == "llamaindex_vector"
+    assert AWLlama(block_mode="facts").name == "llamaindex_facts"
+    assert LlamaIndexTauContext(block_mode="facts").name == "llamaindex_facts"
+
+
 # --- LangMem availability (skipped if not installed) ---
 
 def test_langmem_available_or_skips():

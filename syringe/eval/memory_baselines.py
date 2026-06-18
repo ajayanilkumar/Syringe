@@ -219,3 +219,106 @@ class ReSumSummarizer:
             if close_t in t:
                 t = t.split(close_t, 1)[0]
         return t.strip()
+
+
+# --------------------------------------------------------------------------- #
+# LlamaIndex Memory (real package)
+# --------------------------------------------------------------------------- #
+
+def llamaindex_available() -> bool:
+    try:
+        import llama_index.core  # noqa: F401
+        from llama_index.llms.google_genai import GoogleGenAI  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+class LlamaIndexMemory:
+    """Wraps the REAL LlamaIndex ``Memory`` as a harness-agnostic working memory.
+
+    LlamaIndex Memory is the closest external system to Syringe: an *in-session,
+    system-controlled* token-limited FIFO chat buffer that flushes overflow into
+    priority-ranked long-term blocks. We expose it behind the same simple surface
+    every other baseline uses — feed it ``{role, content}`` turns, ask for the
+    assembled context string — so it drops into each harness's ContextManager.
+
+    Two block configs (the paper-relevant ones), selected by ``block_mode``:
+      - ``"facts"``  : FIFO buffer + ``FactExtractionMemoryBlock`` (LLM extracts
+        durable facts from evicted turns). No vector store, fully in-process.
+      - ``"vector"`` : FIFO buffer + ``VectorMemoryBlock`` backed by an EMBEDDED
+        Chroma store (``chromadb.EphemeralClient`` — in-process, NO server). The
+        in-memory ``SimpleVectorStore`` cannot back this block (its ``stores_text``
+        is hardwired False), so embedded Chroma is the in-process path.
+
+    Neither block represents tool outputs as first-class — that is the gap Syringe
+    fills, and exactly what this baseline is here to make measurable.
+    """
+
+    def __init__(self, llm_model: str = "gemini-2.5-flash",
+                 embed_model: str = "gemini-embedding-001",
+                 token_limit: int = 4000, chat_history_token_ratio: float = 0.7,
+                 block_mode: str = "facts", max_facts: int = 50,
+                 session_id: str = "syringe_baseline"):
+        from llama_index.core.memory import (
+            Memory, FactExtractionMemoryBlock, VectorMemoryBlock)
+        from llama_index.llms.google_genai import GoogleGenAI
+
+        if block_mode not in ("facts", "vector"):
+            raise ValueError("block_mode must be 'facts' or 'vector'")
+        self.block_mode = block_mode
+        llm = GoogleGenAI(model=llm_model)
+
+        if block_mode == "facts":
+            blocks = [FactExtractionMemoryBlock(
+                name="extracted_facts", llm=llm, max_facts=max_facts, priority=0)]
+        else:
+            import chromadb
+            from llama_index.vector_stores.chroma import ChromaVectorStore
+            from llama_index.embeddings.google_genai import GoogleGenAIEmbedding
+            # Embedded Chroma — in-process, no server. Unique collection name per
+            # instance so concurrent sessions don't cross-contaminate.
+            client = chromadb.EphemeralClient()
+            coll = client.get_or_create_collection(f"{session_id}_{uuid.uuid4().hex[:8]}")
+            blocks = [VectorMemoryBlock(
+                name="vector_memory", vector_store=ChromaVectorStore(chroma_collection=coll),
+                embed_model=GoogleGenAIEmbedding(model_name=embed_model), priority=0)]
+
+        self._memory = Memory.from_defaults(
+            session_id=session_id, token_limit=token_limit,
+            chat_history_token_ratio=chat_history_token_ratio, memory_blocks=blocks)
+
+    def add_turns(self, messages: List[Dict[str, Any]]) -> None:
+        """Insert ``{role, content}`` turns (overflow flushes into the blocks)."""
+        from llama_index.core.llms import ChatMessage
+        lc = [ChatMessage(role=m.get("role", "user"), content=m.get("content") or "")
+              for m in messages if (m.get("content") or "").strip()]
+        if lc:
+            self._run(self._memory.aput_messages(lc))
+
+    def context(self) -> str:
+        """The assembled memory (FIFO recent + long-term blocks) as a string."""
+        assembled = self._run(self._memory.aget())
+        parts = []
+        for m in assembled:
+            c = getattr(m, "content", "")
+            txt = c if isinstance(c, str) else str(c)
+            if txt.strip():
+                parts.append(f"{getattr(m, 'role', 'user')}: {txt}")
+        return "\n\n".join(parts)
+
+    @staticmethod
+    def _run(coro):
+        """Drive LlamaIndex's async API from our sync ContextManager interface.
+        Uses a private loop so it is safe whether or not one is already running."""
+        import asyncio
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is None:
+            return asyncio.run(coro)
+        # Already inside a loop (e.g. a notebook): run on a fresh loop in a thread.
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            return ex.submit(asyncio.run, coro).result()

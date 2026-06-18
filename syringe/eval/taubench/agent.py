@@ -249,6 +249,70 @@ class ReSumTauContext(TauContextManager):
         self._live.append({"role": "user", "content": content})
 
 
+class LlamaIndexTauContext(TauContextManager):
+    """LlamaIndex ``Memory`` baseline — the closest external system to Syringe.
+
+    In-session, system-controlled: a token-limited FIFO buffer that flushes
+    overflow into priority-ranked long-term blocks (fact-extraction or embedded-
+    Chroma vector). Every turn is fed to the real LlamaIndex Memory; its assembled
+    output rides as a system memory block. A small verbatim recent window is kept
+    so tau's tool-call/tool-result pairs stay threaded (LlamaIndex's assembled
+    output is flattened text and does not preserve tool_call_id pairing).
+
+    ``block_mode``: 'facts' (FIFO + LLM fact extraction, in-process) or 'vector'
+    (FIFO + embedded Chroma vector retrieval, in-process, no server)."""
+
+    name = "llamaindex"
+
+    def __init__(self, llm_model: str = "gemini-2.5-flash", token_limit: int = 4000,
+                 block_mode: str = "facts", recent_keep: int = 4):
+        self._llm_model = llm_model
+        self._token_limit = token_limit
+        self._block_mode = block_mode
+        self._recent_keep = recent_keep
+        self.name = f"llamaindex_{block_mode}"
+
+    def reset(self, wiki: str, first_user_obs: str):
+        from ..memory_baselines import LlamaIndexMemory
+        self.wiki = wiki
+        self._mem = LlamaIndexMemory(llm_model=self._llm_model,
+                                     token_limit=self._token_limit,
+                                     block_mode=self._block_mode)
+        first = {"role": "user", "content": first_user_obs}
+        self._mem.add_turns([first])
+        self._recent: List[Dict[str, Any]] = [first]
+
+    def _push(self, msg: Dict[str, Any]):
+        # text-only view to LlamaIndex (it stores ChatMessage text); keep the full
+        # dict in the recent window for valid tool threading.
+        self._mem.add_turns([{"role": msg.get("role", "user"),
+                              "content": _msg_text(msg)}])
+        self._recent.append(msg)
+
+    def messages(self):
+        assembled = self._mem.context()
+        sys = self.wiki
+        if assembled.strip():
+            sys = (f"{self.wiki}\n\n# Working memory (LlamaIndex)\n"
+                   "Assembled from earlier turns; use it to answer follow-ups.\n"
+                   f"{assembled}")
+        # snap recent window to a non-tool boundary so threading stays valid
+        recent = self._recent[-self._recent_keep:]
+        while recent and recent[0].get("role") == "tool":
+            recent = recent[1:]
+        return [{"role": "system", "content": sys}] + recent
+
+    def record_assistant(self, message):
+        self._push(message)
+
+    def record_tool_result(self, tool_name, tool_call_id, args, content):
+        self._push({"role": "tool", "tool_call_id": tool_call_id,
+                    "name": tool_name, "content": content})
+
+    def record_user(self, content):
+        self._push({"role": "user", "content": content})
+
+
 def _lc_to_dict(m) -> Dict[str, Any]:
     """Convert a LangChain message back to the litellm dict format."""
     t = getattr(m, "type", "human")

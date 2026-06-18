@@ -234,6 +234,37 @@ class LangMemContext(ContextManager):
         self._steps.append((code, output))
 
 
+class LlamaIndexContext(ContextManager):
+    """LlamaIndex ``Memory`` baseline for AppWorld — the closest external system to
+    Syringe. Each REPL step maps to (user=code, assistant=output) and is fed to the
+    real LlamaIndex Memory (FIFO buffer + fact-extraction or embedded-Chroma vector
+    block); ``context()`` returns its assembled output. A separate run compared to
+    Syringe on the same metrics."""
+
+    name = "llamaindex"
+
+    def __init__(self, llm_model: str = "gemini-2.5-flash", token_limit: int = 6000,
+                 block_mode: str = "facts"):
+        self._llm_model = llm_model
+        self._token_limit = token_limit
+        self._block_mode = block_mode
+        self.name = f"llamaindex_{block_mode}"
+
+    def reset(self, task_prompt: str):
+        from ..memory_baselines import LlamaIndexMemory
+        self._task_prompt = task_prompt
+        self._mem = LlamaIndexMemory(llm_model=self._llm_model,
+                                     token_limit=self._token_limit,
+                                     block_mode=self._block_mode)
+
+    def context(self) -> str:
+        return self._mem.context()
+
+    def record(self, code: str, output: str):
+        self._mem.add_turns([{"role": "user", "content": f"Code:\n{code}"},
+                            {"role": "assistant", "content": f"Output:\n{output[:4000]}"}])
+
+
 class ReSumContext(ContextManager):
     """ReSum baseline (Wu et al., 2026) for AppWorld: append REPL steps until the
     rendered history exceeds ``summary_trigger_tokens``, then summarize the FULL

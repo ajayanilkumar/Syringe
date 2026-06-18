@@ -31,6 +31,17 @@ scikit-learn>=1.3
 langmem>=0.0.27
 langchain-google-genai>=2.0
 
+# LlamaIndex Memory baseline (the REAL package) — the closest external system to
+# Syringe (in-session, system-controlled, block-based budget eviction). Driven by
+# Gemini. 'facts' block mode is fully in-process; 'vector' mode uses an EMBEDDED
+# Chroma store (chromadb, no server). MemGPT/Letta is NOT vendored (Postgres-bound
+# async path) — its paradigm is re-implemented; Mem0 is spike-gated. See §9.1b.
+llama-index-core>=0.14
+llama-index-llms-google-genai>=0.1
+llama-index-embeddings-google-genai>=0.1
+llama-index-vector-stores-chroma>=0.4
+chromadb>=1.5
+
 # External benchmarks (optional)
 # AppWorld must be installed in a SEPARATE venv (pins pydantic<2). See
 # examples/run_appworld.py and the two-venv setup notes.
