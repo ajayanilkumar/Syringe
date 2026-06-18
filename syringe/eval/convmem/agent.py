@@ -1,0 +1,259 @@
+"""Conversational-memory context managers + QA answering.
+
+Every memory method exposes the same minimal surface so the existing baselines
+drop straight in:
+  - ``record(role, content)``   — ingest one conversation turn
+  - ``context(query)``          — assemble memory for the question (a string)
+
+The runner replays each conversation's sessions via ``record``, then calls
+``context(question)`` and answers with Gemini. Conditions covered:
+full_history, recent_history, langmem, resum, llamaindex, mem0, zep, syringe.
+
+SessionGraph runs in its TWO-tier conversational mode here: each turn is injected
+with NO tool_calls/outputs, so the artifact tier (Tier-3) is dormant and only
+TopicCluster (Tier-1) -> TurnNode (Tier-2) operate. This is the honest
+generalization — budget-bounded, topic-clustered turn retrieval — not a claim
+that the artifact tier helps where there are no artifacts.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+from ...core.config import SyringeConfig
+from ...core.graph import Syringe
+from ...embeddings.base import EmbeddingModel
+from ...llm.base import LLMInterface
+from ...utils.tokens import count_tokens
+from ...protocols.research import ResearchProtocol
+
+
+@dataclass
+class ConvQAResult:
+    qid: str
+    category: Optional[str]
+    correct: float
+    prompt_tokens: int
+    pred: str = ""
+
+
+class ConvContextManager:
+    name = "base"
+
+    def reset(self) -> None:
+        raise NotImplementedError
+
+    def record(self, role: str, content: str) -> None:
+        raise NotImplementedError
+
+    def context(self, query: str) -> str:
+        raise NotImplementedError
+
+
+# --------------------------------------------------------------------------- #
+# Baselines (wrap the shared helpers)
+# --------------------------------------------------------------------------- #
+
+class FullHistoryConvContext(ConvContextManager):
+    """Upper bound: the entire conversation verbatim (front-truncated if huge)."""
+    name = "full_history"
+
+    def __init__(self, max_tokens: int = 120000):
+        self._max = max_tokens
+
+    def reset(self):
+        self._turns: List[str] = []
+
+    def record(self, role, content):
+        self._turns.append(f"{role}: {content}")
+
+    def context(self, query):
+        text = "\n".join(self._turns)
+        if count_tokens(text) > self._max:           # keep most-recent tail
+            text = "...\n" + text[-self._max * 4:]
+        return text
+
+
+class RecentHistoryConvContext(ConvContextManager):
+    """Truncation: keep the most recent turns that fit the token budget."""
+    name = "recent_history"
+
+    def __init__(self, budget_tokens: int = 4000):
+        self._budget = budget_tokens
+
+    def reset(self):
+        self._turns: List[str] = []
+
+    def record(self, role, content):
+        self._turns.append(f"{role}: {content}")
+
+    def context(self, query):
+        kept, total = [], 0
+        for t in reversed(self._turns):
+            tk = count_tokens(t)
+            if total + tk > self._budget and kept:
+                break
+            kept.append(t); total += tk
+        kept.reverse()
+        return "\n".join(kept)
+
+
+class LangMemConvContext(ConvContextManager):
+    """LangMem running summary + verbatim recent."""
+    name = "langmem"
+
+    def __init__(self, model_name: str = "gemini-3.1-flash-lite", max_tokens: int = 4000):
+        self._model_name = model_name
+        self._max_tokens = max_tokens
+
+    def reset(self):
+        from ..memory_baselines import LangMemSummarizer
+        self._s = LangMemSummarizer(model_name=self._model_name, max_tokens=self._max_tokens)
+        self._msgs: List[Dict[str, Any]] = []
+
+    def record(self, role, content):
+        self._msgs.append({"role": role, "content": content})
+
+    def context(self, query):
+        return self._s.summarize_to_text(self._msgs)
+
+
+class ReSumConvContext(ConvContextManager):
+    """ReSum: summarize the full history on a budget trigger, hard-reset."""
+    name = "resum"
+
+    def __init__(self, llm: LLMInterface, summary_trigger_tokens: int = 4000):
+        self._llm = llm
+        self._trigger = summary_trigger_tokens
+
+    def reset(self):
+        from ..memory_baselines import ReSumSummarizer
+        self._s = ReSumSummarizer(self._llm)
+        self._summary = ""
+        self._turns: List[str] = []
+        self._question = ""
+
+    def record(self, role, content):
+        self._turns.append(f"{role}: {content}")
+
+    def context(self, query):
+        self._question = query or self._question
+        block = "\n".join(self._turns)
+        if self._summary:
+            block = f"<summary>{self._summary}</summary>\n{block}"
+        if count_tokens(block) >= self._trigger:
+            self._summary = self._s.summarize(self._question or query or "the conversation", block)
+            self._turns = []
+            block = self._summary
+        return block
+
+
+class LlamaIndexConvContext(ConvContextManager):
+    """LlamaIndex Memory (FIFO + fact-extraction block)."""
+    name = "llamaindex"
+
+    def __init__(self, llm_model: str = "gemini-2.5-flash", token_limit: int = 4000,
+                 block_mode: str = "facts"):
+        self._llm_model = llm_model
+        self._token_limit = token_limit
+        self._block_mode = block_mode
+        self.name = f"llamaindex_{block_mode}"
+
+    def reset(self):
+        from ..memory_baselines import LlamaIndexMemory
+        self._mem = LlamaIndexMemory(llm_model=self._llm_model,
+                                     token_limit=self._token_limit,
+                                     block_mode=self._block_mode)
+
+    def record(self, role, content):
+        self._mem.add_turns([{"role": role, "content": content}])
+
+    def context(self, query):
+        return self._mem.context()
+
+
+class Mem0ConvContext(ConvContextManager):
+    """Mem0 fact-extraction store, query-ranked retrieval."""
+    name = "mem0"
+
+    def __init__(self, llm_model: str = "gemini-2.5-flash", top_k: int = 20):
+        self._llm_model = llm_model
+        self._top_k = top_k
+
+    def reset(self):
+        from ..memory_baselines import Mem0Memory
+        self._mem = Mem0Memory(llm_model=self._llm_model, top_k=self._top_k, query_mode=True)
+
+    def record(self, role, content):
+        self._mem.add_turns([{"role": role, "content": content}])
+
+    def context(self, query):
+        return self._mem.context(query=query)
+
+
+class ZepConvContext(ConvContextManager):
+    """Zep / Graphiti temporal knowledge graph (embedded Kuzu, all-Gemini).
+    The graph-memory baseline on its home turf (conversational memory)."""
+    name = "zep"
+
+    def __init__(self, llm_model: str = "gemini-2.5-flash", top_k: int = 15):
+        self._llm_model = llm_model
+        self._top_k = top_k
+
+    def reset(self):
+        from ..memory_baselines import ZepGraphitiMemory
+        self._mem = ZepGraphitiMemory(llm_model=self._llm_model, top_k=self._top_k)
+
+    def record(self, role, content):
+        self._mem.add_turns([{"role": role, "content": content}])
+
+    def context(self, query):
+        return self._mem.context(query=query)
+
+
+class SyringeConvContext(ConvContextManager):
+    """SessionGraph in TWO-tier conversational mode (artifact tier dormant).
+    Each turn injected with no tool_calls -> TopicCluster -> TurnNode only."""
+    name = "syringe"
+
+    def __init__(self, embedding_model: EmbeddingModel,
+                 config: Optional[SyringeConfig] = None,
+                 llm: Optional[LLMInterface] = None,
+                 summary_llm: Optional[LLMInterface] = None,
+                 reasoning_llm: Optional[LLMInterface] = None,
+                 cluster: bool = True):
+        self._embedding_model = embedding_model
+        self._config = config or SyringeConfig(context_budget=4000, generate_summaries=True)
+        self._llm = llm
+        self._summary_llm = summary_llm or llm
+        self._reasoning_llm = reasoning_llm or llm
+        # cluster=False -> ablation: no Tier-1 topic clustering (flat turns).
+        self._cluster = cluster
+        self.name = "syringe" if cluster else "syringe_no_cluster"
+
+    def reset(self):
+        cfg = self._config
+        if not self._cluster:
+            # huge threshold -> every turn its own cluster == effectively no clustering
+            cfg = SyringeConfig(**{**self._config.__dict__, "cluster_threshold": 2.0})
+        self.sg = Syringe(protocol=ResearchProtocol(),
+                          embedding_model=self._embedding_model, config=cfg,
+                          llm=self._llm, summary_llm=self._summary_llm,
+                          reasoning_llm=self._reasoning_llm)
+        self._pending_user: Optional[str] = None
+
+    def record(self, role, content):
+        # Pair (user, assistant) into one turn; lone turns inject solo.
+        if role == "user":
+            if self._pending_user is not None:
+                self.sg.inject(user_query=self._pending_user, agent_response="")
+            self._pending_user = content
+        else:  # assistant
+            self.sg.inject(user_query=self._pending_user or "", agent_response=content)
+            self._pending_user = None
+
+    def context(self, query):
+        if self._pending_user is not None:          # flush trailing user turn
+            self.sg.inject(user_query=self._pending_user, agent_response="")
+            self._pending_user = None
+        return self.sg.draw(query).to_string(view="compact")

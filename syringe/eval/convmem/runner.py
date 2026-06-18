@@ -1,0 +1,102 @@
+"""Checkpointed convmem runner: replay sessions -> assemble context -> answer -> judge.
+
+One checkpoint record per (condition, sample). The metric ``reward`` is the
+sample's mean QA accuracy (LLM-judged); we also record per-category breakdown and
+avg prompt tokens, so we can report accuracy AND token efficiency (the expected
+SessionGraph win on long multi-session histories).
+"""
+from __future__ import annotations
+
+from statistics import mean
+from typing import Callable, Dict, List, Optional
+
+from ...utils.tokens import count_tokens
+from .agent import ConvContextManager, ConvQAResult
+from .loader import ConvSample
+from .score import judge_answer
+
+_ANSWER_PROMPT = """You are answering a question about a long conversation, using \
+the assembled memory below. Answer concisely and factually. If the memory does \
+not contain the answer, say you don't know.
+
+# Memory
+{context}
+
+# Question
+{question}
+
+# Answer"""
+
+
+def answer_question(agent_llm, context: str, question: str,
+                    max_tokens: int = 256) -> str:
+    """Answer ``question`` from assembled ``context`` with the agent LLM."""
+    prompt = _ANSWER_PROMPT.format(context=context or "(empty)", question=question)
+    try:
+        return agent_llm.generate(prompt, max_tokens=max_tokens).strip()
+    except Exception as e:
+        return f"[answer error: {e}]"
+
+
+def run_sample(sample: ConvSample, agent_llm, judge_llm,
+               cm: ConvContextManager) -> List[ConvQAResult]:
+    """Replay the sample's sessions into ``cm``, then answer + judge each QA."""
+    cm.reset()
+    for sess in sample.sessions:
+        for turn in sess.turns:
+            cm.record(turn.get("role", "user"), turn.get("content") or "")
+    results: List[ConvQAResult] = []
+    for qa in sample.qa:
+        ctx = cm.context(qa.question)
+        prompt_tokens = count_tokens(ctx) + count_tokens(qa.question)
+        pred = answer_question(agent_llm, ctx, qa.question)
+        is_abst = (qa.category or "").lower().find("abstention") >= 0
+        score = judge_answer(qa.question, qa.answer, pred, judge_llm, abstention=is_abst)
+        results.append(ConvQAResult(
+            qid=qa.qid or "", category=qa.category,
+            correct=(score if score is not None else 0.0),
+            prompt_tokens=prompt_tokens, pred=pred))
+    return results
+
+
+def run_convmem_checkpointed(checkpoint, conditions: Dict[str, Callable[[], ConvContextManager]],
+                             samples: List[ConvSample], agent_llm, judge_llm,
+                             progress: bool = True):
+    """Resumable run over (condition x sample). ``conditions`` maps name -> a
+    zero-arg ConvContextManager factory. Returns the checkpoint."""
+    from ..checkpoint import CheckpointRecord
+
+    total = len(conditions) * len(samples)
+    done = 0
+    for cond_name, factory in conditions.items():
+        for s in samples:
+            tid = s.sample_id
+            if checkpoint.is_done(cond_name, tid):
+                done += 1
+                continue
+            try:
+                res = run_sample(s, agent_llm, judge_llm, factory())
+                accs = [r.correct for r in res]
+                by_cat: Dict[str, List[float]] = {}
+                for r in res:
+                    by_cat.setdefault(r.category or "all", []).append(r.correct)
+                metrics = {
+                    "reward": mean(accs) if accs else 0.0,
+                    "n_qa": len(res),
+                    "avg_prompt_tokens": mean([r.prompt_tokens for r in res]) if res else 0.0,
+                    "by_category": {k: mean(v) for k, v in by_cat.items()},
+                    "n_turns": s.n_turns,
+                }
+                checkpoint.append(CheckpointRecord(cond_name, tid, metrics=metrics))
+            except Exception as e:
+                checkpoint.append(CheckpointRecord(cond_name, tid, metrics={"reward": 0.0},
+                                                   error=str(e)[:300]))
+            done += 1
+            if progress:
+                last = checkpoint.records()[-1]
+                r = last.metrics.get("reward")
+                print(f"[{done}/{total}] {cond_name} {tid}: "
+                      f"acc={r:.2f} qa={last.metrics.get('n_qa')} "
+                      f"turns={last.metrics.get('n_turns')}"
+                      + (f" ERR={last.error}" if last.error else ""))
+    return checkpoint

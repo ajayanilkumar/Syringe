@@ -251,7 +251,7 @@ We surveyed the readily-usable open-source memory frameworks beyond LangMem to d
 | **Summarization** | a running/periodic LLM summary | LangMem, ReSum | ✅ live |
 | **Truncation** | the most recent N tokens | Recent History | ✅ live |
 | **System-controlled block memory** | token-budget FIFO buffer + flush to priority-ranked long-term blocks | **LlamaIndex Memory** | ✅ BUILT (all 3 harnesses) |
-| **Agent-controlled paging** | the LLM edits its own context via tools | **MemGPT / Letta** (pkg) ❌ / re-impl ⏳ | spike done — re-impl route |
+| **Agent-controlled paging** | the LLM edits its own context via tools | **MemGPT / Letta** | ✍️ CITED only — not built (see below) |
 | **Structured store + retrieve** | extracted facts in a vector/graph store | **Mem0** | ✅ BUILT (all 3 harnesses) |
 | **Temporal knowledge graph** | bi-temporal entity/relationship triplets, graph search | **Zep / Graphiti** | ✅ spike GREEN (Kuzu embedded) — build for convmem only |
 | **Hierarchical assembly (ours)** | system-assembled, budget-bounded, tool-output-aware Dose | **SessionGraph** | ✅ |
@@ -268,7 +268,7 @@ The first two philosophies are lossy text compression — they are the *same kin
 >
 > **BUILT and verified live (both block modes).** `LlamaIndexMemory` helper (`eval/memory_baselines.py`) + `LlamaIndex{Tau,CoSQL,}Context` across all three harnesses, drop-in to `record()`/`context()` (`aput_messages` ↔ record, `aget` ↔ context). Installed into the main `.venv` — **no dependency clash** (syringe + google-genai + langmem + llama-index + chromadb all import together; full suite green). Both modes confirmed end-to-end on Gemini: `block_mode='facts'` (FIFO + LLM fact-extraction, fully in-process) and `block_mode='vector'` (embedded Chroma `EphemeralClient`, in-process, **no server**). One gotcha pinned during the build: the Gemini embedder must be **`gemini-embedding-001`** — `text-embedding-004` 404s on the v1beta embed endpoint (this, not Chroma, was the vector-mode blocker). `facts` is the default for headline numbers; `vector` is available as an ablation.
 
-**Tier-1 — MemGPT / Letta** (Packer et al., 2023; `letta-ai/letta`, Apache-2.0). The only surveyed framework that does genuine *in-session working-context* management. OS-inspired: a pinned "core memory" (in-context) + external archival storage, where **the agent itself issues tool calls** (`memory_replace`, `memory_insert`, `archival_memory_insert/search`, `conversation_search`) to page data in/out under context-window pressure. This is the *honest hard comparison*: it isolates one clean axis — **agent-controlled self-editing** vs SessionGraph's **system-controlled automated assembly** (who decides what's in context). It still has no tool-output tier (memory blocks are text strings).
+**Cited only — MemGPT / Letta** (Packer et al., 2023; `letta-ai/letta`, Apache-2.0). The only surveyed framework that does genuine *in-session working-context* management. OS-inspired: a pinned "core memory" (in-context) + external archival storage, where **the agent itself issues tool calls** (`memory_replace`, `memory_insert`, `archival_memory_insert/search`, `conversation_search`) to page data in/out under context-window pressure. This is the *honest hard comparison*: it isolates one clean axis — **agent-controlled self-editing** vs SessionGraph's **system-controlled automated assembly** (who decides what's in context). It still has no tool-output tier (memory blocks are text strings).
 
 > **Spike result (Letta 0.16.8, run in an isolated venv).** Mixed — *do not vendor the package*:
 > - ✅ **Gemini is first-class.** `GoogleAIProvider`, `LLMConfig(model_endpoint_type="google_ai")`, and a `google_ai` embedder all construct cleanly; the API key is picked up. Dependencies bundle `google-genai`.
@@ -276,7 +276,7 @@ The first two philosophies are lossy text compression — they are the *same kin
 > - ❌ **The async path hardwires Postgres.** Every method that actually drives an agent in 0.16.x is async (`create_agent_async`, `send_messages_async`); the async DB engine calls `create_async_engine(async_pg_uri, …)` with **no SQLite/aiosqlite branch at all** (`letta/server/db.py`). The `database_engine = SQLITE` default applies only to the *sync* engine. Driving a single turn tried to connect to `127.0.0.1:5432` and failed. So "in-process, no infra" is **false for 0.16.x** — running Letta as a baseline means standing up Postgres + the async server, i.e. exactly the heavy-infra cost we filter out. (The old in-process `LocalClient`/`create_client` from MemGPT-era 0.3.x is **removed**.)
 > - ⚠️ 248 transitive packages, and it pins its own `google-genai`/pydantic versions — a real risk of clashing with our main `.venv` (the same pydantic-v1/v2 class of conflict that forced AppWorld into a second venv).
 >
-> **Decision: do not use the `letta` package as a baseline.** Two viable routes, pick later: **(A) thin re-implementation** of the MemGPT *paradigm* (not the package) — a `MemGPTContext` with a small core-memory block + archival store, exposing `memory_insert/replace` + `archival_search` as tools the agent calls, driven by our existing `GeminiLLM`. This captures the one axis we care about (agent-controlled self-editing) with zero infra and no dependency clash, the same way we re-implemented ReSum faithfully from its paper rather than vendoring code. **(B) third-venv REST**, mirroring the AppWorld pattern: run Letta's server (with Postgres) in `.venv-letta`, drive over HTTP. Heavier; only worth it if a reviewer demands the *literal* Letta implementation. **Recommendation: route (A)** — faithful to the mechanism, cheap, and consistent with how we handled ReSum.
+> **Decision: CITE MemGPT/Letta as related work; do NOT build it (neither the package nor a re-implementation).** Two reasons. (1) *The package is not usable as a fair baseline:* Letta 0.16.x is an all-or-nothing agentic server — the agent-driving methods are async and hardwire Postgres (`letta/server/db.py` has no SQLite branch), the in-process `LocalClient` is removed, and the core-memory `Block` primitive is separable but **archival memory is Postgres-bound** (`PassageManager` pulls `asyncpg`), so the memory layer cannot be cleanly extracted from the agent loop without standing up Postgres — exactly the heavy-infra cost we filter out. (2) *A re-implementation would not be Letta:* a hand-rolled `core-block + archival` scratchpad is our interpretation of the paradigm, not the published system, so it proves little while adding surface area to maintain and defend. The agent-controlled-paging philosophy is already *represented in spirit* by the contrast we draw in §5/§6 (system-controlled assembly vs the LLM editing its own context), and our **system-controlled** design is the deliberate alternative. We therefore position MemGPT as the closest conceptual predecessor in Related Work and state plainly why it is cited, not run: it requires Postgres + the full agent loop, putting it outside our in-process, infra-light evaluation harness. (The other four philosophies — truncation, summarization, block memory, structured store — *are* built as live baselines, so the comparison space is well covered without it.)
 
 **Tier-2 — Mem0** (`mem0ai/mem0`, Apache-2.0). The *structured store + retrieve* philosophy: `add()` runs an LLM **fact-extraction** step that distills each turn into natural-language facts, embeds them, stores them in a vector DB; `search()`/`get_all()` retrieves them. Driven in-session via Mem0's own within-session layer (`run_id`) — so it is *not* off-design-point (its docs' four-layer model has Conversation and Session as legitimately within-session tiers). The "naive structured fact store, no hierarchy, no budget assembly, no artifact awareness" baseline.
 
@@ -312,9 +312,9 @@ The first two philosophies are lossy text compression — they are the *same kin
 **Net effect on the live baseline set.** Today: `full_history · recent_history · langmem · resum · syringe`. Build priority for the architecturally-different philosophies, post-spike:
 1. **LlamaIndex `Memory`** — ✅ BUILT (facts + embedded-Chroma vector), all 3 harnesses, verified live. The single most important framework baseline (closest design to ours; isolates the artifact contribution).
 2. **Mem0** — ✅ BUILT (fact-extraction store, in-memory Qdrant, Gemini), all 3 harnesses, verified live. The structured-store philosophy and the survey's sharpest evidence (names "tool outputs" memory, still fact-extracts it).
-3. **MemGPT paradigm** — the **Letta package is not vendorable** (Postgres-bound async path, 248-dep clash). Thin paper-faithful re-implementation (route A) when we want the agent-controlled-paging philosophy, exactly as we did for ReSum.
+3. **MemGPT / Letta** — **CITED only, not built.** Package is not a fair baseline (Postgres-bound agent loop, archival tier inseparable) and a re-implementation would not be Letta. The agent-controlled-paging axis is covered as the conceptual contrast to our system-controlled design (§5/§6).
 
-The live set spans four working-memory philosophies (truncation · summarization · system-controlled blocks · structured store) plus ours on the tool-output harnesses; **Zep/Graphiti (temporal knowledge graph)** is spike-GREEN and gets built for the **conversational-memory harness (§9.4b)** only; only **agent-controlled paging** (MemGPT re-impl) remains unbuilt. None was a blind build — same discipline that caught the unfaithful ReSum, the Letta Postgres trap, the Mem0 Qdrant file-lock, and the Graphiti/Kuzu missing-FTS-index bug.
+The live set spans four working-memory philosophies (truncation · summarization · system-controlled blocks · structured store) plus ours on the tool-output harnesses; **Zep/Graphiti (temporal knowledge graph)** is spike-GREEN and gets built for the **conversational-memory harness (§9.4b)** only. **Agent-controlled paging (MemGPT/Letta) is cited, not built** — by decision, not omission (Postgres-bound agent loop; a re-impl wouldn't be Letta). None was a blind build — same discipline that caught the unfaithful ReSum, the Letta Postgres trap, the Mem0 Qdrant file-lock, and the Graphiti/Kuzu missing-FTS-index bug.
 
 ### 9.2 Ablation Variants
 
@@ -501,14 +501,18 @@ representation." Treat as secondary external validity, not a headline.
   — good for a direct, cheap framework head-to-head. Caveat: small N → report
   per-category, treat as corroborating not primary.
 
-**Build plan (deferred; scoping only).** A new `syringe/eval/convmem/` harness:
-load LongMemEval/LoCoMo sessions → feed each session's turns to a ContextManager
-(reuse the exact `record()`/`context()` baselines we already have: full_history,
-recent_history, langmem, resum, llamaindex, mem0, **zep**, syringe) → at question
-time, assemble context and answer with Gemini → **LLM-judge** the answer vs gold
-(reuse `eval/compression.py`'s judge plumbing). Because every baseline already
-implements the same interface, this harness is mostly a loader + a QA-judge loop.
-Run it in the consolidated pass once keys are wired.
+**BUILT.** `syringe/eval/convmem/`: `loader.py` (LongMemEval + LoCoMo →
+common `ConvSample`), `agent.py` (`ConvContextManager` + all conditions:
+full_history, recent_history, langmem, resum, llamaindex, mem0, **zep**, syringe,
++ `syringe_no_cluster` ablation), `score.py` (LLM-judge QA), `runner.py`
+(replay sessions → `context(q)` → answer with Gemini → judge; per-sample accuracy,
+by-category, avg prompt tokens; checkpointed/resumable). Notebook
+`examples/convmem_eval_checkpointed.ipynb`. Datasets not vendored — point
+`LOCOMO_PATH` / `LONGMEMEVAL_PATH` at the downloaded JSON. Verified live: Syringe
+two-tier and Zep both answer correctly on a relationship-dense sample (Zep needs
+real benchmark density — a degenerate single-entity turn yields a bare node that
+is semantically distant from the question, expected for a graph engine). Run at
+scale in the consolidated pass.
 
 **How SessionGraph GENERALIZES to non-tool conversational memory (and why it still
 wins).** This is the crux — we must *prove results here*, not hand-wave. The point

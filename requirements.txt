@@ -50,7 +50,18 @@ chromadb>=1.5
 # gap Syringe fills. (bumps sqlalchemy 1.4->2.0; suite stays green.)
 mem0ai>=2.0
 
+# Zep / Graphiti baseline (temporal knowledge graph) for the conversational-memory
+# harness (LongMemEval/LoCoMo) only. Zep Community Edition was deprecated (Apr 2025;
+# Cloud-only now), so we drive the open Graphiti engine on an EMBEDDED Kuzu graph DB
+# (in-process, file-based, no Neo4j/server) with Gemini for LLM+embeddings+reranking.
+# NOTE: graphiti's KuzuDriver doesn't create the FTS indices search needs
+# (getzep/graphiti#1360) — our ZepGraphitiMemory creates them at reset().
+graphiti-core[kuzu,google-genai]>=0.29
+
 # External benchmarks (optional)
+# Conversational-memory benchmarks (NOT vendored — download + point loaders at JSON):
+#   LongMemEval (xiaowu0162/LongMemEval, MIT): longmemeval_s.json from HF.
+#   LoCoMo (snap-research/locomo): data/locomo10.json (use text-QA only).
 # AppWorld must be installed in a SEPARATE venv (pins pydantic<2). See
 # examples/run_appworld.py and the two-venv setup notes.
 # tau-bench is pydantic-v2 compatible and installs into the main venv:

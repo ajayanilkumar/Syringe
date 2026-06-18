@@ -16,6 +16,7 @@ pull heavy deps. Cited as related work; built later if needed.
 """
 from __future__ import annotations
 
+import os
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -417,3 +418,190 @@ class Mem0Memory:
             if txt and txt.strip():
                 facts.append(f"- {txt.strip()}")
         return "\n".join(facts)
+
+
+# --------------------------------------------------------------------------- #
+# Zep / Graphiti (real package, embedded Kuzu)
+# --------------------------------------------------------------------------- #
+
+def zep_graphiti_available() -> bool:
+    try:
+        import graphiti_core  # noqa: F401
+        from graphiti_core.driver.kuzu_driver import KuzuDriver  # noqa: F401
+        from graphiti_core.llm_client.gemini_client import GeminiClient  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+# FTS indices Graphiti's search ops require but KuzuDriver.build_indices does NOT
+# create (upstream bug getzep/graphiti#1360). We create them ourselves after
+# build_indices. (table, index_name, [columns]); Community_ only exists once
+# communities are built, so it is best-effort.
+_KUZU_FTS_INDICES = [
+    ("Entity", "node_name_and_summary", ["name", "summary"]),
+    ("RelatesToNode_", "edge_name_and_fact", ["name", "fact"]),
+    ("Episodic", "episode_content", ["content", "source_description"]),
+    ("Community_", "community_name", ["name"]),
+]
+
+
+class ZepGraphitiMemory:
+    """Wraps the REAL Graphiti (Zep's open core) on an EMBEDDED Kuzu graph DB.
+
+    The *temporal knowledge graph* philosophy: each turn is an **episode**; an LLM
+    extracts **entities** (nodes) and **facts/relationships** (edges) with
+    bi-temporal validity windows; retrieval is hybrid (semantic + BM25/FTS + graph)
+    over edges. Runs fully in-process — `KuzuDriver(db=<file>)`, no Neo4j, no
+    server — with Gemini for LLM, embeddings, AND reranking.
+
+    Zep Community Edition (the self-hostable Zep with `get_user_context`) was
+    deprecated April 2025, so we drive the open Graphiti engine directly; this is
+    Zep's actual memory substrate. Like Mem0, it stores LLM-extracted facts, never
+    raw tool outputs — the gap Syringe fills, here graph-shaped.
+
+    Built for the conversational-memory harness (§9.4b) only. Async under the hood;
+    a sync bridge mirrors the other helpers so it drops into a ContextManager.
+    """
+
+    _EMBED_DIM = 768  # gemini-embedding-001
+
+    def __init__(self, llm_model: str = "gemini-2.5-flash",
+                 reranker_model: str = "gemini-2.5-flash-lite",
+                 embed_model: str = "models/gemini-embedding-001",
+                 top_k: int = 15, db_path: Optional[str] = None):
+        import tempfile
+        self._top_k = top_k
+        self._db_path = db_path or os.path.join(
+            tempfile.mkdtemp(prefix="zep_kuzu_"), "g.kuzu")
+        self._graphiti = None
+        self._llm_model = llm_model
+        self._reranker_model = reranker_model
+        self._embed_model = embed_model
+        self._ready = False
+
+    def _build(self):
+        from graphiti_core import Graphiti
+        from graphiti_core.driver.kuzu_driver import KuzuDriver
+        from graphiti_core.llm_client.gemini_client import GeminiClient
+        from graphiti_core.llm_client.config import LLMConfig
+        from graphiti_core.embedder.gemini import GeminiEmbedder, GeminiEmbedderConfig
+        from graphiti_core.cross_encoder.gemini_reranker_client import GeminiRerankerClient
+
+        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        driver = KuzuDriver(db=self._db_path)
+        self._driver = driver
+        self._graphiti = Graphiti(
+            graph_driver=driver,
+            llm_client=GeminiClient(config=LLMConfig(api_key=key, model=self._llm_model)),
+            embedder=GeminiEmbedder(config=GeminiEmbedderConfig(
+                api_key=key, embedding_model=self._embed_model, embedding_dim=self._EMBED_DIM)),
+            cross_encoder=GeminiRerankerClient(config=LLMConfig(
+                api_key=key, model=self._reranker_model)),
+        )
+
+    async def _ensure_ready(self):
+        if self._ready:
+            return
+        if self._graphiti is None:
+            self._build()
+        await self._graphiti.build_indices_and_constraints()
+        # Work around getzep/graphiti#1360: create the FTS indices search needs.
+        try:
+            await self._driver.execute_query("INSTALL FTS; LOAD FTS;")
+        except Exception:
+            pass
+        for tbl, idx, cols in _KUZU_FTS_INDICES:
+            collist = ", ".join(f"'{c}'" for c in cols)
+            try:
+                await self._driver.execute_query(
+                    f"CALL CREATE_FTS_INDEX('{tbl}', '{idx}', [{collist}])")
+            except Exception:
+                pass  # Community_ absent until communities built; harmless
+        self._ready = True
+
+    async def _add_async(self, name: str, body: str):
+        import asyncio
+        from datetime import datetime, timezone
+        from graphiti_core.nodes import EpisodeType
+        await self._ensure_ready()
+        # Graphiti's extraction makes several Gemini calls; a transient 503/429
+        # would silently drop the turn (entity never stored -> later search empty).
+        # Retry transient errors so episodes actually land.
+        last = None
+        for attempt in range(4):
+            try:
+                await self._graphiti.add_episode(
+                    name=name, episode_body=body, source=EpisodeType.text,
+                    source_description="conversation",
+                    reference_time=datetime.now(timezone.utc))
+                return
+            except Exception as e:
+                msg = str(e).lower()
+                last = e
+                if any(t in msg for t in ("503", "429", "500", "unavailable",
+                                          "timeout", "deadline", "overloaded")):
+                    await asyncio.sleep(2 * (attempt + 1))
+                    continue
+                raise
+        if last:
+            raise last
+
+    async def _search_async(self, query: str) -> str:
+        await self._ensure_ready()
+        # Retrieve BOTH edge facts AND entity-node summaries — a single-entity
+        # utterance ("a dog named Pixel") yields a node with no edge, so edge-only
+        # retrieval misses it. Use the prebuilt EDGE/NODE hybrid recipes (correctly
+        # configured), run separately so neither touches the Community FTS index
+        # (not created until communities are built). Combine the results.
+        from graphiti_core.search.search_config_recipes import (
+            EDGE_HYBRID_SEARCH_RRF, NODE_HYBRID_SEARCH_RRF)
+        lines: List[str] = []
+        try:
+            ecfg = EDGE_HYBRID_SEARCH_RRF.model_copy(deep=True); ecfg.limit = self._top_k
+            er = await self._graphiti.search_(query, config=ecfg)
+            for e in getattr(er, "edges", []) or []:
+                fact = getattr(e, "fact", "")
+                if fact and fact.strip():
+                    lines.append(f"- {fact.strip()}")
+        except Exception:
+            pass
+        try:
+            ncfg = NODE_HYBRID_SEARCH_RRF.model_copy(deep=True); ncfg.limit = self._top_k
+            nr = await self._graphiti.search_(query, config=ncfg)
+            for n in getattr(nr, "nodes", []) or []:
+                name = getattr(n, "name", "")
+                summary = (getattr(n, "summary", "") or "").strip()
+                if name:
+                    lines.append(f"- {name}: {summary}" if summary else f"- {name}")
+        except Exception:
+            pass
+        return "\n".join(lines)
+
+    def add_turns(self, messages: List[Dict[str, Any]]) -> None:
+        text = "\n".join(f"{m.get('role','user')}: {m.get('content') or ''}"
+                         for m in messages if (m.get("content") or "").strip())
+        if text.strip():
+            self._run(self._add_async("turn", text))
+
+    def context(self, query: Optional[str] = None) -> str:
+        try:
+            return self._run(self._search_async(query or ""))
+        except Exception:
+            return ""
+
+    def _run(self, coro):
+        # One PERSISTENT background loop for this instance's whole lifetime. The
+        # embedded Kuzu connection lives on that loop; using a fresh `asyncio.run`
+        # per call would create a new connection each time and writes would not be
+        # visible to later reads (add_turns then context returned empty).
+        import asyncio, threading
+        loop = getattr(self, "_loop", None)
+        if loop is None:
+            loop = asyncio.new_event_loop()
+            t = threading.Thread(target=loop.run_forever, daemon=True)
+            t.start()
+            self._loop = loop
+            self._loop_thread = t
+        fut = asyncio.run_coroutine_threadsafe(coro, loop)
+        return fut.result()

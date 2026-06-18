@@ -1,0 +1,152 @@
+"""Loaders for LongMemEval and LoCoMo, normalized to a common schema.
+
+Neither dataset is vendored (sizes + licenses differ). Point the loaders at the
+downloaded JSON:
+- **LongMemEval** (`xiaowu0162/LongMemEval`, MIT): the cleaned JSON (e.g.
+  ``longmemeval_s.json``) is a list of instances, each with a multi-session,
+  timestamped ``haystack`` chat history + a question/answer + evidence labels.
+- **LoCoMo** (`snap-research/locomo`): ``data/locomo10.json`` — 10 conversations,
+  each with multiple timestamped sessions and an annotated ``qa`` list. Public
+  release is multimodal; we use the **text QA** portion only.
+
+Both normalize to ``ConvSample`` = ordered ``ConvSession``s (each a list of
+``{role, content}`` turns) + a list of ``ConvQA`` (question, gold answer,
+category). The harness replays sessions into a context manager, then asks the QA.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+
+@dataclass
+class ConvQA:
+    question: str
+    answer: str
+    category: Optional[str] = None       # e.g. single-hop/multi-hop/temporal/...
+    qid: Optional[str] = None
+
+
+@dataclass
+class ConvSession:
+    session_id: str
+    turns: List[Dict[str, Any]]          # [{role, content, (timestamp)}]
+    timestamp: Optional[str] = None
+
+
+@dataclass
+class ConvSample:
+    sample_id: str
+    sessions: List[ConvSession]
+    qa: List[ConvQA]
+    source: str = ""                      # "longmemeval" | "locomo"
+
+    @property
+    def n_turns(self) -> int:
+        return sum(len(s.turns) for s in self.sessions)
+
+
+# --------------------------------------------------------------------------- #
+# LongMemEval
+# --------------------------------------------------------------------------- #
+
+def load_longmemeval(path: str, limit: Optional[int] = None) -> List[ConvSample]:
+    """Load LongMemEval instances. Each instance carries a `haystack_sessions`
+    (list of sessions, each a list of {role, content}) and a single QA pair.
+
+    The cleaned schema uses keys: `question_id`, `question`, `answer`,
+    `question_type`, `haystack_sessions`, `haystack_dates` (per-session
+    timestamps). We tolerate minor key variants across releases.
+    """
+    with open(path) as f:
+        data = json.load(f)
+    if isinstance(data, dict):                  # some dumps wrap in {"data": [...]}
+        data = data.get("data", list(data.values()))
+    samples: List[ConvSample] = []
+    for i, inst in enumerate(data):
+        if limit is not None and i >= limit:
+            break
+        sessions_raw = (inst.get("haystack_sessions")
+                        or inst.get("sessions") or [])
+        dates = inst.get("haystack_dates") or inst.get("dates") or []
+        sessions: List[ConvSession] = []
+        for j, sess in enumerate(sessions_raw):
+            turns = []
+            for t in sess:
+                # turns are {role, content} dicts; some releases use "speaker"/"text"
+                role = t.get("role") or t.get("speaker") or "user"
+                content = t.get("content")
+                if content is None:
+                    content = t.get("text", "")
+                turns.append({"role": _norm_role(role), "content": content})
+            ts = dates[j] if j < len(dates) else None
+            sessions.append(ConvSession(session_id=f"{i}_s{j}", turns=turns, timestamp=ts))
+        qa = [ConvQA(
+            question=inst.get("question", ""),
+            answer=str(inst.get("answer", "")),
+            category=inst.get("question_type") or inst.get("category"),
+            qid=str(inst.get("question_id", i)),
+        )]
+        samples.append(ConvSample(
+            sample_id=str(inst.get("question_id", i)),
+            sessions=sessions, qa=qa, source="longmemeval"))
+    return samples
+
+
+# --------------------------------------------------------------------------- #
+# LoCoMo
+# --------------------------------------------------------------------------- #
+
+def load_locomo(path: str, limit: Optional[int] = None,
+                skip_adversarial: bool = False) -> List[ConvSample]:
+    """Load LoCoMo conversations from ``locomo10.json``. Each entry has a
+    ``conversation`` of timestamped sessions (``session_1``, ``session_1_date_time``,
+    …) with speaker turns, and a ``qa`` list of {question, answer, category,
+    evidence}. Text QA only — multimodal image fields are ignored.
+    """
+    with open(path) as f:
+        data = json.load(f)
+    if isinstance(data, dict):
+        data = list(data.values())
+    samples: List[ConvSample] = []
+    for i, entry in enumerate(data):
+        if limit is not None and i >= limit:
+            break
+        conv = entry.get("conversation", {})
+        sessions: List[ConvSession] = []
+        # sessions are keyed session_1, session_2, ... in order
+        sess_keys = sorted(
+            (k for k in conv if k.startswith("session_") and not k.endswith("date_time")),
+            key=lambda k: int(k.split("_")[1]) if k.split("_")[1].isdigit() else 0)
+        for sk in sess_keys:
+            turns = []
+            for t in conv[sk]:
+                spk = t.get("speaker", "user")
+                text = t.get("text", "")
+                # keep image captions as text context if present (no image bytes)
+                if t.get("blip_caption"):
+                    text = f"{text} [shared image: {t['blip_caption']}]"
+                turns.append({"role": spk, "content": text})
+            sessions.append(ConvSession(
+                session_id=f"{i}_{sk}", turns=turns,
+                timestamp=conv.get(f"{sk}_date_time")))
+        qa = []
+        for q in entry.get("qa", []):
+            cat = str(q.get("category", ""))
+            if skip_adversarial and "adversarial" in cat.lower():
+                continue
+            ans = q.get("answer", q.get("adversarial_answer", ""))
+            qa.append(ConvQA(question=q.get("question", ""), answer=str(ans),
+                             category=cat, qid=q.get("question_id")))
+        samples.append(ConvSample(
+            sample_id=str(entry.get("sample_id", i)),
+            sessions=sessions, qa=qa, source="locomo"))
+    return samples
+
+
+def _norm_role(role: str) -> str:
+    r = (role or "").lower()
+    if r in ("assistant", "ai", "bot", "system"):
+        return "assistant"
+    return "user"
