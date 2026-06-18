@@ -47,8 +47,8 @@ You only see what you print().
 
 Discover APIs (don't guess names/params):
   apis.api_docs.show_app_descriptions()
-  apis.api_docs.show_api_descriptions(app_name='spotify')
-  apis.api_docs.show_api_doc(app_name='spotify', api_name='login')
+  apis.api_docs.show_api_descriptions(app_name='<app>')
+  apis.api_docs.show_api_doc(app_name='<app>', api_name='<api>')
 Credentials: apis.supervisor.show_profile() and show_account_passwords(); then \
 log in before using an app.
 
@@ -59,7 +59,31 @@ results; on an error, read it and adjust.
 FINISH: you MUST call apis.supervisor.complete_task(...) to finish. If the task \
 asks a question, submit the answer with the right type/format: \
 apis.supervisor.complete_task(answer=<answer>) — printing it is NOT enough \
-(unsubmitted scores zero)."""
+(unsubmitted scores zero).
+
+EXAMPLE (a DIFFERENT task, to show the flow — not your task):
+TASK: "How much in total did I send to my roommate on Venmo last month?"
+Step plan: "discover venmo APIs"
+  code: print(apis.api_docs.show_api_descriptions(app_name='venmo'))
+Step plan: "check the login + transactions API docs"
+  code: print(apis.api_docs.show_api_doc(app_name='venmo', api_name='login')); print(apis.api_docs.show_api_doc(app_name='venmo', api_name='show_transactions'))
+Step plan: "get my credentials and log in"
+  code: creds = apis.supervisor.show_account_passwords(); pw = next(c['password'] for c in creds if c['account_name']=='venmo'); prof = apis.supervisor.show_profile(); token = apis.venmo.login(username=prof['email'], password=pw); print(token)
+Step plan: "find the roommate's user id"
+  code: print(apis.phone.search_contacts(query='roommate'))   # (use the right app/api per the docs)
+Step plan: "page through last month's transactions to that user and sum amounts"
+  code: total = 0.0; page = 1
+        while True:
+            res = apis.venmo.show_transactions(access_token=token, page_index=page, page_limit=20)
+            if not res: break
+            for tx in res:
+                if tx['receiver_id'] == roommate_id and tx['date'].startswith('2023-05'):
+                    total += tx['amount']
+            page += 1
+        print('total:', total)
+Step plan: "submit the answer"
+  code: apis.supervisor.complete_task(answer=total)
+(End of example.)"""
 
 
 def extract_code(text: str) -> Optional[str]:
