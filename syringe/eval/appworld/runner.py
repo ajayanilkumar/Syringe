@@ -71,12 +71,16 @@ def run_task(task_id: str, llm, context_manager: ContextManager,
     with _open_world(task_id, experiment_name, max_steps, server_url) as world:
         agent = ReactCodeAgent(llm, context_manager, max_steps=max_steps)
         trace = agent.run(world, _task_prompt(world))
-        # Goal completion via AppWorld's evaluator (DB-state unit tests).
+        # Goal completion via AppWorld's evaluator (DB-state unit tests). The
+        # client Pydantic-validates the server payload; if scoring itself is
+        # broken (not the agent), we SURFACE it as a trace error instead of
+        # silently scoring 0 (which masks measurement bugs).
         try:
             ev = world.evaluate()
-            tgc = 1.0 if getattr(ev, "success", False) else 0.0
-        except Exception:
-            tgc = 1.0 if world.task_completed() else 0.0
+            tgc = 1.0 if ev.success else 0.0
+        except Exception as e:
+            tgc = 0.0
+            trace.error = (trace.error or "") + f" | scoring error: {e}"[:200]
     return tgc, trace
 
 
@@ -133,9 +137,13 @@ def run_appworld_checkpointed(checkpoint, conditions: dict, task_ids: List[str],
                                       experiment_name=f"{experiment_name}_{cond_name}",
                                       max_steps=max_steps, server_url=server_url)
                 toks = [s.prompt_tokens for s in trace.steps]
+                # did the agent SUBMIT an answer via complete_task(answer=)?
+                submitted = any("complete_task" in s.code and "answer" in s.code
+                                for s in trace.steps)
                 rec = CheckpointRecord(
                     condition=cond_name, task_id=tid,
                     metrics={"reward": tgc, "tgc": tgc, "steps": len(trace.steps),
+                             "answer_submitted": submitted,
                              "avg_prompt_tokens": _mean(toks) if toks else float("nan")},
                     error=trace.error,
                 )

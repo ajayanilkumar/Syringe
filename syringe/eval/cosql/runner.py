@@ -36,9 +36,15 @@ def run_cosql_checkpointed(checkpoint, conditions: dict,
             try:
                 trace = run_dialogue(d, llm, factory(), cosql_dir=cosql_dir)
                 cb = [t for t in trace.turns if t.is_callback]
+                acc = trace.accuracy
+                # An empty dialogue (no scorable turns) has undefined accuracy ->
+                # record as an error rather than a fake 0 (deterministic scoring).
+                err = trace.error
+                if acc != acc:  # nan
+                    acc, err = 0.0, (err or "no scorable turns (empty dialogue)")
                 metrics = {
-                    "reward": trace.accuracy,          # exec accuracy (all turns)
-                    "accuracy": trace.accuracy,
+                    "reward": acc,                     # exec accuracy (all turns)
+                    "accuracy": acc,
                     "n_turns": len(trace.turns),
                     "avg_prompt_tokens": trace.avg_prompt_tokens,
                     "db": d.database_id,
@@ -51,7 +57,7 @@ def run_cosql_checkpointed(checkpoint, conditions: dict,
                         {"distance": t.callback_distance, "correct": bool(t.correct)}
                         for t in cb
                     ]
-                rec = CheckpointRecord(cond_name, tid, metrics, error=trace.error)
+                rec = CheckpointRecord(cond_name, tid, metrics, error=err)
             except Exception as e:
                 rec = CheckpointRecord(cond_name, tid,
                                        {"reward": 0.0, "accuracy": 0.0, "n_turns": 0},

@@ -27,6 +27,14 @@ from .baselines import (
 from .metrics import TurnScore, aggregate, score_turn
 from .runner import EvalResult, evaluate, evaluate_all
 from .checkpoint import CheckpointRecord, JSONLCheckpoint
+from .results import (
+    AppWorldEvalReport,
+    AppWorldTaskResult,
+    CoSQLDialogueResult,
+    ScoredRecord,
+    TauTaskResult,
+    TurnScore,
+)
 from .ablation import ABLATIONS, build_ablation_strategies
 from .sweep import ALLOCATION_GRID, scaling_curve, sweep_budget_allocation
 
@@ -56,4 +64,10 @@ __all__ = [
     "scaling_curve",
     "JSONLCheckpoint",
     "CheckpointRecord",
+    "ScoredRecord",
+    "AppWorldEvalReport",
+    "AppWorldTaskResult",
+    "TauTaskResult",
+    "CoSQLDialogueResult",
+    "TurnScore",
 ]

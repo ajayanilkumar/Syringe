@@ -65,7 +65,16 @@ class JSONLCheckpoint:
         return [t for t in task_ids if not self.is_done(condition, t)]
 
     # -- write --
-    def append(self, record: CheckpointRecord):
+    def append(self, record: CheckpointRecord, validate: bool = True):
+        # Pydantic-validate the scored payload before persisting, so a malformed
+        # reward (nan / out of [0,1]) raises loudly instead of silently
+        # corrupting the checkpoint. A record carrying an error is exempt (the
+        # reward is a placeholder for a failed unit).
+        if validate and not record.error:
+            from .results import ScoredRecord
+            ScoredRecord(condition=record.condition, unit_id=str(record.task_id),
+                         reward=float(record.metrics.get("reward", 0.0)),
+                         metrics=record.metrics, error=record.error)
         self._done[record.key()] = record
         with open(self.path, "a") as f:
             f.write(json.dumps({

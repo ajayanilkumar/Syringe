@@ -62,8 +62,20 @@ class RemoteAppWorld:
 
     # -- agent surface --
     def execute(self, code: str) -> str:
-        out = self._post("/execute", {"task_id": self.task_id, "code": code},
-                         default={"output": "ExecutionError: server error"})
+        body = {"task_id": self.task_id, "code": code}
+        try:
+            out = self._post("/execute", body)
+        except Exception:
+            # A 500 here is often a stale/closed task on the server -> re-init
+            # once and retry, so server-state hiccups don't masquerade as agent
+            # failures (a measurement-error source).
+            try:
+                self._post("/initialize", {
+                    "task_id": self.task_id, "experiment_name": self.experiment_name,
+                    "max_interactions": self.max_interactions})
+                out = self._post("/execute", body)
+            except Exception:
+                return "ExecutionError: server error"
         return out.get("output", "") if isinstance(out, dict) else str(out)
 
     def task_completed(self) -> bool:
@@ -78,9 +90,13 @@ class RemoteAppWorld:
         # report=True returns a formatted STRING report we can't read for success.
         out = self._post("/evaluate", {"task_id": self.task_id,
                                        "suppress_errors": True, "report": False})
-        data = out.get("output", out) if isinstance(out, dict) else {}
-        success = bool(data.get("success")) if isinstance(data, dict) else False
-        return EvalResultLike(success=success, raw=data)
+        data = out.get("output", out) if isinstance(out, dict) else out
+        # Pydantic-validate the server payload: a string report or a missing
+        # 'success' field raises loudly instead of silently scoring 0 (the bug
+        # we hit). The runner catches ValueError and records it as an error.
+        from ..results import AppWorldEvalReport
+        report = AppWorldEvalReport.from_server_output(data)
+        return EvalResultLike(success=report.success, raw=report.model_dump())
 
     # -- internals --
     def _load_task(self):
