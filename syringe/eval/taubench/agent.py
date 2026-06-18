@@ -123,14 +123,20 @@ class SyringeTauContext(TauContextManager):
         # Gemini; otherwise it falls back to the extractive LLM.
         self._summary_llm = summary_llm or retrieval_llm or llm
         self._reasoning_llm = reasoning_llm or retrieval_llm or llm
-        # Default: ~40% of the context budget stays as verbatim recent messages.
+        # Recall-first: for a tool-calling agent the RECENT tool results (order
+        # details, product lists) ARE the working data it must act on -- they are
+        # not disposable. So the recency window is generous and keeps recent tool
+        # bodies WHOLE; only OLDER turns get pushed to compressed memory. (An
+        # earlier version truncated recent bodies to 500 chars and the agent then
+        # complained "the order details were truncated" and looped hunting for the
+        # data -- exactly the recall failure we must avoid.)
         self._recent_token_budget = (
             recent_token_budget if recent_token_budget is not None
-            else int(self._config.context_budget * 0.4)
+            else max(int(self._config.context_budget * 0.7), 4000)
         )
-        # Per-message cap (chars) for compressing verbose tool RESULT bodies so a
-        # single big JSON output can't erase the agent's recent action thread.
-        self._tool_body_char_cap = 500
+        # Only truncate PATHOLOGICALLY large tool bodies (far bigger than any
+        # single record the agent needs); normal results pass through whole.
+        self._tool_body_char_cap = 6000
 
     def reset(self, wiki: str, first_user_obs: str):
         self.wiki = wiki

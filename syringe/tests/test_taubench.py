@@ -83,26 +83,35 @@ def test_syringe_context_compresses_older_turns():
     assert "W999" in msgs[-1]["content"]
 
 
-def test_recency_window_keeps_action_skeleton_compresses_tool_bodies():
-    """A single huge tool output must NOT erase the agent's recent action thread.
-    The assistant tool_calls stay; only the verbose tool body is truncated."""
-    cm = SyringeTauContext(HashingEmbeddingModel(dim=256), recent_token_budget=300)
+def test_recency_window_keeps_recent_tool_results_whole():
+    """Recall-first: recent tool RESULTS (the agent's working data) are kept whole
+    within a generous budget; only pathologically huge bodies are truncated."""
+    cm = SyringeTauContext(HashingEmbeddingModel(dim=256))  # default generous budget
     cm.reset("WIKI", "exchange my order")
-    # 3 action cycles, the middle one with a HUGE tool output
-    for k, body in enumerate(["small1", "X" * 8000, "small3"]):
-        cm.record_assistant({"role": "assistant", "tool_calls": [
-            {"id": f"c{k}", "function": {"name": f"act{k}", "arguments": "{}"}}]})
-        cm.record_tool_result(f"act{k}", f"c{k}", {}, body)
-    cm.record_user("ok proceed")
+    # a normal-sized order-details result must survive intact
+    order = '{"order_id":"W1","items":[{"name":"keyboard","id":1},{"name":"mouse","id":2}]}'
+    cm.record_assistant({"role": "assistant", "tool_calls": [
+        {"id": "c0", "function": {"name": "get_order_details", "arguments": "{}"}}]})
+    cm.record_tool_result("get_order_details", "c0", {}, order)
+    cm.record_user("exchange the keyboard")
     msgs = cm.messages()
-    roles = [m["role"] for m in msgs if m["role"] != "system"]
-    # all three assistant actions survive (the skeleton), not erased by the big body
-    n_assistant = roles.count("assistant")
-    assert n_assistant >= 2, f"action skeleton lost (only {n_assistant} assistant msgs)"
-    # the huge tool body was compressed
-    big = [m for m in msgs if m["role"] == "tool" and "truncated" in (m.get("content") or "")]
-    assert big, "huge tool body was not compressed"
-    assert msgs[-1]["content"] == "ok proceed"  # live user still last
+    tool_msgs = [m for m in msgs if m["role"] == "tool"]
+    assert tool_msgs and "keyboard" in tool_msgs[0]["content"]  # result kept WHOLE
+    assert "truncated" not in tool_msgs[0]["content"]
+
+
+def test_recency_window_truncates_only_pathological_bodies():
+    """A genuinely huge body (>> any single record) is still capped, but normal
+    results are not."""
+    cm = SyringeTauContext(HashingEmbeddingModel(dim=256))
+    cm.reset("WIKI", "start")
+    cm.record_assistant({"role": "assistant", "tool_calls": [
+        {"id": "c0", "function": {"name": "f", "arguments": "{}"}}]})
+    cm.record_tool_result("f", "c0", {}, "X" * 20000)  # pathological
+    cm.record_user("continue")
+    tool_msgs = [m for m in cm.messages() if m["role"] == "tool"]
+    assert "truncated" in tool_msgs[0]["content"]
+    assert cm.messages()[-1]["content"] == "continue"  # live user survives
 
 
 def test_recency_window_never_strands_the_agent():
