@@ -253,7 +253,7 @@ We surveyed the readily-usable open-source memory frameworks beyond LangMem to d
 | **System-controlled block memory** | token-budget FIFO buffer + flush to priority-ranked long-term blocks | **LlamaIndex Memory** | ✅ BUILT (all 3 harnesses) |
 | **Agent-controlled paging** | the LLM edits its own context via tools | **MemGPT / Letta** (pkg) ❌ / re-impl ⏳ | spike done — re-impl route |
 | **Structured store + retrieve** | extracted facts in a vector/graph store | **Mem0** | ✅ BUILT (all 3 harnesses) |
-| **Temporal knowledge graph** | bi-temporal entity/relationship triplets, graph search | **Zep / Graphiti** | 🔬 scoped — heavy-infra, conv-mem-only (see below) |
+| **Temporal knowledge graph** | bi-temporal entity/relationship triplets, graph search | **Zep / Graphiti** | ✅ spike GREEN (Kuzu embedded) — build for convmem only |
 | **Hierarchical assembly (ours)** | system-assembled, budget-bounded, tool-output-aware Dose | **SessionGraph** | ✅ |
 
 The first two philosophies are lossy text compression — they are the *same kind* of thing, and SessionGraph already beats them on token-efficiency. The architecturally *different* alternatives are the rest; those are the comparisons that actually test the contribution. **LlamaIndex is the single most important of them** — it is the *closest external system to SessionGraph's own design* (in-session, system-controlled, block-based with priority/budget eviction), so it isolates the contribution to exactly one axis: *blocks store text, SessionGraph's tiers store tool-output artifacts.* A reviewer who knows LlamaIndex will ask "how is this different from `Memory` with blocks?" — having it as a live baseline answers with a number, not an argument.
@@ -293,11 +293,15 @@ The first two philosophies are lossy text compression — they are the *same kin
 - **Graphiti** (the open engine): ingests **episodes** (raw text or structured JSON) and an LLM extracts **entities (nodes)** + **facts/relationships (edges)** as triplets, each edge carrying a **bi-temporal validity window** (when it became true / when superseded). Retrieval is hybrid: semantic + full-text (BM25) + graph traversal, rerankable by graph distance (search recipes). Classes: `Graphiti()`, `GeminiClient`, `GeminiEmbedder`/`GeminiEmbedderConfig`, `GeminiRerankerClient`.
 - **Zep** (the product on top): conversation **threads** get auto-generated natural-language **thread summaries**; `thread.get_user_context(thread_id=…)` returns a **token-efficient, prompt-ready text block** assembling user summary + timestamped **facts** (`"<fact> (Date range: from - to)"`) + relevant entities/episodes + thread summary, via "Smart Context Assembly" over the last two messages. The returned context is **natural-language text, not structured data**.
 
-> **Scoping verdict — strong as a graph foil, but heavy and off-quadrant; build only conditionally.**
-> - ✅ **Gemini is first-class** across LLM, embedder, AND reranker (`GeminiClient`/`GeminiEmbedder`/`GeminiRerankerClient`).
-> - ❌ **Mandatory graph-DB server.** Graphiti *cannot run standalone* — it needs **Neo4j 5.26+ / FalkorDB 1.1.2+ / Neptune+OpenSearch** (Kuzu embedded is deprecated). FalkorDB-Lite (embedded, Py3.12+) is the only no-server option and is the path to try. This is the heavy-infra cost we filter out; if built, it goes behind a **third venv + container** like AppWorld, not the main `.venv`.
-> - ❌ **Cross-session by design, conversational, no tool-output structure.** `get_user_context` retrieves across *any* thread of a user (cross-session); everything is LLM-extracted triplets / NL facts. No first-class structured tool outputs — same gap as Mem0, just graph-shaped.
-> - **Decision:** Zep/Graphiti is the right **graph-memory baseline specifically for the conversational-memory benchmarks (§9.4b, LongMemEval/LoCoMo)** — that is its home turf and where Mem0/Zep papers already compete. It is **not** worth running on the tool-output harnesses (AppWorld/CoSQL/τ), where the graph-DB infra buys nothing against the artifact tier. So: **build a `ZepContext` only for the convmem harness**, behind FalkorDB-Lite (or a containerised Neo4j), gated on a spike that confirms (a) FalkorDB-Lite runs embedded with Gemini and (b) `get_user_context` can be scoped to a single thread for a fair within-benchmark comparison. Until then it stays cited.
+> **Spike result (graphiti-core 0.29.2, isolated venv) — GREEN with a one-time workaround. Build it (for the convmem benchmarks only).**
+>
+> *First, the deployment reality (web-confirmed, June 2026):* **Zep Community Edition — the self-hostable Zep with `thread.get_user_context` / thread-summaries — was deprecated April 2025; Zep-the-product is now Cloud-only.** There is **no in-process Zep**. The only open, self-hostable piece is **Graphiti** (the raw graph engine), and its no-server **FalkorDB-Lite** path is an *unmerged proposed feature* ([issue #1240], Py3.12+, Linux/macOS-only). So neither "Zep CE" nor "FalkorDB-Lite" is a real path today. **The realistic embedded backend is Kuzu** (in-process, file-based, ships in the `graphiti-core[kuzu]` extra) — which I spiked instead.
+> - ✅ **Light + embedded, no Docker/server.** `graphiti-core[kuzu,google-genai]` = **38 packages**. `KuzuDriver(db="<file>.kuzu")` is fully in-process; no Neo4j, no container.
+> - ✅ **Gemini is first-class** for all three roles: `GeminiClient` (LLM) + `GeminiEmbedder`/`GeminiEmbedderConfig` (embeddings) + `GeminiRerankerClient` (cross-encoder). All construct and drive on `gemini-2.5-flash` + `models/gemini-embedding-001`.
+> - ✅ **End-to-end verified:** `build_indices_and_constraints()` → `add_episode()` (LLM extracts entities + bi-temporal edges) → `search()` returns the right edges (querying "what did Yusuf's order W1001 cost?" retrieved the W1001/W1002 facts).
+> - ⚠️ **One known bug + a one-line workaround.** Graphiti's `KuzuDriver` does **not** create the FTS indices its search ops require ([issue #1360]) → search raises `"Table RelatesToNode_ doesn't have an index edge_name_and_fact"`. **Fix:** after `build_indices_and_constraints()`, run `INSTALL FTS; LOAD FTS;` then `CALL CREATE_FTS_INDEX(...)` for the `Entity`, `RelatesToNode_`, `Episodic` tables (3/4; `Community_` only exists once communities are built). With that, search works. Bake this into our `ZepContext.reset()`.
+> - ❌ **Cross-session by design, NL facts, no tool-output structure.** Everything is LLM-extracted triplets; the structured result `"$25, 4 items"` collapses to the edge fact `"Yusuf ordered W1001"` — price/quantity gone. Same gap as Mem0, graph-shaped.
+> - **Decision: BUILD `ZepContext` (Graphiti+Kuzu+Gemini) for the convmem harness (§9.4b) only.** It is the graph-memory baseline on its home turf (LongMemEval/LoCoMo, where Mem0/Zep papers compete). **Not** run on the tool-output harnesses (AppWorld/CoSQL/τ), where graph extraction buys nothing against the artifact tier. Naming: we call it `Zep`/`Graphiti` in the paper (it is the Graphiti engine, Zep's open core). Caveat to disclose: Graphiti has no built-in session manager, so we scope each benchmark conversation to its own Kuzu DB / `group_id` for a fair within-benchmark comparison.
 
 **Cited as related work, not built (cross-session / wrong-domain quadrant; would be strawmen run in-session):**
 - **Graphiti / Zep** — see the Tier-3 scoped entry above; cited for the tool-output harnesses, candidate baseline only for the convmem benchmarks.
@@ -310,7 +314,7 @@ The first two philosophies are lossy text compression — they are the *same kin
 2. **Mem0** — ✅ BUILT (fact-extraction store, in-memory Qdrant, Gemini), all 3 harnesses, verified live. The structured-store philosophy and the survey's sharpest evidence (names "tool outputs" memory, still fact-extracts it).
 3. **MemGPT paradigm** — the **Letta package is not vendorable** (Postgres-bound async path, 248-dep clash). Thin paper-faithful re-implementation (route A) when we want the agent-controlled-paging philosophy, exactly as we did for ReSum.
 
-The live set now spans four working-memory philosophies (truncation · summarization · system-controlled blocks · structured store) plus ours; only agent-controlled paging (MemGPT re-impl) remains. None was a blind build — same discipline that caught the unfaithful ReSum, the Letta Postgres trap, and the Mem0 Qdrant file-lock.
+The live set spans four working-memory philosophies (truncation · summarization · system-controlled blocks · structured store) plus ours on the tool-output harnesses; **Zep/Graphiti (temporal knowledge graph)** is spike-GREEN and gets built for the **conversational-memory harness (§9.4b)** only; only **agent-controlled paging** (MemGPT re-impl) remains unbuilt. None was a blind build — same discipline that caught the unfaithful ReSum, the Letta Postgres trap, the Mem0 Qdrant file-lock, and the Graphiti/Kuzu missing-FTS-index bug.
 
 ### 9.2 Ablation Variants
 
@@ -505,6 +509,34 @@ time, assemble context and answer with Gemini → **LLM-judge** the answer vs go
 (reuse `eval/compression.py`'s judge plumbing). Because every baseline already
 implements the same interface, this harness is mostly a loader + a QA-judge loop.
 Run it in the consolidated pass once keys are wired.
+
+**How SessionGraph GENERALIZES to non-tool conversational memory (and why it still
+wins).** This is the crux — we must *prove results here*, not hand-wave. The point
+to make precisely: SessionGraph's design **degrades gracefully** to the no-artifact
+case rather than being inapplicable.
+- On purely conversational data there are no tool outputs, so the **Tier-3
+  artifact node is dormant** and SessionGraph operates as a **two-tier** system:
+  **TopicCluster (Tier-1) → TurnNode (Tier-2)**. Each dialogue turn becomes a
+  TurnNode; the dynamic clusterer groups turns by topic; `draw()` does the same
+  recency-gate → cluster-route → turn-select cascade, just with no fragmenter step.
+- So the claim on LongMemEval/LoCoMo is narrower and honest: **budget-bounded,
+  topic-clustered, reasoned turn retrieval beats flat summarisation (LangMem/ReSum),
+  truncation (Recent History), naive fact stores (Mem0), and block memory
+  (LlamaIndex) at equal token budget** — i.e. the *retrieval-quality* half of our
+  contribution holds even without artifacts. The artifact tier is what adds the
+  *extra* win on tool-output benchmarks; we say exactly that.
+- **What we do NOT claim:** we do not claim the artifact tier helps where there are
+  no artifacts. The convmem tables carry an explicit note that Tier-3 is inactive,
+  and the headline artifact results stay on AppWorld/CoSQL/τ/ToolTurnBench.
+- *Risk to flag:* if SessionGraph only *ties* the best conversational baseline at
+  equal budget here, that is still a fine result (it shows no regression off our
+  home turf) — but the win we expect is **token-efficiency at equal accuracy**
+  (the multi-session histories are long; clustered retrieval should need fewer
+  tokens than full-history and lose less than summarisation). Report accuracy *and*
+  tokens, like everywhere else. An ablation "SessionGraph two-tier vs full three-
+  tier" is moot here (no artifacts) — instead the relevant ablation is **w/ vs w/o
+  clustering** (Tier-1), which directly tests whether topic structure helps
+  multi-session recall.
 
 ---
 
