@@ -33,6 +33,22 @@ def langmem_available() -> bool:
         return False
 
 
+def _lc_text(m) -> str:
+    """Plain text of a LangChain message (handles Gemini-3 content-block lists)."""
+    c = getattr(m, "content", m)
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        parts = []
+        for blk in c:
+            if isinstance(blk, dict) and blk.get("type") == "text":
+                parts.append(blk.get("text", ""))
+            elif isinstance(blk, str):
+                parts.append(blk)
+        return "\n".join(parts)
+    return str(c)
+
+
 def _summary_text(running_summary) -> str:
     """Extract plain text from a langmem RunningSummary (its .summary may be a
     string or a list of content blocks, e.g. Gemini-3 thinking output)."""
@@ -89,6 +105,20 @@ class LangMemSummarizer:
 
     def summary_text(self) -> str:
         return _summary_text(self.running_summary)
+
+    def summarize_to_text(self, messages: List[Any]) -> str:
+        """Run LangMem over ``messages`` and flatten the result to a plain-text
+        context block. This is the harness-agnostic entry point: a harness whose
+        history is NOT a chat stream (CoSQL triples, AppWorld REPL steps) maps its
+        turns to {role, content} dicts and gets back the compressed context as a
+        string, exactly like every other baseline's ``context()``."""
+        out = self.summarize(messages)
+        lines = []
+        for m in out:
+            txt = _lc_text(m)
+            if txt.strip():
+                lines.append(txt)
+        return "\n\n".join(lines)
 
     @staticmethod
     def _to_lc(m):

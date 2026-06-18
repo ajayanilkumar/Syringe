@@ -195,6 +195,45 @@ class RecentHistoryContext(ContextManager):
         self._steps.append((code, output))
 
 
+class LangMemContext(ContextManager):
+    """LangMem baseline for AppWorld, run as its own pass.
+
+    AppWorld's history is (code, output) REPL steps; LangMem is message-native, so
+    we map each step to a (user, assistant) pair — user = the code that ran,
+    assistant = its output — and let the REAL ``langmem.summarize_messages``
+    compress the stream into ``[running_summary] + recent_verbatim``, flattened to
+    a string. A separate run compared to Syringe on the same metrics."""
+
+    name = "langmem"
+
+    def __init__(self, model_name: str = "gemini-3.1-flash-lite",
+                 max_tokens: int = 6000):
+        self._model_name = model_name
+        self._max_tokens = max_tokens
+
+    def reset(self, task_prompt: str):
+        from ..memory_baselines import LangMemSummarizer
+        self._task_prompt = task_prompt
+        self._summarizer = LangMemSummarizer(model_name=self._model_name,
+                                             max_tokens=self._max_tokens)
+        self._steps: List[Tuple[str, str]] = []
+
+    def _messages(self):
+        msgs = []
+        for code, out in self._steps:
+            msgs.append({"role": "user", "content": f"Code:\n{code}"})
+            msgs.append({"role": "assistant", "content": f"Output:\n{out[:4000]}"})
+        return msgs
+
+    def context(self) -> str:
+        if not self._steps:
+            return ""
+        return self._summarizer.summarize_to_text(self._messages())
+
+    def record(self, code: str, output: str):
+        self._steps.append((code, output))
+
+
 class ReSumContext(ContextManager):
     """ReSum baseline (Wu et al., 2026) for AppWorld: append REPL steps until the
     rendered history exceeds ``summary_trigger_tokens``, then summarize the FULL

@@ -121,6 +121,34 @@ def test_resum_and_recent_history_appworld():
     assert rs._summary != "" and rs._steps == []
 
 
+# --- LangMem-everywhere adapters (structural; no LLM call) ---
+
+def test_langmem_cosql_maps_turns_to_message_pairs():
+    from syringe.eval.cosql.agent import LangMemCoSQLContext
+    cm = LangMemCoSQLContext.__new__(LangMemCoSQLContext)  # skip LLM construction
+    cm._turns = [("how many cars?", "SELECT count(*) FROM cars", [(42,)])]
+    msgs = cm._messages()
+    assert [m["role"] for m in msgs] == ["user", "assistant"]
+    assert "how many cars?" in msgs[0]["content"]
+    assert "SELECT count(*)" in msgs[1]["content"]
+    assert "42" in msgs[1]["content"]          # result rows carried into assistant turn
+    # empty history -> empty context (no spurious LLM call)
+    cm._turns = []
+    assert cm.context("q") == ""
+
+
+def test_langmem_appworld_maps_steps_to_message_pairs():
+    from syringe.eval.appworld.agent import LangMemContext
+    cm = LangMemContext.__new__(LangMemContext)
+    cm._steps = [("print(api.list_orders())", "['W123', 'W456']")]
+    msgs = cm._messages()
+    assert [m["role"] for m in msgs] == ["user", "assistant"]
+    assert "api.list_orders()" in msgs[0]["content"]
+    assert "W123" in msgs[1]["content"]
+    cm._steps = []
+    assert cm.context() == ""
+
+
 # --- LangMem availability (skipped if not installed) ---
 
 def test_langmem_available_or_skips():

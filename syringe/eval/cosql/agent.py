@@ -162,6 +162,48 @@ class RecentHistoryCoSQLContext(CoSQLContext):
         self._turns.append((question, sql, rows))
 
 
+class LangMemCoSQLContext(CoSQLContext):
+    """LangMem baseline for CoSQL, run as its own pass.
+
+    LangMem is message-native, so we map each prior turn to a (user, assistant)
+    message pair — user = the question, assistant = the SQL it ran and the result
+    it returned — then let the REAL ``langmem.summarize_messages`` compress the
+    stream into ``[running_summary] + recent_verbatim`` and flatten that to a
+    prior-turns string. This is a separate run compared head-to-head with Syringe
+    on the same metrics; it does not need a shared per-turn API."""
+
+    name = "langmem"
+
+    def __init__(self, model_name: str = "gemini-3.1-flash-lite",
+                 max_tokens: int = 3000):
+        self._model_name = model_name
+        self._max_tokens = max_tokens
+
+    def reset(self, database_id, cosql_dir):
+        from ..memory_baselines import LangMemSummarizer
+        self._summarizer = LangMemSummarizer(model_name=self._model_name,
+                                             max_tokens=self._max_tokens)
+        self._turns: List[tuple] = []
+
+    def _messages(self):
+        msgs = []
+        for q, sql, rows in self._turns:
+            msgs.append({"role": "user", "content": q})
+            ans = f"SQL: {sql}"
+            if isinstance(rows, (list, tuple)):
+                ans += f"\nResult: {str(rows[:3])[:200]} ({len(rows)} rows)"
+            msgs.append({"role": "assistant", "content": ans})
+        return msgs
+
+    def context(self, question):
+        if not self._turns:
+            return ""
+        return self._summarizer.summarize_to_text(self._messages())
+
+    def record(self, question, sql, rows):
+        self._turns.append((question, sql, rows))
+
+
 class ReSumCoSQLContext(CoSQLContext):
     """ReSum baseline (Wu et al., 2026) for CoSQL: append prior turns until the
     rendered block exceeds ``summary_trigger_tokens``, then summarize the FULL
