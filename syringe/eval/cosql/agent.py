@@ -104,30 +104,26 @@ class SyringeCoSQLContext(CoSQLContext):
     def __init__(self, embedding_model: EmbeddingModel,
                  config: Optional[SyringeConfig] = None,
                  llm: Optional[LLMInterface] = None,
-                 retrieval_llm: Optional[LLMInterface] = None):
+                 retrieval_llm: Optional[LLMInterface] = None,
+                 summary_llm: Optional[LLMInterface] = None,
+                 reasoning_llm: Optional[LLMInterface] = None):
         self._embedding_model = embedding_model
-        # The compact view drops the cluster-summary section, so don't waste
-        # budget assembling it — reallocate to referenced turns/artifacts (the
-        # prior queries the next SQL turn actually needs).
+        # generate_summaries=True: the cluster ROUTER reads cluster summaries to
+        # route, so good (light-model) summaries matter for correct retrieval.
         self._config = config or SyringeConfig(
-            context_budget=3000, generate_summaries=False,
-            budget_allocation={
-                "cluster_summaries": 0.0,
-                "recent_context": 0.30,
-                "referenced_turns": 0.40,
-                "referenced_artifacts": 0.30,
-            },
+            context_budget=3000, generate_summaries=True,
         )
         self._llm = llm
-        # v3 cascade reasoning LLM; defaults to the generation LLM so notebooks
-        # that already pass a Gemini llm exercise the cascade with no extra wiring.
-        self._retrieval_llm = retrieval_llm or llm
+        # Two-tier cascade LLMs. Back-compat: retrieval_llm or llm seeds both.
+        self._summary_llm = summary_llm or retrieval_llm or llm
+        self._reasoning_llm = reasoning_llm or retrieval_llm or llm
 
     def reset(self, database_id, cosql_dir):
         self.sg = Syringe(protocol=CoSQLProtocol(),
                           embedding_model=self._embedding_model,
                           config=self._config, llm=self._llm,
-                          retrieval_llm=self._retrieval_llm)
+                          summary_llm=self._summary_llm,
+                          reasoning_llm=self._reasoning_llm)
 
     def context(self, question):
         # Compact view: lean prior-queries/result-shape block, no chat-prose

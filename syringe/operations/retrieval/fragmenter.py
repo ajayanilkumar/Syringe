@@ -66,7 +66,7 @@ def run_fragmenter(query: str, turn_ids: List[int],
         for a in arts
     )
     prompt = _PROMPT.format(artifacts=rendered, query=query)
-    decision = syringe.retrieval_llm.generate_structured(
+    decision = syringe.reasoning_llm.generate_structured(
         prompt, ArtifactFragmentDecision, max_tokens=cfg.retrieval_max_tokens)
 
     valid = {a.artifact_id for a in arts}

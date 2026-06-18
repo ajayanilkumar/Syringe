@@ -33,7 +33,13 @@ class SyringeConfig:
 
     # Models (interpreted by the chosen provider)
     embedding_model: str = "gemini-embedding-001"
-    summary_model: str = "gemini-2.5-flash"
+    # Two-tier LLM routing (v3): a LIGHT model handles summaries + cheap "which
+    # bucket / is-it-present" decisions (recency gate, cluster routing &
+    # assignment); a REASONING model handles "what exactly to pick and why"
+    # (turn selection, artifact fragmenting). Names are documentation; the actual
+    # model objects are passed to Syringe(summary_llm=, reasoning_llm=).
+    summary_model: str = "gemini-3.1-flash-lite"     # light
+    reasoning_model: str = "gemini-3.5-flash"        # reasoning
 
     # Artifact storage
     max_artifact_size_bytes: int = 50_000_000

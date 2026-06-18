@@ -110,15 +110,19 @@ class SyringeTauContext(TauContextManager):
                  config: Optional[SyringeConfig] = None,
                  llm: Optional[LLMInterface] = None,
                  recent_token_budget: Optional[int] = None,
-                 retrieval_llm: Optional[LLMInterface] = None):
+                 retrieval_llm: Optional[LLMInterface] = None,
+                 summary_llm: Optional[LLMInterface] = None,
+                 reasoning_llm: Optional[LLMInterface] = None):
         self._embedding_model = embedding_model
+        # Summaries on so the cluster router routes on real (light) summaries.
         self._config = config or SyringeConfig(context_budget=4000,
-                                               generate_summaries=False)
+                                               generate_summaries=True)
         self._llm = llm
-        # v3 cascade reasoning LLM. tau-bench's agent runs on litellm (not a
-        # GeminiLLM object), so this must be passed explicitly for the cascade
-        # to use Gemini; otherwise it falls back to the extractive LLM.
-        self._retrieval_llm = retrieval_llm or llm
+        # Two-tier cascade LLMs. tau-bench's agent runs on litellm (not a
+        # GeminiLLM object), so these must be passed for the cascade to use
+        # Gemini; otherwise it falls back to the extractive LLM.
+        self._summary_llm = summary_llm or retrieval_llm or llm
+        self._reasoning_llm = reasoning_llm or retrieval_llm or llm
         # Default: ~40% of the context budget stays as verbatim recent messages.
         self._recent_token_budget = (
             recent_token_budget if recent_token_budget is not None
@@ -130,7 +134,8 @@ class SyringeTauContext(TauContextManager):
         self.sg = Syringe(protocol=TauBenchProtocol(),
                           embedding_model=self._embedding_model,
                           config=self._config, llm=self._llm,
-                          retrieval_llm=self._retrieval_llm)
+                          summary_llm=self._summary_llm,
+                          reasoning_llm=self._reasoning_llm)
         self._last_user = first_user_obs
         # Raw threaded message list (after the system msg), kept for fidelity.
         self._history: List[Dict[str, Any]] = [

@@ -49,7 +49,7 @@ def run_cluster_router(query: str, query_embedding: np.ndarray,
         for c in cands
     )
     prompt = _PROMPT.format(clusters=rendered, query=query)
-    decision = syringe.retrieval_llm.generate_structured(
+    decision = syringe.summary_llm.generate_structured(
         prompt, ClusterRouteDecision, max_tokens=cfg.retrieval_max_tokens)
     # keep only ids that actually exist (LLM hallucination guard)
     valid = {c.cluster_id for c in cands}

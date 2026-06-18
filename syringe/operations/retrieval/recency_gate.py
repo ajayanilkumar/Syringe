@@ -57,5 +57,5 @@ def run_recency_gate(query: str, syringe: "Syringe") -> RecencyDecision:
         return RecencyDecision(needs_memory=False, sufficient_in_recent=False,
                                recent_turn_ids=[], reasoning="No prior turns.")
     prompt = _PROMPT.format(recent="\n".join(recent_lines), query=query)
-    return syringe.retrieval_llm.generate_structured(
+    return syringe.summary_llm.generate_structured(
         prompt, RecencyDecision, max_tokens=cfg.retrieval_max_tokens)

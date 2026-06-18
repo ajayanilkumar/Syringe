@@ -65,7 +65,7 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
             + (f" | result: {t.agent_response[:100]}" if t.agent_response else "")
         )
     prompt = _PROMPT.format(turns="\n".join(rendered), query=query)
-    decision = syringe.retrieval_llm.generate_structured(
+    decision = syringe.reasoning_llm.generate_structured(
         prompt, TurnSelectionDecision, max_tokens=cfg.retrieval_max_tokens)
     valid = {t.turn_id for t in cands}
     decision.selections = [s for s in decision.selections if s.turn_id in valid]

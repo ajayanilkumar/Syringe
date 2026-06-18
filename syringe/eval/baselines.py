@@ -188,12 +188,16 @@ class SyringeStrategy(ContextStrategy):
         config: Optional[SyringeConfig] = None,
         llm: Optional[LLMInterface] = None,
         retrieval_llm: Optional[LLMInterface] = None,
+        summary_llm: Optional[LLMInterface] = None,
+        reasoning_llm: Optional[LLMInterface] = None,
     ):
         self._protocol = protocol
         self._embedding_model = embedding_model
         self._config = config
         self._llm = llm
         self._retrieval_llm = retrieval_llm
+        self._summary_llm = summary_llm
+        self._reasoning_llm = reasoning_llm
         self.reset()
 
     def reset(self):
@@ -203,6 +207,8 @@ class SyringeStrategy(ContextStrategy):
             config=self._config,
             llm=self._llm,
             retrieval_llm=self._retrieval_llm,
+            summary_llm=self._summary_llm,
+            reasoning_llm=self._reasoning_llm,
         )
         # Map benchmark output_ref -> the artifact_id Syringe assigned.
         self._ref_to_artifact: dict = {}

@@ -48,7 +48,7 @@ def decide_cluster_assignment(user_query: str, embedding: np.ndarray,
         f"[{c.cluster_id}] {c.label}: {c.summary or '(no summary)'}" for c in cands
     )
     prompt = _PROMPT.format(clusters=rendered, turn=user_query)
-    decision = syringe.retrieval_llm.generate_structured(
+    decision = syringe.summary_llm.generate_structured(
         prompt, ClusterAssignmentDecision, max_tokens=cfg.retrieval_max_tokens)
     valid = {c.cluster_id for c in cands}
     if decision.cluster_id not in valid:

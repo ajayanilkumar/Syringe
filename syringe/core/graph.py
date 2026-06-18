@@ -17,8 +17,6 @@ import numpy as np
 from ..embeddings.base import EmbeddingModel
 from ..llm.base import LLMInterface
 from ..llm.extractive import ExtractiveLLM
-from ..operations.assembly import ContextAssembler
-from ..operations.reference import ReferenceDetector
 from ..operations.summarization import Summarizer
 from ..protocols.base import Protocol
 from ..utils.similarity import cosine_similarity
@@ -28,7 +26,6 @@ from .edges import Edge, EdgeType
 from .types import (
     ArtifactNode,
     Dose,
-    Reference,
     ToolCallRecord,
     TopicCluster,
     TurnNode,
@@ -42,15 +39,29 @@ class Syringe:
         embedding_model: EmbeddingModel,
         config: Optional[SyringeConfig] = None,
         llm: Optional[LLMInterface] = None,
+        summary_llm: Optional[LLMInterface] = None,
+        reasoning_llm: Optional[LLMInterface] = None,
         retrieval_llm: Optional[LLMInterface] = None,
     ):
+        """Two-tier LLM routing (v3):
+
+        - ``summary_llm`` (light): turn/cluster summaries + cheap cascade
+          decisions (recency gate, cluster routing & assignment).
+        - ``reasoning_llm`` (heavier): turn selection + artifact fragmenting.
+
+        Back-compat: ``llm`` seeds both tiers if the specific ones aren't given;
+        ``retrieval_llm`` is an alias that seeds both cascade tiers.
+        """
         self.protocol = protocol
         self.embedding_model = embedding_model
         self.config = config or SyringeConfig()
-        self.llm = llm or ExtractiveLLM()
-        # The cascade's reasoning LLM. Defaults to the summary LLM; structured
-        # output (Gemini response_schema) is used when available.
-        self.retrieval_llm = retrieval_llm or self.llm
+
+        base = llm or ExtractiveLLM()
+        self.llm = base
+        self.summary_llm = summary_llm or retrieval_llm or base
+        self.reasoning_llm = reasoning_llm or retrieval_llm or base
+        # Back-compat attribute used by older call sites/tests.
+        self.retrieval_llm = self.reasoning_llm
 
         self.turns: Dict[int, TurnNode] = {}
         self.artifacts: Dict[str, ArtifactNode] = {}
@@ -61,10 +72,8 @@ class Syringe:
         # v3 smart-retrieval cascade (spec §6.3-NEW).
         from ..operations.retrieval import Retriever
         self.retriever = Retriever()
-        self.summarizer = Summarizer(self.llm, self.config)
-        # Retained for ablation/back-compat; not used by draw() in v3.
-        self.reference_detector = ReferenceDetector(self.config)
-        self.assembler = ContextAssembler(self.config)
+        # Summaries use the light tier.
+        self.summarizer = Summarizer(self.summary_llm, self.config)
 
     # ------------------------------------------------------------------ #
     # Public API
@@ -131,7 +140,6 @@ class Syringe:
         turn_id = self._next_turn_id()
 
         query_embedding = self.embedding_model.embed(user_query)
-        references = self.reference_detector.detect(user_query, query_embedding, self)
         cluster_id = self._assign_cluster(user_query, query_embedding)
 
         artifact_ids = self._store_artifacts(turn_id, tool_calls, tool_outputs)
@@ -149,8 +157,6 @@ class Syringe:
             artifact_ids=artifact_ids,
             agent_response=agent_response,
             turn_summary=turn_summary,
-            references=[r.turn_id for r in references if r.turn_id is not None],
-            referenced_artifact_ids=[r.artifact_id for r in references if r.artifact_id is not None],
             cluster_id=cluster_id,
             token_count=count_tokens(user_query + agent_response),
         )
@@ -166,7 +172,7 @@ class Syringe:
         else:
             cluster.summary = self._extractive_cluster_summary(cluster)
 
-        self._wire_edges(turn_id, cluster_id, artifact_ids, references)
+        self._wire_edges(turn_id, cluster_id, artifact_ids)
 
         if self.config.use_clustering and turn_id % self.config.maintenance_interval == 0:
             self._maintain_clusters()
@@ -279,17 +285,13 @@ class Syringe:
         turn_summaries = [self.turns[tid].turn_summary for tid in cluster.turn_ids if tid in self.turns]
         return " ".join(turn_summaries)[:600]
 
-    def _wire_edges(self, turn_id, cluster_id, artifact_ids, references: List[Reference]):
+    def _wire_edges(self, turn_id, cluster_id, artifact_ids):
+        # Structural edges only. v3 retrieval is decided at draw() time by the
+        # cascade, so we no longer precompute reference edges at ingest. (Lineage
+        # / ARTIFACT_DERIVED_FROM edges are created in _store_artifacts.)
         self.edges.append(Edge(cluster_id, str(turn_id), EdgeType.CLUSTER_CONTAINS_TURN))
         for aid in artifact_ids:
             self.edges.append(Edge(str(turn_id), aid, EdgeType.TURN_PRODUCED_ARTIFACT))
-        for ref in references:
-            if ref.turn_id is not None:
-                self.edges.append(Edge(str(turn_id), str(ref.turn_id),
-                                       EdgeType.TURN_REFERENCES_TURN, weight=ref.score))
-            if ref.artifact_id is not None:
-                self.edges.append(Edge(str(turn_id), ref.artifact_id,
-                                       EdgeType.TURN_REFERENCES_ARTIFACT, weight=ref.score))
 
     # ------------------------------------------------------------------ #
     # Clustering
