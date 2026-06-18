@@ -86,9 +86,14 @@ class AppWorldProtocol(Protocol):
         prefix = ("\n".join(head) + "\n") if head else ""
         return prefix + text[:char_budget]
 
-    def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
-        from ...utils.json_fragment import fragment_json_output
-        return fragment_json_output(artifact.raw_content, fragment_spec)
+    def fragment(self, artifact: ArtifactNode, form: str = "full",
+                 fragment_spec=None) -> str:
+        # form='slice' selects JSON fields/records; other forms render the output
+        # (recall-first -- the agent often needs the full tool result downstream).
+        if form == "slice" and fragment_spec:
+            from ...utils.json_fragment import fragment_json_output
+            return fragment_json_output(artifact.raw_content, fragment_spec)
+        return self.render_artifact_for_context(artifact)
 
     def extract_entities(self, text: str) -> Set[str]:
         ents: Set[str] = set()

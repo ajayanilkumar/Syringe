@@ -78,6 +78,17 @@ class Retriever:
         # --- Layer 3: artifact fragmenter ---
         self._maybe_fragments(mem, query, selected_ids, syringe)
 
+        # --- Completeness check (recall safety): back-fill missing turns + their
+        #     artifacts. Runs last so it sees the full assembled context. ---
+        if getattr(syringe.config, "completeness_check", True):
+            from .completeness import run_completeness_check
+            before = {it.source_turn_id for it in mem.items}
+            run_completeness_check(query, mem, syringe)
+            new_ids = [it.source_turn_id for it in mem.items
+                       if it.source_turn_id not in before and it.source_turn_id is not None]
+            if new_ids:
+                self._maybe_fragments(mem, query, new_ids, syringe)
+
         mem.used_memory = not mem.is_empty()
         return mem
 

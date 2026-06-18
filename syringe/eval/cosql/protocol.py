@@ -67,22 +67,46 @@ class CoSQLProtocol(Protocol):
         # Same lean representation in-context: query first, result shape only.
         return self.compact_representation(artifact, max_tokens)
 
-    def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
-        """For SQL artifacts, the relevant fragment is almost always the QUERY
-        (so a follow-up can reference/modify it). Result rows are returned only
-        when the spec explicitly asks for them."""
-        from ...utils import fragment_spec as fs  # noqa
+    def fragment_preview(self, artifact: ArtifactNode, max_chars: int = 600) -> str:
+        # Show BOTH forms exist so the fragmenter can pick query vs result.
         c = artifact.raw_content or {}
         sql = " ".join(str(c.get("sql", "")).split())
-        out = f"SQL: {sql}"
-        rng = fs.parse_rows(fragment_spec)
         rows = c.get("rows")
-        if rng and isinstance(rows, (list, tuple)):
-            lo, hi = rng
-            out += f"\nResult rows {lo}-{hi}: {rows[lo:hi+1]}"
-        elif "result" in fragment_spec.lower() and isinstance(rows, (list, tuple)):
-            out += f"\nResult ({len(rows)} rows): {str(rows[:5])[:300]}"
-        return out
+        parts = [f"query: {sql[:200]}"]
+        if isinstance(rows, (list, tuple)):
+            parts.append(f"result: {len(rows)} rows, sample {str(rows[:2])[:150]}")
+        return " | ".join(parts)
+
+    def fragment(self, artifact: ArtifactNode, form: str = "full",
+                 fragment_spec=None) -> str:
+        """Render a SQL artifact in the chosen FORM. The KEY fix: 'result'/'both'
+        inject the actual rows (needed for "show that answer again" callbacks),
+        not just the query."""
+        c = artifact.raw_content or {}
+        sql = " ".join(str(c.get("sql", "")).split())
+        rows = c.get("rows")
+        n = len(rows) if isinstance(rows, (list, tuple)) else 0
+
+        def result_block(limit=20):
+            if not isinstance(rows, (list, tuple)):
+                return ""
+            shown = rows[:limit]
+            more = f" (+{n - len(shown)} more rows)" if n > len(shown) else ""
+            return f"Result ({n} rows): {shown}{more}"
+
+        if form == "query":
+            return f"SQL: {sql}"
+        if form == "result":
+            return result_block() or f"SQL: {sql}"
+        if form == "slice" and fragment_spec:
+            from ...utils import fragment_spec as fs
+            rng = fs.parse_rows(fragment_spec)
+            if rng and isinstance(rows, (list, tuple)):
+                lo, hi = rng
+                return f"SQL: {sql}\nResult rows {lo}-{hi}: {rows[lo:hi+1]}"
+            return f"SQL: {sql}\n{result_block()}"
+        # 'both' or 'full' (default, recall-first): query + result rows
+        return f"SQL: {sql}\n{result_block()}"
 
     def extract_entities(self, text: str) -> Set[str]:
         # data-ish identifiers from the user utterance + any SQL fragments

@@ -27,8 +27,11 @@ CURRENT QUERY:
 {query}
 
 Decide which cluster id(s) the agent must retrieve from to handle this query. \
-Return an empty list if the query starts a genuinely new/unrelated topic that \
-needs none of the existing context. Include a brief reasoning."""
+PRIORITIZE RECALL: if a query could plausibly span or reference MULTIPLE topics, \
+include ALL of them — over-including a cluster is cheap, missing the one that \
+holds the referenced context causes failure. Return an empty list ONLY if the \
+query clearly starts a new/unrelated topic needing none of the existing context. \
+Include a brief reasoning."""
 
 
 def run_cluster_router(query: str, query_embedding: np.ndarray,

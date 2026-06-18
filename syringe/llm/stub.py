@@ -68,6 +68,9 @@ class StubRetrievalLLM(LLMInterface):
                            for a in ids])
         if schema is ClusterAssignmentDecision:
             return self._assign_cluster_stub(prompt)
+        if schema.__name__ == "CompletenessCheck":
+            # deterministic: assume the cascade's selection was complete
+            return schema(complete=True, missing_turn_ids=[], reasoning="stub")
         # default: empty instance
         from .base import _empty_instance
         return _empty_instance(schema)

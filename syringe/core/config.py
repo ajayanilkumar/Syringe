@@ -57,6 +57,7 @@ class SyringeConfig:
     enable_fragmenting: bool = True    # Layer 3 fragment extraction (else whole-artifact)
     fragment_max_tokens: int = 600     # cap per rendered artifact fragment
     llm_cluster_assignment: bool = True  # write-path: LLM decides cluster join (else cosine)
+    completeness_check: bool = True      # final recall-safety pass: back-fill missing turns
 
     # Ablation toggles (all True = full system). Used for the ablation study.
     use_clustering: bool = True          # Tier 1: topical clustering

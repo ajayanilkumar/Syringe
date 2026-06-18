@@ -97,7 +97,7 @@ def test_dataframe_fragment_columns():
     df = pd.DataFrame({"region": ["W", "E"], "revenue": [1, 2], "churn": [0, 1]})
     art = ArtifactNode("a1", 0, "sql_executor", {}, ArtifactType.DATAFRAME, df,
                        schema={"columns": list(df.columns)})
-    out = p.fragment(art, "columns region,churn")
+    out = p.fragment(art, form="slice", fragment_spec="columns region,churn")
     assert "region" in out and "churn" in out and "revenue" not in out.split("\n")[1]
 
 
@@ -107,5 +107,5 @@ def test_dataframe_fragment_rows():
     df = pd.DataFrame({"x": list(range(20))})
     art = ArtifactNode("a1", 0, "sql_executor", {}, ArtifactType.DATAFRAME, df,
                        schema={"columns": ["x"]})
-    out = p.fragment(art, "rows 0-2")
+    out = p.fragment(art, form="slice", fragment_spec="rows 0-2")
     assert "3 rows" in out

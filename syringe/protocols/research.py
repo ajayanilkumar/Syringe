@@ -75,11 +75,15 @@ class ResearchProtocol(Protocol):
             body = str(content)[:char_budget]
         return f"{base}\n\nExcerpts:\n{body[:char_budget]}"
 
-    def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
-        """Select specific documents (by title match or index) or a char window."""
+    def fragment(self, artifact: ArtifactNode, form: str = "full",
+                 fragment_spec=None) -> str:
+        """Documents. form='slice' selects specific docs/passage via spec; other
+        forms (recall-first) render the documents."""
         from ..utils import fragment_spec as fs
 
         content = artifact.raw_content
+        if form != "slice" or not fragment_spec:
+            return self.render_artifact_for_context(artifact)
         spec_low = fragment_spec.lower()
 
         if isinstance(content, (list, tuple)):

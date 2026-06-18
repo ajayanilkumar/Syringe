@@ -79,13 +79,19 @@ class SoftwareEngineeringProtocol(Protocol):
         parts.append(text[:char_budget])
         return "\n".join(parts)
 
-    def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
-        """Extract a function, a line range, or the test summary from code output."""
+    def fragment(self, artifact: ArtifactNode, form: str = "full",
+                 fragment_spec=None) -> str:
+        """Code/test output. form='slice' extracts a function/line-range/summary
+        via fragment_spec; other forms (recall-first) render the whole output."""
         from ..utils import fragment_spec as fs
 
         text = artifact.raw_content if isinstance(artifact.raw_content, str) else str(artifact.raw_content)
         path = (artifact.schema or {}).get("path")
         head = f"{artifact.tool_name}" + (f" [{path}]" if path else "")
+
+        if form != "slice" or not fragment_spec:
+            return self.render_artifact_for_context(artifact)
+        fragment_spec = fragment_spec or ""
 
         # test summary
         if "test" in fragment_spec.lower() and (artifact.schema or {}).get("test_summary"):

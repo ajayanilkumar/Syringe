@@ -15,10 +15,9 @@ from ...schemas import ArtifactFragment, ArtifactFragmentDecision
 if TYPE_CHECKING:
     from ...core.graph import Syringe
 
-_PROMPT = """The agent may need data produced by earlier tool calls. Below are \
-the available artifacts (tool outputs) with a compact preview. For EACH, decide \
-whether it is needed for the CURRENT query, and if so specify ONLY the relevant \
-fragment — not the whole output.
+_PROMPT = """You are assembling the working memory an agent needs to handle the \
+CURRENT query. Below are artifacts (tool outputs) produced by earlier turns, each \
+with a preview showing what FORMS are available (e.g. a query/code AND a result).
 
 ARTIFACTS:
 {artifacts}
@@ -26,14 +25,23 @@ ARTIFACTS:
 CURRENT QUERY:
 {query}
 
-For each artifact:
-- include: whether the agent needs it.
-- fragment_spec: a precise, executable description of the relevant slice, e.g. \
-"rows 0-4", "columns region,revenue", "function parse_config", "first 200 chars". \
-Leave empty to include the whole (small) artifact.
-- reasoning: why included/excluded and why this fragment.
-Only return entries for artifacts you considered; omit irrelevant ones or mark \
-include=false."""
+For each artifact decide:
+- include: does the agent plausibly need it? PRIORITIZE RECALL — the agent \
+depends on having everything it needs and can ignore extra context, but MISSING \
+context causes failure. When in doubt, INCLUDE.
+- form: what form of the artifact the query needs —
+    'full'   = the whole artifact (the safe default when unsure),
+    'query'  = just the producing query/code (to modify or reference it),
+    'result' = just the output data/rows (to recall or reuse an answer/value),
+    'both'   = query + result,
+    'slice'  = a specific sub-part you name in fragment_spec.
+  Choose 'result' or 'both' when the query asks to RECALL/REUSE a value or answer \
+("show that again", "use the count from before", "what was X"). Choose 'query' \
+when it asks to MODIFY/RE-RUN a query. Prefer a RICHER form when uncertain.
+- fragment_spec: only for form='slice' (e.g. 'rows 0-4', 'columns a,b', \
+'function f', 'fields id,status').
+- reasoning: why included and why this form.
+Mark clearly-irrelevant artifacts include=false. Err toward inclusion."""
 
 
 def _candidate_artifacts(turn_ids: List[int], syringe: "Syringe"):
@@ -60,9 +68,10 @@ def run_fragmenter(query: str, turn_ids: List[int],
     if not arts:
         return ArtifactFragmentDecision(fragments=[])
 
+    # Rich preview so the LLM can see what FORMS are available (query AND result).
     rendered = "\n".join(
-        f"[{a.artifact_id}] type={a.artifact_type.value} from turn {a.turn_id}: "
-        f"{a.compact_repr[:300]}"
+        f"[{a.artifact_id}] type={a.artifact_type.value} from turn {a.turn_id}:\n"
+        f"{syringe.protocol.fragment_preview(a)}"
         for a in arts
     )
     prompt = _PROMPT.format(artifacts=rendered, query=query)
@@ -74,16 +83,16 @@ def run_fragmenter(query: str, turn_ids: List[int],
     for frag in decision.fragments:
         if frag.artifact_id not in valid or not frag.include:
             continue
-        # Execute the fragment spec against the real artifact via the protocol
-        # (the LLM selects; the protocol extracts -> faithful data).
+        # The LLM chose a FORM; the protocol renders it faithfully (recall-first:
+        # on any error, fall back to the whole artifact rather than dropping it).
         art = syringe.artifacts[frag.artifact_id]
-        if cfg.enable_fragmenting and frag.fragment_spec:
-            try:
-                frag.rendered_fragment = syringe.protocol.fragment(art, frag.fragment_spec)
-            except Exception:
-                frag.rendered_fragment = syringe.protocol.render_artifact_for_context(
-                    art, max_tokens=cfg.fragment_max_tokens)
-        else:
+        form = (frag.form or "full").lower()
+        if not cfg.enable_fragmenting:
+            form = "full"
+        try:
+            frag.rendered_fragment = syringe.protocol.fragment(
+                art, form=form, fragment_spec=frag.fragment_spec)
+        except Exception:
             frag.rendered_fragment = syringe.protocol.render_artifact_for_context(
                 art, max_tokens=cfg.fragment_max_tokens)
         out.append(frag)

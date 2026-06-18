@@ -25,9 +25,11 @@ CANDIDATE TURNS:
 CURRENT QUERY:
 {query}
 
-Select only the turns whose content (queries, tool calls, or outputs) the current \
-query references or depends on. Be precise — do not select turns that are merely \
-on the same topic. Give a brief reasoning per selected turn."""
+Select the turns whose content (queries, tool calls, or outputs) the current \
+query references or depends on. PRIORITIZE RECALL: include any turn that is \
+plausibly referenced — the agent depends on having the right context and can \
+ignore a little extra, but a missed turn causes failure. When uncertain whether \
+a turn is needed, INCLUDE it. Give a brief reasoning per selected turn."""
 
 
 def _candidate_turn_ids(cluster_ids: List[str], syringe: "Syringe") -> List[int]:

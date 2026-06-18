@@ -43,16 +43,27 @@ class Protocol(ABC):
         """Detect parent artifact_ids this artifact was derived from."""
         return None
 
-    def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
-        """Return only the requested fragment of an artifact (spec §6.3-NEW L3).
+    def fragment_preview(self, artifact: ArtifactNode, max_chars: int = 600) -> str:
+        """A RICH preview of an artifact for the fragmenter LLM to choose a form.
 
-        ``fragment_spec`` is an LLM-proposed, protocol-executable description of
-        the relevant slice (e.g. "rows 0-4", "columns region,revenue",
-        "function parse_config", "first 200 chars"). The protocol *executes* it
-        against the real artifact so injected data is faithful (the LLM selects,
-        the protocol extracts).
+        Unlike ``compact_repr`` (which may be deliberately lean), this should
+        reveal what *forms* are available — e.g. that there is both a query AND a
+        result, the result shape, a small sample — so the LLM can pick the right
+        form. The actual injected content is produced by ``fragment`` once the
+        LLM chooses. Default: the in-context render, capped.
+        """
+        return self.render_artifact_for_context(artifact, max_tokens=max_chars // 4)[:max_chars]
 
-        Default: ignore the spec and render the whole artifact. Domain protocols
-        override this to do real sub-extraction.
+    def fragment(self, artifact: ArtifactNode, form: str = "full",
+                 fragment_spec: Optional[str] = None) -> str:
+        """Render the artifact in the FORM the cascade chose (spec §6.3-NEW L3).
+
+        ``form`` is one of: 'full', 'query', 'result', 'both', 'slice'. For
+        'slice', ``fragment_spec`` names the sub-part. The LLM chooses; the
+        protocol renders faithfully (it never trusts the LLM to reproduce data).
+
+        Default: render the whole artifact for any form (recall-first — when a
+        protocol doesn't distinguish forms, include everything). Domain protocols
+        override to honor query/result/slice distinctions.
         """
         return self.render_artifact_for_context(artifact)

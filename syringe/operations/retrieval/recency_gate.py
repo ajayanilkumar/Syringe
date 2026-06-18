@@ -25,14 +25,17 @@ RECENT TURNS:
 CURRENT QUERY:
 {query}
 
-Decide:
-- needs_memory: does answering this query require ANY context beyond the query \
-itself (i.e. any past turn or its tool output)? If the query is self-contained \
-(a fresh request, a new topic, or general knowledge), this is false.
-- sufficient_in_recent: if memory is needed, is ALL of it already present in the \
-recent turns above (so no deeper search is needed)?
-- recent_turn_ids: which of the shown recent turn ids are actually relevant.
-- reasoning: one or two sentences explaining the decision."""
+Decide (PRIORITIZE RECALL — when uncertain, retrieve; a missing-context failure
+is far worse than including a little extra):
+- needs_memory: does answering this query plausibly require ANY context beyond \
+the query itself (any past turn or tool output)? Only false when the query is \
+CLEARLY self-contained (a fresh unrelated request or general knowledge). If there \
+is any chance it references prior context, set true.
+- sufficient_in_recent: true ONLY if you are confident ALL needed context is in \
+the recent turns shown; if any needed context might be older, set false so the \
+deeper search runs.
+- recent_turn_ids: which of the shown recent turn ids are relevant.
+- reasoning: one or two sentences."""
 
 
 def _render_recent(syringe: "Syringe", k: int) -> List[str]:

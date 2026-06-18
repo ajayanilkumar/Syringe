@@ -90,35 +90,42 @@ class DataAnalyticsProtocol(Protocol):
             return "\n".join(parts)
         return self.compact_representation(artifact, max_tokens)
 
-    def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
-        """Extract the requested DataFrame slice (rows/columns) per the spec."""
+    def fragment(self, artifact: ArtifactNode, form: str = "full",
+                 fragment_spec=None) -> str:
+        """Render a DataFrame artifact in the chosen FORM. 'query' = the source
+        SQL; 'result'/'both'/'full' = the data (a slice if form='slice')."""
         from ..utils import fragment_spec as fs
 
         df = artifact.raw_content
+        src_query = artifact.tool_params.get("query")
+        if form == "query":
+            return f"Source query: {src_query}" if src_query else self.compact_representation(artifact)
         if artifact.artifact_type != ArtifactType.DATAFRAME or not hasattr(df, "shape"):
             return self.render_artifact_for_context(artifact)
 
         view = df
-        cols = fs.parse_columns(fragment_spec)
-        if cols:
-            keep = [c for c in cols if c in view.columns]
-            if keep:
-                view = view[keep]
-        rng = fs.parse_rows(fragment_spec)
-        if rng:
-            lo, hi = rng
-            view = view.iloc[max(0, lo): hi + 1]
-        else:
-            last = fs.parse_last_rows(fragment_spec)
-            if last:
-                view = view.tail(last)
+        if form == "slice" and fragment_spec:
+            cols = fs.parse_columns(fragment_spec)
+            if cols:
+                keep = [c for c in cols if c in view.columns]
+                if keep:
+                    view = view[keep]
+            rng = fs.parse_rows(fragment_spec)
+            if rng:
+                lo, hi = rng
+                view = view.iloc[max(0, lo): hi + 1]
             else:
-                # no explicit row selector -> cap to a small head to stay minimal
-                view = view.head(min(len(view), 10))
+                last = fs.parse_last_rows(fragment_spec)
+                if last:
+                    view = view.tail(last)
+        else:
+            # full / result / both: recall-first -> include the data (capped to a
+            # sane row count so huge frames don't blow the prompt).
+            view = view.head(min(len(view), 40))
 
-        header = f"DataFrame fragment ({view.shape[0]} rows x {view.shape[1]} cols)"
-        src = f"\nSource query: {artifact.tool_params['query']}" if "query" in artifact.tool_params else ""
-        return f"{header} [spec: {fragment_spec}]:\n{view.to_string()}{src}"
+        header = f"DataFrame ({view.shape[0]} rows x {view.shape[1]} cols)"
+        src = f"\nSource query: {src_query}" if (src_query and form in ("both", "full")) else ""
+        return f"{header}:\n{view.to_string()}{src}"
 
     def extract_entities(self, text: str) -> Set[str]:
         entities: Set[str] = set()

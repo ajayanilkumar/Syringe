@@ -55,17 +55,27 @@ class TurnSelectionDecision(BaseModel):
 
 
 class ArtifactFragment(BaseModel):
-    """Layer 3 — one artifact's fragment decision."""
+    """Layer 3 — one artifact's fragment decision (recall-first)."""
 
     artifact_id: str
-    include: bool = Field(..., description="Whether this artifact is needed at all.")
+    include: bool = Field(..., description="Whether this artifact is needed at all. "
+                          "When unsure, INCLUDE it — the agent depends on recall.")
+    form: str = Field(
+        default="full",
+        description="What FORM of the artifact the query needs: "
+                    "'full' (the whole artifact — safest default when unsure), "
+                    "'query' (just the producing code/SQL, to modify/reference), "
+                    "'result' (just the output data/rows, to recall an answer), "
+                    "'both' (code + result), or "
+                    "'slice' (a specific sub-part named in fragment_spec). "
+                    "Prefer a richer form when uncertain.")
     fragment_spec: Optional[str] = Field(
-        None, description="A protocol-executable spec for the relevant slice, "
-                          "e.g. 'rows 0-4', 'columns region,revenue', "
-                          "'function parse_config'. Null/empty = whole artifact.")
-    reasoning: str = Field(..., description="Why include (or exclude) and why this fragment.")
-    # Filled by the protocol after executing fragment_spec (NOT produced by the
-    # LLM). excluded from the response schema so JSON-mode output stays clean.
+        None, description="Only for form='slice': a protocol-executable spec for "
+                          "the sub-part, e.g. 'rows 0-4', 'columns region,revenue', "
+                          "'function parse_config', 'fields id,status'.")
+    reasoning: str = Field(..., description="Why include (or exclude) and why this form.")
+    # Filled by the protocol after rendering (NOT produced by the LLM). Excluded
+    # from the response schema so JSON-mode output stays clean.
     rendered_fragment: Optional[str] = Field(default=None, exclude=True)
 
 
@@ -81,6 +91,17 @@ class ClusterAssignmentDecision(BaseModel):
     cluster_id: Optional[str] = Field(
         None, description="Existing cluster id to join; null = start a new cluster.")
     reasoning: str = Field(..., description="Why join this cluster or start new.")
+
+
+class CompletenessCheck(BaseModel):
+    """Final recall-safety pass: is anything obviously missing from the assembled
+    context, given the query? Back-fills additional turns."""
+
+    complete: bool = Field(..., description="Is the assembled context sufficient?")
+    missing_turn_ids: List[int] = Field(
+        default_factory=list,
+        description="Additional past turn ids that should be added for completeness.")
+    reasoning: str = Field(..., description="What is missing and why (or why complete).")
 
 
 # --------------------------------------------------------------------------- #
