@@ -79,6 +79,38 @@ class SoftwareEngineeringProtocol(Protocol):
         parts.append(text[:char_budget])
         return "\n".join(parts)
 
+    def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
+        """Extract a function, a line range, or the test summary from code output."""
+        from ..utils import fragment_spec as fs
+
+        text = artifact.raw_content if isinstance(artifact.raw_content, str) else str(artifact.raw_content)
+        path = (artifact.schema or {}).get("path")
+        head = f"{artifact.tool_name}" + (f" [{path}]" if path else "")
+
+        # test summary
+        if "test" in fragment_spec.lower() and (artifact.schema or {}).get("test_summary"):
+            return f"{head}: {artifact.schema['test_summary']}"
+
+        # a single function/class body
+        func = fs.parse_function_name(fragment_spec)
+        if func:
+            body = _extract_block(text, func)
+            if body:
+                return f"{head} — {func}:\n{body}"
+
+        # a line range
+        rng = fs.parse_line_range(fragment_spec)
+        if rng:
+            lines = text.splitlines()
+            lo, hi = rng
+            snippet = "\n".join(lines[max(0, lo - 1):hi])
+            return f"{head} [lines {lo}-{hi}]:\n{snippet}"
+
+        n = fs.parse_first_chars(fragment_spec)
+        if n:
+            return f"{head}:\n{text[:n]}"
+        return self.render_artifact_for_context(artifact)
+
     def extract_entities(self, text: str) -> Set[str]:
         entities: Set[str] = set()
         for path in _PATH_RE.findall(text):
@@ -100,6 +132,35 @@ class SoftwareEngineeringProtocol(Protocol):
             return f"{tool_call.tool_name} {tool_call.parameters.get('path', '')}"
         params = ", ".join(f"{k}={v}" for k, v in list(tool_call.parameters.items())[:3])
         return f"{tool_call.tool_name}({params})"
+
+
+def _extract_block(text: str, name: str) -> str:
+    """Best-effort extraction of a def/class/function block by name.
+
+    Finds the line declaring ``name`` and returns it plus the following lines
+    that are more-indented than the declaration (Python-style); for brace
+    languages, falls back to a small window after the declaration."""
+    lines = text.splitlines()
+    decl = re.compile(rf"^(\s*)(?:def|class|func|function)\s+{re.escape(name)}\b")
+    for i, line in enumerate(lines):
+        m = decl.match(line)
+        if not m:
+            continue
+        indent = len(m.group(1))
+        out = [line]
+        pending_blanks = []
+        for nxt in lines[i + 1:]:
+            if not nxt.strip():
+                pending_blanks.append(nxt)  # hold blanks; don't let them extend the block
+                continue
+            cur_indent = len(nxt) - len(nxt.lstrip())
+            if cur_indent <= indent:
+                break  # dedented to declaration level -> block ended
+            out.extend(pending_blanks)
+            pending_blanks = []
+            out.append(nxt)
+        return "\n".join(out).rstrip()
+    return ""
 
 
 def _summarize_tests(text: str) -> str:

@@ -86,6 +86,10 @@ class AppWorldProtocol(Protocol):
         prefix = ("\n".join(head) + "\n") if head else ""
         return prefix + text[:char_budget]
 
+    def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
+        from ...utils.json_fragment import fragment_json_output
+        return fragment_json_output(artifact.raw_content, fragment_spec)
+
     def extract_entities(self, text: str) -> Set[str]:
         ents: Set[str] = set()
         for a, b in _API_CALL_RE.findall(text):

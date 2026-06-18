@@ -69,6 +69,11 @@ class TauBenchProtocol(Protocol):
         text = artifact.raw_content if isinstance(artifact.raw_content, str) else str(artifact.raw_content)
         return self.compact_representation(artifact)[:80] + "\n" + text[: max_tokens * 4]
 
+    def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
+        from ...utils.json_fragment import fragment_json_output
+        head = f"{(artifact.schema or {}).get('tool', 'tool')}: "
+        return head + fragment_json_output(artifact.raw_content, fragment_spec)
+
     def extract_entities(self, text: str) -> Set[str]:
         ents: Set[str] = set()
         for tok in _ID_RE.findall(text):

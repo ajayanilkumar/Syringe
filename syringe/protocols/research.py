@@ -75,6 +75,30 @@ class ResearchProtocol(Protocol):
             body = str(content)[:char_budget]
         return f"{base}\n\nExcerpts:\n{body[:char_budget]}"
 
+    def fragment(self, artifact: ArtifactNode, fragment_spec: str) -> str:
+        """Select specific documents (by title match or index) or a char window."""
+        from ..utils import fragment_spec as fs
+
+        content = artifact.raw_content
+        spec_low = fragment_spec.lower()
+
+        if isinstance(content, (list, tuple)):
+            # title-match: pick docs whose title appears in the spec
+            matched = [d for d in content
+                       if _doc_title(d) and _doc_title(d).lower() in spec_low]
+            if not matched:
+                rng = fs.parse_rows(fragment_spec)  # "rows 0-2" reused as doc index
+                if rng:
+                    lo, hi = rng
+                    matched = list(content)[max(0, lo):hi + 1]
+            if not matched:
+                matched = list(content)[:2]  # minimal default
+            return "\n---\n".join(_doc_snippet(d, 400) for d in matched)
+
+        n = fs.parse_first_chars(fragment_spec)
+        text = str(content)
+        return text[:n] if n else text[:1200]
+
     def extract_entities(self, text: str) -> Set[str]:
         entities: Set[str] = set()
         for t in _TITLE_RE.findall(text):
