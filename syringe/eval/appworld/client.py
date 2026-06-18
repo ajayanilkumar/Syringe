@@ -122,28 +122,55 @@ class EvalResultLike:
     raw: Any = None
 
 
-def remote_task_ids(base_url: str = "http://localhost:8123", split: str = "train"):
-    """Task ids are read from the local data dir; the server uses the same data.
+def _find_appworld_data_dir(explicit: "str | None" = None) -> str:
+    """Locate the AppWorld ``data`` directory robustly, regardless of cwd.
 
-    Falls back to the appworld package if importable (it usually isn't in the
-    client venv) — otherwise read ./data/tasks.
+    Order: explicit arg > APPWORLD_DATA_DIR env > search upward from cwd for a
+    ``data/datasets`` dir > search upward for any ``data`` dir.
     """
     import os
-    import json
 
-    # AppWorld stores splits under data/<split>_task_ids.txt or datasets/.
+    cands = []
+    if explicit:
+        cands.append(explicit)
+    if os.getenv("APPWORLD_DATA_DIR"):
+        cands.append(os.environ["APPWORLD_DATA_DIR"])
+    # walk up from cwd (handles running from examples/ vs the repo root)
+    d = os.getcwd()
+    for _ in range(6):
+        cands.append(os.path.join(d, "data"))
+        d = os.path.dirname(d)
+    for c in cands:
+        if c and (os.path.isdir(os.path.join(c, "datasets"))
+                  or os.path.isdir(os.path.join(c, "tasks"))):
+            return c
+    raise FileNotFoundError(
+        "Could not locate the AppWorld data directory (with datasets/ or tasks/). "
+        "Pass data_dir= or set APPWORLD_DATA_DIR. Searched: " + str(cands))
+
+
+def remote_task_ids(base_url: str = "http://localhost:8123", split: str = "train",
+                    data_dir: "str | None" = None):
+    """Task ids are read from the local data dir; the server uses the same data.
+
+    The data dir is resolved robustly (explicit > APPWORLD_DATA_DIR > upward
+    search from cwd), so this works whether called from the repo root or a
+    notebook in examples/.
+    """
+    import os
+
+    base = _find_appworld_data_dir(data_dir)
     candidates = [
-        os.path.join("data", "datasets", f"{split}.txt"),
-        os.path.join("data", f"{split}_task_ids.txt"),
+        os.path.join(base, "datasets", f"{split}.txt"),
+        os.path.join(base, f"{split}_task_ids.txt"),
     ]
     for c in candidates:
         if os.path.exists(c):
             with open(c) as f:
                 return [ln.strip() for ln in f if ln.strip()]
-    # Fallback: enumerate task dirs.
-    tdir = os.path.join("data", "tasks")
+    tdir = os.path.join(base, "tasks")
     if os.path.isdir(tdir):
         return sorted(os.listdir(tdir))
     raise FileNotFoundError(
-        f"Could not find task ids for split '{split}'. Looked in {candidates} and {tdir}."
-    )
+        f"Could not find task ids for split '{split}' in {base}. "
+        f"Looked in {candidates} and {tdir}.")
