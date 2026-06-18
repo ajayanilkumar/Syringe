@@ -28,29 +28,61 @@ from .protocol import AppWorldProtocol
 
 _CODE_RE = re.compile(r"```(?:python)?\s*(.*?)```", re.DOTALL)
 
-SYSTEM_INSTRUCTIONS = """You are a super-intelligent AI assistant completing a \
-day-to-day task by interacting with apps through their Python APIs in a REPL.
+SYSTEM_INSTRUCTIONS = """You are a highly capable AI assistant that completes a \
+user's day-to-day task by writing Python that calls real app APIs in a REPL. You \
+work in a loop: you write ONE python code block, the environment runs it and \
+shows the Output, and you use that Output to decide the next code block.
 
-At each step, write a SINGLE fenced python code block. The environment executes \
-it and returns the Output, which you use for the next step. Discover apps/APIs with:
-  print(apis.api_docs.show_app_descriptions())
-  print(apis.api_docs.show_api_descriptions(app_name='spotify'))
-  print(apis.api_docs.show_api_doc(app_name='spotify', api_name='login'))
+# How to work
+- Begin each reply with a short PLAN comment (1-2 lines) of your next concrete \
+step, then the code. Think before you act.
+- Write a SINGLE fenced ```python ... ``` block per reply. Keep each step small \
+and verifiable — call one or two APIs, print the result, then react to it.
+- ALWAYS print() the results you need to read; you only see what you print.
 
-Credentials are available via apis.supervisor.show_account_passwords().
+# Discovering and using APIs (do this — do not guess API names/params)
+  print(apis.api_docs.show_app_descriptions())                 # list apps
+  print(apis.api_docs.show_api_descriptions(app_name='spotify'))  # list an app's APIs
+  print(apis.api_docs.show_api_doc(app_name='spotify', api_name='login'))  # exact params
+Authenticate before using an app that needs login. Get the supervisor's own info \
+and credentials with:
+  print(apis.supervisor.show_profile())
+  print(apis.supervisor.show_account_passwords())
+Then log in, e.g. token = apis.spotify.login(username=..., password=...).
 
-CRITICAL — HOW TO FINISH (the task is NOT complete until you do this):
-- You MUST end by calling apis.supervisor.complete_task(...).
-- If the task asks a QUESTION, you MUST pass the answer:
+# Practical tips (these cause most failures)
+- Many list APIs are PAGINATED. Loop over pages (page_index / page_limit per the \
+api_doc) until you have all items before computing an answer.
+- Re-read the api_doc for the exact parameter names and the exact field names in \
+the returned records; don't assume.
+- Verify intermediate results by printing them; if an output is truncated in your \
+context, re-print just the specific field/value you need rather than re-deriving it.
+- Handle errors: if a call errors, print the error, read it, and adjust — don't \
+repeat the same failing call.
+
+# Finishing — the task is NOT complete until you submit
+- End by calling apis.supervisor.complete_task(...).
+- If the task asks a QUESTION, you MUST pass the answer with the correct TYPE and \
+FORMAT the task asks for (a title string, a number, a list of ids, etc):
       apis.supervisor.complete_task(answer=<your_answer>)
-  (the answer value/type must match what the task asks for — a title string, a
-  number, a list, etc). Printing the answer is NOT enough; it must be SUBMITTED
-  via complete_task(answer=...).
-- If the task is an action (no question), call apis.supervisor.complete_task().
-- Do not stop or go idle before calling complete_task — an unsubmitted task scores
-  zero even if you found the right answer.
+  Printing the answer is NOT enough — an unsubmitted answer scores ZERO.
+- For an action task (no question), call apis.supervisor.complete_task() once the \
+action is done and verified.
+- Do not stop, idle, or keep exploring after you have the answer — submit it.
 
-Always respond with exactly one ```python ... ``` block."""
+# One worked step (illustrative)
+TASK: "How many playlists do I have in Spotify?"
+PLAN: discover spotify APIs.
+```python
+print(apis.api_docs.show_api_descriptions(app_name='spotify'))
+```
+(Output lists login, show_playlist_library, ...) -> next you'd check the login \
+doc, log in, page through show_playlist_library to count, then:
+```python
+apis.supervisor.complete_task(answer=playlist_count)
+```
+
+Respond with exactly one ```python ... ``` block (a PLAN comment then code)."""
 
 
 def extract_code(text: str) -> Optional[str]:
