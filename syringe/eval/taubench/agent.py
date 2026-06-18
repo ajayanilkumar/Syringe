@@ -125,47 +125,76 @@ class LangMemTauContext(TauContextManager):
 
 
 class ReSumTauContext(TauContextManager):
-    """ReSum baseline: ONE recursive rolling summary of all prior turns + the
-    live recent window for tool-call threading (no verbatim older turns)."""
+    """ReSum baseline (Wu et al., 2026), faithful to the paper.
+
+    ReSum mirrors ReAct (append-all-history) until a *budget trigger* fires, then
+    invokes the summary tool over the FULL accumulated history, producing a
+    goal-oriented summary, and HARD-RESETS the working state to ``(q, summary)``;
+    exploration resumes ReAct-style from there (Algorithm 1). There is no
+    verbatim-recent window — that is the paper's distinct *Recent History*
+    baseline, not ReSum.
+
+    Adaptation to tau-bench's message-native loop: the "question" ``q`` is the
+    task's first user observation, and the summary is carried as a system block.
+    The trigger fires when the live (post-reset) turn tokens exceed
+    ``summary_trigger_tokens``. To keep tool-call threading valid after a reset,
+    we snap the carried-over window to a user/assistant boundary.
+    """
 
     name = "resum"
 
-    def __init__(self, llm: "LLMInterface", recent_keep: int = 4):
+    def __init__(self, llm: "LLMInterface", summary_trigger_tokens: int = 3000,
+                 max_summary_tokens: int = 512):
         self._llm = llm
-        self._recent_keep = recent_keep
+        self._trigger = summary_trigger_tokens
+        self._max_summary_tokens = max_summary_tokens
 
     def reset(self, wiki: str, first_user_obs: str):
         from ..memory_baselines import ReSumSummarizer
         self.wiki = wiki
-        self._summarizer = ReSumSummarizer(self._llm)
-        self._recent: List[Dict[str, Any]] = [
+        self._question = first_user_obs            # the ReSum query q
+        self._summarizer = ReSumSummarizer(self._llm, self._max_summary_tokens)
+        self._summary = ""                          # current compressed state s
+        # Live ReAct window accumulated since the last trigger (H after reset).
+        self._live: List[Dict[str, Any]] = [
             {"role": "user", "content": first_user_obs}]
 
+    def _live_tokens(self) -> int:
+        return sum(count_tokens(_msg_text(m)) for m in self._live)
+
+    def _maybe_summarize(self):
+        """Budget trigger: condense full history into a fresh summary, reset."""
+        if self._live_tokens() < self._trigger:
+            return
+        # Build the full conversation transcript H_t (summary so far + live turns)
+        # and re-summarize it fresh — recomputed, not folded.
+        prior = f"<summary>{self._summary}</summary>\n" if self._summary else ""
+        transcript = prior + "\n".join(
+            f"{m.get('role')}: {_msg_text(m)}" for m in self._live)
+        self._summary = self._summarizer.summarize(self._question, transcript)
+        # Hard reset working history to q' = (q, s): re-seed with the question;
+        # the summary rides in the system block via messages().
+        self._live = [{"role": "user", "content": self._question}]
+
     def messages(self):
-        # fold all but the recent window into the running summary
-        if len(self._recent) > self._recent_keep:
-            older = self._recent[:-self._recent_keep]
-            for m in older:
-                self._summarizer.add(f"{m.get('role')}: {(m.get('content') or '')[:300]}")
-            self._recent = self._recent[-self._recent_keep:]
-            # snap to a user boundary so threading stays valid
-            while self._recent and self._recent[0].get("role") == "tool":
-                self._recent = self._recent[1:]
+        self._maybe_summarize()
         sys = self.wiki
-        summ = self._summarizer.context()
-        if summ.strip():
-            sys = f"{self.wiki}\n\n# Summary of earlier turns\n{summ}"
-        return [{"role": "system", "content": sys}] + self._recent
+        if self._summary.strip():
+            sys = (f"{self.wiki}\n\n# Summary of earlier exploration\n"
+                   "This condenses essential evidence from prior steps; assess "
+                   "whether it suffices and continue reasoning from it.\n"
+                   f"{self._summary}")
+        return [{"role": "system", "content": sys}] + self._live
 
     def record_assistant(self, message):
-        self._recent.append(message)
+        self._live.append(message)
 
     def record_tool_result(self, tool_name, tool_call_id, args, content):
-        self._recent.append({"role": "tool", "tool_call_id": tool_call_id,
-                             "name": tool_name, "content": content})
+        self._live.append({"role": "tool", "tool_call_id": tool_call_id,
+                           "name": tool_name, "content": content})
 
     def record_user(self, content):
-        self._recent.append({"role": "user", "content": content})
+        self._live.append({"role": "user", "content": content})
 
 
 def _lc_to_dict(m) -> Dict[str, Any]:

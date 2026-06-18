@@ -6,6 +6,7 @@ from syringe.eval.compression import (
     score_compression, extract_key_items,
 )
 from syringe.eval.taubench import ReSumTauContext
+from syringe.eval.memory_baselines import ReSumSummarizer
 from syringe.llm import ExtractiveLLM
 
 
@@ -46,20 +47,31 @@ def test_extract_key_items_finds_ids_and_fields():
     assert "user_id" in items or "order_status" in items
 
 
-# --- ReSum baseline (offline, structural) ---
+# --- ReSum baseline (offline, structural — faithful to Wu et al. 2026) ---
 
-def test_resum_tau_keeps_recent_and_summarizes_older():
-    cm = ReSumTauContext(ExtractiveLLM(), recent_keep=2)
-    cm.reset("WIKI", "hello")
-    for i in range(5):
-        cm.record_assistant({"role": "assistant", "content": f"did step {i}"})
-        cm.record_user(f"user said {i}")
+def test_resum_summarizer_strips_tags_and_summarizes_full_history():
+    s = ReSumSummarizer(ExtractiveLLM(), max_summary_tokens=128)
+    out = s.summarize("what is the order id?", "user: order W123\nassistant: noted")
+    assert isinstance(out, str)
+    # the <summary> wrapper must be stripped for prompt embedding
+    assert "<summary>" not in out and "</summary>" not in out
+
+
+def test_resum_tau_triggers_summary_and_hard_resets():
+    # Tiny trigger so a couple of turns force a summarize+reset.
+    cm = ReSumTauContext(ExtractiveLLM(), summary_trigger_tokens=20)
+    cm.reset("WIKI", "find order W123 for user yusuf")
+    for i in range(6):
+        cm.record_assistant({"role": "assistant", "content": f"step {i} " * 10})
+        cm.record_user(f"more info {i} " * 10)
     msgs = cm.messages()
     assert msgs[0]["role"] == "system"
-    assert "Summary of earlier turns" in msgs[0]["content"]  # older folded in
-    # recent window kept (not all 11 raw messages)
-    assert len(msgs) < 11
-    assert msgs[-1]["role"] in ("user", "assistant")
+    # After a trigger, the summary rides in the system block (ReSum, not Recent
+    # History), and the live window was hard-reset to the question q.
+    assert "Summary of earlier exploration" in msgs[0]["content"]
+    # The hard reset re-seeds with the original question as the first user turn.
+    assert any(m["role"] == "user" and "W123" in (m.get("content") or "")
+               for m in msgs[1:])
 
 
 # --- LangMem availability (skipped if not installed) ---

@@ -117,42 +117,75 @@ class LangMemSummarizer:
 # ReSum (recursive summarization)
 # --------------------------------------------------------------------------- #
 
+# The ReSum context-summarization prompt, verbatim from the paper (Wu et al.,
+# 2026, ReSum, Appendix C). We keep it faithful so the baseline is the *actual*
+# ReSum mechanism, not a generic running summary. The paper deliberately does NOT
+# ask the tool to list info gaps or action plans (relying on emergent behaviour);
+# we preserve that choice.
+RESUM_SUMMARY_PROMPT = """You are an expert at analyzing conversation history and extracting relevant information. Your task is to thoroughly evaluate the conversation history and current question to provide a comprehensive summary that will help answer the question.
+
+Task Guidelines:
+1. Information Analysis
+   - Carefully analyze the conversation history to identify truly useful information.
+   - Focus on information that directly contributes to answering the question.
+   - Do NOT make assumptions, guesses, or inferences beyond what is explicitly stated in the conversation.
+   - If information is missing or unclear, do NOT include it in your summary.
+2. Summary Requirements
+   - Extract only the most relevant information that is explicitly present in the conversation.
+   - Synthesize information from multiple exchanges when relevant. Only include information that is certain and clearly stated in the conversation.
+   - Do NOT output or mention any information that is uncertain, insufficient, or cannot be confirmed from the conversation.
+3. Output Format Your response should be structured as follows:
+<summary>
+- Essential Information: [Organize the relevant and certain information from the conversation history that helps address the question.]
+</summary>
+
+Strictly avoid fabricating, inferring, or exaggerating any information not present in the conversation. Only output information that is certain and explicitly stated.
+
+Question {question}
+Conversation {conversation}
+Please generate a comprehensive and useful summary."""
+
+
 class ReSumSummarizer:
-    """Recursive summarization (ReSum baseline): maintain ONE rolling summary of
-    the entire history (no verbatim recent window). Each new chunk is folded into
-    the running summary via the LLM. No artifact awareness — by design, this is
-    the lossy-summarization baseline.
+    """ReSum baseline (Wu et al., 2026), faithful to the paper.
+
+    ReSum is NOT a per-turn running summary. It mirrors ReAct (append-all) until a
+    *trigger* fires (the paper triggers when the history approaches the context
+    limit), then invokes a summary tool over the ENTIRE accumulated history to
+    produce a goal-oriented ``<summary>`` of essential evidence, and HARD-RESETS
+    the working state to ``q' = (q, s)`` — original query + summary. Exploration
+    then resumes ReAct-style from that compressed state (Algorithm 1).
+
+    Two faithfulness points vs. a generic running summary:
+      * The summary is recomputed FRESH from the full history at each trigger
+        (``summarize(question, history)``), not incrementally folded each turn.
+      * There is NO verbatim-recent window — that is the paper's separate *Recent
+        History* baseline, not ReSum. The agent re-explores from ``(q, s)``.
+
+    ``_strip_tags`` removes the ``<summary>`` wrapper for embedding into a prompt.
     """
 
-    def __init__(self, llm, summarize_every: int = 1, max_summary_tokens: int = 400):
+    def __init__(self, llm, max_summary_tokens: int = 512):
         self.llm = llm
-        self.summary = ""
-        self.summarize_every = summarize_every
         self.max_summary_tokens = max_summary_tokens
-        self._pending: List[str] = []
 
-    def add(self, text: str):
-        self._pending.append(text)
-        if len(self._pending) >= self.summarize_every:
-            self._fold()
-
-    def _fold(self):
-        if not self._pending:
-            return
-        new = "\n".join(self._pending)
-        self._pending = []
-        prompt = (
-            "Recursively update the running summary of a tool-using session to "
-            "include the new turns. Preserve specific data references (ids, "
-            "values, table/field names, queries). Keep it concise.\n\n"
-            f"Running summary:\n{self.summary or '(none yet)'}\n\n"
-            f"New turns:\n{new}\n\nUpdated summary:")
+    def summarize(self, question: str, conversation: str) -> str:
+        """Summarize the full accumulated history into goal-oriented essential
+        evidence (the ReSum summary tool π_sum over H_t)."""
+        prompt = RESUM_SUMMARY_PROMPT.format(question=question, conversation=conversation)
         try:
-            self.summary = self.llm.generate(prompt, max_tokens=self.max_summary_tokens)
+            text = self.llm.generate(prompt, max_tokens=self.max_summary_tokens)
         except Exception:
-            # fall back to concatenation if the LLM errors
-            self.summary = (self.summary + "\n" + new)[:self.max_summary_tokens * 4]
+            # On LLM error, degrade to a truncated transcript rather than crash.
+            return conversation[: self.max_summary_tokens * 4]
+        return self._strip_tags(text)
 
-    def context(self) -> str:
-        self._fold()
-        return self.summary
+    @staticmethod
+    def _strip_tags(text: str) -> str:
+        t = (text or "").strip()
+        for open_t, close_t in (("<summary>", "</summary>"),):
+            if open_t in t:
+                t = t.split(open_t, 1)[1]
+            if close_t in t:
+                t = t.split(close_t, 1)[0]
+        return t.strip()
