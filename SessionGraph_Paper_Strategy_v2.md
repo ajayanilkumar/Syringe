@@ -102,6 +102,8 @@ Episodic memory extraction from conversations. Integrates with LangGraph storage
 
 **Context engineering:** "Lost in the Middle" (Liu et al., 2024); "Context Rot" (Hong et al., 2025); context engineering frameworks (Schmid, 2025; LangChain, 2025; Breunig, 2025).
 
+**Multi-turn degradation (load-bearing motivation):** "LLMs Get Lost in Multi-Turn Conversation" (Laban et al., ICLR 2026) — large-scale simulation (200K+ conversations, 15 LLMs) showing every top LLM degrades ~39% from single-turn to multi-turn underspecified settings, driven by a ~112% increase in *unreliability* (not aptitude loss): models make premature assumptions, over-rely on prior answers, and "get lost." Two findings we build directly on: (1) §G.1 — naively re-injecting all prior turns (their RECAP/SNOWBALL, ≈ our `full_history`/snowball baselines) recovers only 15–20% of the gap, so *"offloading memory to agent frameworks is not sufficient; LLMs should natively support multi-turn interaction"* — i.e. structured memory, not dump-everything, is the open problem. (2) §8/§G.3 — their study is deliberately scoped to **single-session, ~8k-token, ≤8-shard** conversations ("not to stress-test long-context"). **Our multi-session accumulation axis (§9.4c) is the un-studied extension:** how does each memory framework degrade as a user keeps returning to the *same* session across many sessions/days, with topic drift and a snowballing history — the regime real assistant users actually inhabit (the paper even notes Cursor users start fresh chats to escape it).
+
 **Tool calling:** ScaleMCP (Lumer et al., 2025b); ToolLLM (Qin et al., 2023); ToolACE (Liu et al., 2024); BFCL-V3 (Patil et al., 2025).
 
 **Cross-session / external memory (orthogonal axis):** BFCL-V4 "Agentic Memory Management" (Berkeley, 2026) evaluates agents that store/retrieve facts across *separate* sessions via external memory tools (KV / vector / recursive-summary backends), in a snapshot-and-reload protocol. This is the cross-session, model-driven memory quadrant — like ReMe and LangMem. SessionGraph is orthogonal: it manages *within-session* state and is not a tool the model calls but the layer that assembles the prompt. We cite BFCL-V4 memory as concurrent work that makes the in-session vs. cross-session distinction concrete.
@@ -397,15 +399,28 @@ differs per harness. The "w/o recency window" ablation isolates this effect.
   baseline and swap only the context-management layer (full-history → SessionGraph),
   isolating the memory variable. The agent uses Pydantic structured output
   (`{plan, code}`) so step parsing is deterministic (no regex/format failures).
-- **SGC (Scenario Goal Completion) — deferred, the key multi-step stress test.**
-  AppWorld groups related tasks into *scenarios* sharing one world; SGC requires
-  ALL tasks in a scenario to succeed *together*, catching collateral damage /
-  leftover state across tasks. It is STRICTER than TGC and is exactly where
-  context management should matter most (state from early tasks must survive into
-  later ones — a >15-20-step horizon). Our current harness scores each task in
-  isolation; adding SGC needs scenario-grouped sequential runs against shared
-  state. **This is the primary planned stress test for showing SessionGraph beats
-  full-context** (where short single tasks tie).
+- **SGC (Scenario Goal Completion) — a near-free CONSISTENCY metric to add.**
+  **Corrected reading (per the AppWorld paper, Trivedi et al. 2024, §3.2 and the
+  installed `evaluator.py`, which computes it as `grouped_strict`).** A *scenario*
+  is a blueprint instantiated into exactly **3 tasks** that are **contrast-set
+  variants** — same world-snapshot/`db_version` but **different supervisors,
+  different placeholder values, and each on its own fresh Task-DB copy**
+  (confirmed in our data: `024c982_{1,2,3}` share the prefix but have supervisors
+  Joyce/Nicholas/David). They are run **independently, NOT sequentially**, and
+  there is **no shared/accumulated state** between them. SGC = the % of scenarios
+  for which the agent passed **all 3** variant tasks (a strict AND over the group)
+  — the paper calls it a *consistency* metric ("can an agent reliably achieve a
+  goal under varying requirements and starting states"). It is strictly harder
+  than TGC (GPT-4o: 48.8 TGC → 32.1 SGC on Test-N) but is **NOT** a long-horizon /
+  shared-state metric — that earlier framing was wrong and is corrected here.
+  **Implementation cost is tiny:** no runtime change, no sequential chaining —
+  just (1) run *whole scenarios* (multiples of 3; the notebook currently slices
+  `[:N]` which can split one) and (2) aggregate existing per-task TGC records by
+  scenario-id (the `task_id` prefix). **Framing:** report TGC | SGC side-by-side
+  (AppWorld's standard), and frame any SGC win as *robustness/consistency at lower
+  token cost* — NOT as evidence the artifact tier helps long-horizon memory. The
+  genuine long-horizon/cross-session stress test lives in the **multi-session
+  accumulation axis (§9.4c)** on convmem, not in AppWorld SGC.
 
 **CoSQL (Yu et al., 2019) — DATA-ANALYTICS external benchmark:**
 - Cross-domain conversational text-to-SQL: 3,000 Wizard-of-Oz dialogues, ~30K
@@ -543,6 +558,61 @@ case rather than being inapplicable.
   tier" is moot here (no artifacts) — instead the relevant ablation is **w/ vs w/o
   clustering** (Tier-1), which directly tests whether topic structure helps
   multi-session recall.
+
+### 9.4c Multi-Session Accumulation Axis (the breaking-point study) — SCOPING
+
+**Thesis.** The single un-studied gap left by "Lost in Conversation" (§5.2): that
+paper is single-session/≤8k tokens and explicitly does NOT stress long context.
+Real assistant users instead keep returning to the *same* session across days —
+they don't re-type or re-transfer context — so one working-memory instance
+accumulates many sessions, topic drift, and a snowballing history. **No existing
+benchmark measures how memory frameworks degrade along this axis.** We construct
+it by reusing convmem data (LongMemEval/LoCoMo), keeping **one memory instance
+alive across N sessions** instead of `reset()`-ing per sample, and re-probing the
+QA set after each cumulative block (N = 1, 5, 10, 15, …). Output: a **degradation
+curve** (accuracy ↓ and prompt-tokens ↑ vs. N) per framework — the breaking-point
+figure. Hypothesis: Syringe may trail slightly at N=1 (budget-bounded vs. small
+full history) but degrade *most gracefully* as N grows, where full-history blows
+the budget and naive stores dilute.
+
+**Two construction modes — STACK vs INTERLEAVE (design note).**
+- **STACK** (simplest): ingest session 1, then 2, … then N, then ask. *Problem
+  flagged:* this is unfair to **sliding-window / recent-history**, which by
+  construction only keeps the last ~4k tokens — stacking just pushes old sessions
+  off its tail, so it "loses" for a trivial, uninteresting reason (it was never
+  trying to hold old context). A stack curve mostly re-proves "sliding window
+  forgets," which we already know.
+- **INTERLEAVE** (the better design, user's idea): weave turns from N different
+  sessions/topics together so that **answering any one question requires recalling
+  a topic that was interrupted by others** — i.e. the evidence for Q_a sits early,
+  then topics b…k intervene, then Q_a is asked. This directly stresses *selective
+  topic recall under interference*, which is exactly what Tier-1 clustering is for,
+  and it makes the comparison meaningful for *every* baseline (the sliding window
+  fails because the topic is genuinely out of its window, not because we artificially
+  buried it). Interleaving also mirrors the real phenomenon: users genuinely
+  context-switch within one long-lived session. **Plan: build INTERLEAVE as the
+  primary axis; keep STACK as a secondary/simpler control.** Open design question
+  to resolve in build: interleave at the session granularity (round-robin whole
+  sessions) vs. finer (round-robin topic-blocks) — finer = more interference =
+  harder; pick by what the loaders expose cleanly.
+
+**Discipline (do NOT skip).** Run this **as a diagnostic on a small slice first**
+to find the crossover *privately* before committing it as a headline figure.
+Three outcomes: (1) crossover exists (Syringe loses small early, wins big late) →
+money figure; (2) Syringe trails throughout → we've surfaced a real long-range
+retrieval bug (likely the **same** weakness as the CoSQL-Long callback regression,
+Syringe 0.82 < sliding-window 0.91) → fix retrieval, *then* the curve; (3) Syringe
+wins throughout → reframe as efficiency+robustness. Strong suspicion: the
+CoSQL-Long regression and a bad accumulation curve share one root cause, so
+**diagnose CoSQL-Long retrieval first; the fix likely makes this curve cross in
+our favor.**
+
+**Scope guard.** This is the convmem/cross-session axis ONLY. Do **not** retrofit
+every benchmark into accumulation curves — AppWorld (SGC defined per 3-task
+scenario) and CoSQL native have their own meaningful units; concatenating across
+them changes what the metric means and breaks comparability with the source
+papers. Keep standard tables there; make the accumulation curve *the* signature
+figure on convmem, where sessions are a real, separable unit.
 
 ---
 

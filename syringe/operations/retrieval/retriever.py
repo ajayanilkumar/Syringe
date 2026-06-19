@@ -38,6 +38,12 @@ class Retriever:
             self._add_turns(mem, recent_ids, syringe, kind="recent",
                             reasoning="present in recent turns")
             self._maybe_fragments(mem, query, recent_ids, syringe)
+            # Recall backstop: the gate runs on the light tier with only the last
+            # k turns in view, so it can wrongly judge recent-sufficient and miss
+            # a distant reference. Run the completeness pass here too (it was
+            # previously only on the Layer-2 path), so every memory-injecting exit
+            # has the same recall safety net.
+            self._run_completeness(mem, query, syringe)
             mem.used_memory = not mem.is_empty()
             return mem
 
@@ -50,6 +56,8 @@ class Retriever:
             if recent_ids:
                 self._add_turns(mem, recent_ids, syringe, kind="recent",
                                 reasoning="recent context; no matching cluster")
+            # Same recall backstop on the no-cluster exit.
+            self._run_completeness(mem, query, syringe)
             mem.used_memory = not mem.is_empty()
             return mem
 
@@ -80,19 +88,27 @@ class Retriever:
 
         # --- Completeness check (recall safety): back-fill missing turns + their
         #     artifacts. Runs last so it sees the full assembled context. ---
-        if getattr(syringe.config, "completeness_check", True):
-            from .completeness import run_completeness_check
-            before = {it.source_turn_id for it in mem.items}
-            run_completeness_check(query, mem, syringe)
-            new_ids = [it.source_turn_id for it in mem.items
-                       if it.source_turn_id not in before and it.source_turn_id is not None]
-            if new_ids:
-                self._maybe_fragments(mem, query, new_ids, syringe)
+        self._run_completeness(mem, query, syringe)
 
         mem.used_memory = not mem.is_empty()
         return mem
 
     # -- helpers --
+
+    def _run_completeness(self, mem: Memory, query: str, syringe) -> None:
+        """Recall-safety pass: back-fill any turns the cascade under-selected, then
+        pull fragments for the newly added turns. Shared by every memory-injecting
+        exit (the two early-exits and the deep Layer-2 path) so recall safety is
+        uniform — not only on the deepest path. No-op when disabled or empty."""
+        if not getattr(syringe.config, "completeness_check", True):
+            return
+        from .completeness import run_completeness_check
+        before = {it.source_turn_id for it in mem.items}
+        run_completeness_check(query, mem, syringe)
+        new_ids = [it.source_turn_id for it in mem.items
+                   if it.source_turn_id not in before and it.source_turn_id is not None]
+        if new_ids:
+            self._maybe_fragments(mem, query, new_ids, syringe)
 
     def _add_turns(self, mem: Memory, turn_ids: List[int], syringe, kind, reasoning):
         for tid in turn_ids:
