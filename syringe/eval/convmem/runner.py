@@ -44,7 +44,10 @@ def run_sample(sample: ConvSample, agent_llm, judge_llm,
     cm.reset()
     for sess in sample.sessions:
         for turn in sess.turns:
-            cm.record(turn.get("role", "user"), turn.get("content") or "")
+            content = (turn.get("content") or "").strip()
+            if not content:
+                continue  # never feed empty content (embedders reject it)
+            cm.record(turn.get("role", "user"), content)
     results: List[ConvQAResult] = []
     for qa in sample.qa:
         ctx = cm.context(qa.question)

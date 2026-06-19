@@ -16,8 +16,42 @@ category). The harness replays sessions into a context manager, then asks the QA
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
+
+
+def convmem_dir() -> str:
+    """Resolve the ``data/convmem`` directory (where download_convmem.py writes),
+    searching upward from CWD then relative to the repo, with an env override."""
+    env = os.getenv("CONVMEM_DIR")
+    if env and os.path.isdir(env):
+        return env
+    here = os.path.dirname(os.path.abspath(__file__))
+    # repo root is three levels up from syringe/eval/convmem/
+    candidates = [
+        os.path.join(os.getcwd(), "data", "convmem"),
+        os.path.abspath(os.path.join(here, "..", "..", "..", "data", "convmem")),
+    ]
+    for c in candidates:
+        if os.path.isdir(c):
+            return c
+    return candidates[-1]
+
+
+def default_path(dataset: str) -> Optional[str]:
+    """Default JSON path for a dataset ('locomo' | 'longmemeval'[_s/_m/_oracle]).
+    Returns the path if it exists under ``data/convmem``, else None."""
+    d = convmem_dir()
+    name = {"locomo": "locomo10.json",
+            "longmemeval": "longmemeval_s.json",
+            "longmemeval_s": "longmemeval_s.json",
+            "longmemeval_m": "longmemeval_m.json",
+            "longmemeval_oracle": "longmemeval_oracle.json"}.get(dataset)
+    if not name:
+        return None
+    p = os.path.join(d, name)
+    return p if os.path.exists(p) else None
 
 
 @dataclass
@@ -79,6 +113,9 @@ def load_longmemeval(path: str, limit: Optional[int] = None) -> List[ConvSample]
                 content = t.get("content")
                 if content is None:
                     content = t.get("text", "")
+                content = (content or "").strip()
+                if not content:
+                    continue  # drop empty turns (embedders reject empty content)
                 turns.append({"role": _norm_role(role), "content": content})
             ts = dates[j] if j < len(dates) else None
             sessions.append(ConvSession(session_id=f"{i}_s{j}", turns=turns, timestamp=ts))
@@ -123,11 +160,16 @@ def load_locomo(path: str, limit: Optional[int] = None,
             turns = []
             for t in conv[sk]:
                 spk = t.get("speaker", "user")
-                text = t.get("text", "")
+                text = (t.get("text") or "").strip()
                 # keep image captions as text context if present (no image bytes)
                 if t.get("blip_caption"):
-                    text = f"{text} [shared image: {t['blip_caption']}]"
-                turns.append({"role": spk, "content": text})
+                    text = f"{text} [shared image: {t['blip_caption']}]".strip()
+                if not text:
+                    continue  # drop empty turns (embedders reject empty content)
+                # LoCoMo roles are SPEAKER NAMES, not user/assistant. Preserve the
+                # speaker in the content (so "who said it" survives role-norm) and
+                # keep the raw speaker as the role for text-history conditions.
+                turns.append({"role": spk, "content": f"{spk}: {text}"})
             sessions.append(ConvSession(
                 session_id=f"{i}_{sk}", turns=turns,
                 timestamp=conv.get(f"{sk}_date_time")))

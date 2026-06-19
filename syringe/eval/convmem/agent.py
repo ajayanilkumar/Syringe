@@ -240,20 +240,15 @@ class SyringeConvContext(ConvContextManager):
                           embedding_model=self._embedding_model, config=cfg,
                           llm=self._llm, summary_llm=self._summary_llm,
                           reasoning_llm=self._reasoning_llm)
-        self._pending_user: Optional[str] = None
-
     def record(self, role, content):
-        # Pair (user, assistant) into one turn; lone turns inject solo.
-        if role == "user":
-            if self._pending_user is not None:
-                self.sg.inject(user_query=self._pending_user, agent_response="")
-            self._pending_user = content
-        else:  # assistant
-            self.sg.inject(user_query=self._pending_user or "", agent_response=content)
-            self._pending_user = None
+        # Each conversation turn is its own TurnNode. Real datasets (LoCoMo) use
+        # speaker NAMES as roles and don't strictly alternate user/assistant, so we
+        # don't try to pair turns — we inject each non-empty turn as the turn text.
+        # The speaker is already preserved in the content ("Caroline: ...").
+        text = (content or "").strip()
+        if not text:
+            return
+        self.sg.inject(user_query=text, agent_response="")
 
     def context(self, query):
-        if self._pending_user is not None:          # flush trailing user turn
-            self.sg.inject(user_query=self._pending_user, agent_response="")
-            self._pending_user = None
         return self.sg.draw(query).to_string(view="compact")

@@ -46,9 +46,13 @@ class GeminiEmbeddingModel(EmbeddingModel):
         return self.embed_batch([text])[0]
 
     def embed_batch(self, texts: List[str]) -> List[np.ndarray]:
+        # Gemini rejects empty content ("EmbedContentRequest.content contains an
+        # empty Part"). Substitute a single space for empty/whitespace inputs so a
+        # blank turn never crashes the caller (it just yields a ~uninformative vec).
+        safe = [t if (t and t.strip()) else " " for t in texts]
         resp = self.client.models.embed_content(
             model=self.model,
-            contents=texts,
+            contents=safe,
             config=self._config(),
         )
         return [np.asarray(e.values, dtype=np.float32) for e in resp.embeddings]

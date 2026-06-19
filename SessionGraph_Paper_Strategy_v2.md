@@ -507,8 +507,10 @@ full_history, recent_history, langmem, resum, llamaindex, mem0, **zep**, syringe
 + `syringe_no_cluster` ablation), `score.py` (LLM-judge QA), `runner.py`
 (replay sessions → `context(q)` → answer with Gemini → judge; per-sample accuracy,
 by-category, avg prompt tokens; checkpointed/resumable). Notebook
-`examples/convmem_eval_checkpointed.ipynb`. Datasets not vendored — point
-`LOCOMO_PATH` / `LONGMEMEVAL_PATH` at the downloaded JSON. Verified live: Syringe
+`examples/convmem_eval_checkpointed.ipynb`. Datasets fetched by
+`python examples/download_convmem.py` into `data/convmem/` (gitignored;
+LongMemEval-S from HF `xiaowu0162/longmemeval-cleaned`, LoCoMo `locomo10.json`
+from GitHub) and **auto-discovered** by the notebook via `default_path()`. Verified live: Syringe
 two-tier and Zep both answer correctly on a relationship-dense sample (Zep needs
 real benchmark density — a degenerate single-entity turn yields a bare node that
 is semantically distant from the question, expected for a graph engine). Run at

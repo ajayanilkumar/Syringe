@@ -21,6 +21,22 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 
+_VALID_ROLES = {"user", "assistant", "system", "tool"}
+
+
+def _norm_msg_role(role: str) -> str:
+    """Coerce an arbitrary role/speaker to a valid chat role. Real datasets
+    (e.g. LoCoMo) use speaker NAMES as roles ("Caroline"), which message-native
+    backends (LlamaIndex ChatMessage, LangChain) reject. Map anything unknown to
+    'user' so the speaker is preserved in content, not the (invalid) role slot."""
+    r = (role or "user").lower()
+    if r in _VALID_ROLES:
+        return r
+    if r in ("ai", "bot", "model", "chatbot"):
+        return "assistant"
+    return "user"
+
+
 # --------------------------------------------------------------------------- #
 # LangMem (real package)
 # --------------------------------------------------------------------------- #
@@ -292,10 +308,19 @@ class LlamaIndexMemory:
     def add_turns(self, messages: List[Dict[str, Any]]) -> None:
         """Insert ``{role, content}`` turns (overflow flushes into the blocks)."""
         from llama_index.core.llms import ChatMessage
-        lc = [ChatMessage(role=m.get("role", "user"), content=m.get("content") or "")
+        lc = [ChatMessage(role=_norm_msg_role(m.get("role", "user")),
+                          content=m.get("content") or "")
               for m in messages if (m.get("content") or "").strip()]
-        if lc:
+        if not lc:
+            return
+        try:
             self._run(self._memory.aput_messages(lc))
+        except Exception as e:
+            # best-effort: an internal empty-Part embed error on a flush should not
+            # crash the sample (same Gemini-embedder quirk Mem0 hits).
+            if "empty part" in str(e).lower():
+                return
+            raise
 
     def context(self) -> str:
         """The assembled memory (FIFO recent + long-term blocks) as a string."""
@@ -393,11 +418,25 @@ class Mem0Memory:
         self._mem = Memory.from_config(cfg)
 
     def add_turns(self, messages: List[Dict[str, Any]]) -> None:
-        """Fact-extract + store the turns (Mem0's ``add`` over a run/session)."""
-        lc = [{"role": m.get("role", "user"), "content": m.get("content") or ""}
+        """Fact-extract + store the turns (Mem0's ``add`` over a run/session).
+
+        Mem0's internal fact-extraction can occasionally emit an empty string that
+        its embedder then rejects ("content contains an empty Part"). That is a
+        Mem0-internal artifact, not our input (we filter empties); a single
+        unstoreable turn must not crash the whole sample, so we treat ``add`` as
+        best-effort and swallow that specific embed error.
+        """
+        lc = [{"role": _norm_msg_role(m.get("role", "user")), "content": m.get("content") or ""}
               for m in messages if (m.get("content") or "").strip()]
-        if lc:
+        if not lc:
+            return
+        try:
             self._mem.add(lc, run_id=self._session)
+        except Exception as e:
+            msg = str(e).lower()
+            if "empty part" in msg or "empty content" in msg or "invalid_argument" in msg:
+                return  # best-effort: drop this turn's memory, keep going
+            raise
 
     def context(self, query: Optional[str] = None) -> str:
         """Assembled memory as a string: the session's stored facts (recall-first
@@ -539,6 +578,8 @@ class ZepGraphitiMemory:
             except Exception as e:
                 msg = str(e).lower()
                 last = e
+                if "empty part" in msg:
+                    return  # best-effort: skip an unembeddable episode
                 if any(t in msg for t in ("503", "429", "500", "unavailable",
                                           "timeout", "deadline", "overloaded")):
                     await asyncio.sleep(2 * (attempt + 1))

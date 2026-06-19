@@ -19,7 +19,8 @@ context manager, then at question time assembles context and answers with Gemini
 LLM-judged against gold.
 """
 from .loader import (
-    ConvQA, ConvSession, ConvSample, load_longmemeval, load_locomo)
+    ConvQA, ConvSession, ConvSample, load_longmemeval, load_locomo,
+    convmem_dir, default_path)
 from .agent import (
     ConvContextManager, FullHistoryConvContext, RecentHistoryConvContext,
     LangMemConvContext, ReSumConvContext, LlamaIndexConvContext,
@@ -29,7 +30,7 @@ from .score import judge_answer
 
 __all__ = [
     "ConvQA", "ConvSession", "ConvSample",
-    "load_longmemeval", "load_locomo",
+    "load_longmemeval", "load_locomo", "convmem_dir", "default_path",
     "ConvContextManager", "FullHistoryConvContext", "RecentHistoryConvContext",
     "LangMemConvContext", "ReSumConvContext", "LlamaIndexConvContext",
     "Mem0ConvContext", "ZepConvContext", "SyringeConvContext", "ConvQAResult",

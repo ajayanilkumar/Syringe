@@ -61,7 +61,18 @@ def test_locomo_keeps_image_captions_as_text():
         "sample_id": "c", "conversation": {"session_1": [
             {"speaker": "A", "text": "look", "blip_caption": "a red car"}]},
         "qa": []}])
-    assert "red car" in load_locomo(p)[0].sessions[0].turns[0]["content"]
+    content = load_locomo(p)[0].sessions[0].turns[0]["content"]
+    assert "red car" in content
+    assert content.startswith("A:")           # speaker preserved in content
+
+
+def test_locomo_drops_empty_turns():
+    p = _write([{
+        "sample_id": "c", "conversation": {"session_1": [
+            {"speaker": "A", "text": ""}, {"speaker": "B", "text": "hello"}]},
+        "qa": []}])
+    turns = load_locomo(p)[0].sessions[0].turns
+    assert len(turns) == 1 and "hello" in turns[0]["content"]
 
 
 # --- offline context managers (no API) ---
