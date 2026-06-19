@@ -54,13 +54,37 @@ def _interleave(dialogues: List[CoSQLDialogue]) -> List[CoSQLTurn]:
     return out
 
 
+import re as _re
+
+
+def _sql_anchor(sql: str) -> str:
+    """A NON-LEAKING topic anchor for a callback, derived from the gold SQL's main
+    table (``FROM <table>`` / ``JOIN <table>``) — NOT from the source question.
+
+    The earlier construction embedded the *entire source question text* in the
+    callback utterance, which leaked the answer: the agent could regenerate the
+    SQL from the restated question with no retrieval at all (sliding-window k=3
+    scored 0.92 on distance-9 callbacks — impossible if retrieval were actually
+    required). Naming only the subject table makes the reference genuinely
+    elliptical: it points at *which* earlier query without restating its filters,
+    columns, or aggregation, so the agent MUST recover those from the retrieved
+    source turn. Falls back to a generic anchor if no table is parseable."""
+    if not sql:
+        return "earlier"
+    m = _re.search(r"\bfrom\s+([A-Za-z_][\w]*)", sql, _re.IGNORECASE)
+    if not m:
+        m = _re.search(r"\bjoin\s+([A-Za-z_][\w]*)", sql, _re.IGNORECASE)
+    return m.group(1).replace("_", " ") if m else "earlier"
+
+
 def _insert_distant_callbacks(turns: List[CoSQLTurn], rng: random.Random,
                               n_callbacks: int, min_distance: int) -> List[CoSQLTurn]:
     """Interleave callback turns that reference a turn at least ``min_distance``
-    back. Callbacks are *elliptical* — they refer to the earlier question without
-    restating its SQL, so resolving them requires the earlier turn to be in scope
-    (a short sliding window that has dropped it will fail). Gold SQL = the
-    referenced turn's gold query.
+    back. Callbacks are *elliptical* — they refer to the earlier query by a
+    NON-LEAKING anchor (its subject table, via ``_sql_anchor``), NOT by restating
+    the source question. Resolving them therefore requires the earlier turn to be
+    in scope (a short sliding window that has dropped it cannot answer). Gold SQL =
+    the referenced turn's gold query.
 
     Callbacks are spread through the back half of the session (not all at the
     end), so callback distances vary and we can report accuracy by distance.
@@ -83,12 +107,14 @@ def _insert_distant_callbacks(turns: List[CoSQLTurn], rng: random.Random,
             continue
         idx = rng.choice(srcs)
         ref = out[idx]
-        topic = ref.utterance.rstrip("?.").strip()
-        # elliptical phrasing: reference the earlier question, ask to redo it
+        anchor = _sql_anchor(ref.query)
+        # elliptical phrasing: point at the earlier query by SUBJECT (table anchor)
+        # only — never restating the source question's filters/columns. The agent
+        # must retrieve the source turn to recover the exact query.
         utt = rng.choice([
-            f"Earlier you answered \"{topic}\". Show me that result again.",
-            f"Let's revisit the question about \"{topic}\" from before — same query.",
-            f"Back to \"{topic}\" — give me that answer once more.",
+            f"Run that earlier {anchor} query again — the same one from before.",
+            f"Go back to that {anchor} question I asked earlier and give me the same result.",
+            f"Show me that {anchor} result once more, like earlier.",
         ])
         cb = CoSQLTurn(
             utterance=utt, query=ref.query, is_callback=True,
@@ -100,20 +126,25 @@ def _insert_distant_callbacks(turns: List[CoSQLTurn], rng: random.Random,
 
 
 def build_cosql_long(dialogues: List[CoSQLDialogue],
-                     dialogues_per_session: int = 4,
-                     callbacks_per_session: int = 3,
-                     min_callback_distance: int = 6,
+                     dialogues_per_session: int = 8,
+                     callbacks_per_session: int = 4,
+                     min_callback_distance: int = 8,
                      max_sessions: Optional[int] = None,
                      seed: int = 0) -> List[CoSQLDialogue]:
     """Construct CoSQL-Long sessions by same-DB interleaving + DISTANT callbacks.
 
     Each callback references a turn at least ``min_callback_distance`` turns back
-    (so it falls outside a short sliding window) using elliptical phrasing that
+    (so it falls outside a short sliding window) using a NON-LEAKING table anchor
+    (``_sql_anchor``) — never restating the source question — so resolution truly
     requires the earlier turn to be in scope. Callbacks are interspersed through
     the back half so distances vary; each carries ``callback_distance`` for
     by-distance reporting.
 
-    Only databases with >= ``dialogues_per_session`` dialogues are used.
+    Defaults raised (``dialogues_per_session`` 4->8, ``min_callback_distance``
+    6->8) so sessions are genuinely long (~40 turns) and the context budget
+    actually bites — at 4 dialogues the full history fit easily, so full-context
+    paid no penalty and the scaling regime never appeared. Only databases with
+    >= ``dialogues_per_session`` dialogues are used.
     """
     rng = random.Random(seed)
     by_db = _group_by_db(dialogues)
