@@ -122,8 +122,13 @@ def load_longmemeval(path: str, limit: Optional[int] = None) -> List[ConvSample]
         sessions_raw = (inst.get("haystack_sessions")
                         or inst.get("sessions") or [])
         dates = inst.get("haystack_dates") or inst.get("dates") or []
+        # session ids (haystack_session_ids) let us match answer_session_ids for
+        # recall@k — LongMemEval's headline retrieval metric (§3.3, "answer location
+        # labels"). Evidence is SESSION-level here (vs LoCoMo's turn-level dia_id).
+        sess_ids = inst.get("haystack_session_ids") or []
         sessions: List[ConvSession] = []
         for j, sess in enumerate(sessions_raw):
+            sid = sess_ids[j] if j < len(sess_ids) else f"{i}_s{j}"
             turns = []
             for t in sess:
                 # turns are {role, content} dicts; some releases use "speaker"/"text"
@@ -134,14 +139,29 @@ def load_longmemeval(path: str, limit: Optional[int] = None) -> List[ConvSample]
                 content = (content or "").strip()
                 if not content:
                     continue  # drop empty turns (embedders reject empty content)
-                turns.append({"role": _norm_role(role), "content": content})
+                # tag the session id onto each turn so recall@k can map retrieved
+                # content back to its source session (the evidence granularity).
+                turns.append({"role": _norm_role(role), "content": content,
+                              "dia_id": sid})
             ts = dates[j] if j < len(dates) else None
-            sessions.append(ConvSession(session_id=f"{i}_s{j}", turns=turns, timestamp=ts))
+            sessions.append(ConvSession(session_id=sid, turns=turns, timestamp=ts))
+        # Abstention ("false premise"): marked by a "_abs" question_id suffix (paper
+        # §3.2: 30 such questions). Correct behavior = abstain ("I don't know").
+        qid = str(inst.get("question_id", i))
+        is_abs = qid.endswith("_abs")
+        cat = inst.get("question_type") or inst.get("category")
+        if is_abs:
+            cat = "abstention"
+            answer = "Not answerable / no information in the conversation"
+        else:
+            answer = str(inst.get("answer", ""))
         qa = [ConvQA(
             question=inst.get("question", ""),
-            answer=str(inst.get("answer", "")),
-            category=inst.get("question_type") or inst.get("category"),
-            qid=str(inst.get("question_id", i)),
+            answer=answer,
+            category=cat,
+            qid=qid,
+            adversarial=is_abs,
+            evidence=inst.get("answer_session_ids"),
         )]
         samples.append(ConvSample(
             sample_id=str(inst.get("question_id", i)),

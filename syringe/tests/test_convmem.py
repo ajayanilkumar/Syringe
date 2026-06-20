@@ -193,3 +193,30 @@ def test_skip_adversarial_now_works():
     from syringe.eval.convmem import load_locomo, default_path
     s = load_locomo(default_path("locomo"), limit=10, skip_adversarial=True)
     assert not any(q.adversarial for sm in s for q in sm.qa)
+
+
+# --- LongMemEval: paper-faithful loader (evidence, abstention, dates) ----------
+
+def test_longmemeval_loader_evidence_abstention_dates():
+    from syringe.eval.convmem import load_longmemeval, default_path
+    s = load_longmemeval(default_path("longmemeval"), limit=500)
+    assert len(s) == 500
+    adv = [q for sm in s for q in sm.qa if q.adversarial]
+    assert len(adv) == 30                       # paper: 30 false-premise questions
+    assert all(q.category == "abstention" for q in adv)
+    # every QA has session-level evidence (answer_session_ids) for recall@k
+    assert all(q.evidence for sm in s for q in sm.qa)
+    # evidence ids match real haystack session ids (recall@k is computable)
+    sm0 = s[0]
+    sess_ids = {se.session_id for se in sm0.sessions}
+    assert set(sm0.qa[0].evidence) & sess_ids
+    # sessions carry dates (haystack_dates) for the temporal-reasoning subset
+    assert sm0.sessions[0].timestamp
+
+
+def test_abstention_phrasings_score_correct():
+    from syringe.eval.convmem.score import score_qa
+    for pred in ("You did not mention a 30-gallon tank.",
+                 "I don't have any record of that.",
+                 "That wasn't mentioned in our conversation."):
+        assert score_qa("Q", "Not answerable", pred, adversarial=True)["f1"] == 1.0

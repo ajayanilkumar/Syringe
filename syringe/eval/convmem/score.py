@@ -131,7 +131,11 @@ _ABSTAIN_CUES = ("not answerable", "cannot be answered", "can't be answered",
                  "not possible to answer", "isn't mentioned", "no mention",
                  "not provided", "no answer", "not in the conversation",
                  "not available", "insufficient information", "cannot find",
-                 "can't find", "no indication", "not clear", "unclear")
+                 "can't find", "no indication", "not clear", "unclear",
+                 "did not mention", "didn't mention", "you never", "have not mentioned",
+                 "haven't mentioned", "no record", "any record", "not aware of",
+                 "false premise", "no such", "never mentioned", "not been mentioned",
+                 "wasn't mentioned", "was not mentioned", "weren't mentioned")
 
 
 def _looks_like_abstention(pred: str) -> bool:

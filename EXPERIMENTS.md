@@ -174,6 +174,29 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20 (LongMemEval brought to paper-faithful parity — read ICLR 2025 paper)**
+  Fixed the LME loader to mirror the LoCoMo fixes, per Wu et al. 2025:
+  * **Evidence/recall@k** [DONE]: capture answer_session_ids (SESSION-level evidence,
+    vs LoCoMo turn-level) + tag each turn with its haystack_session_id so the runner
+    maps retrieved content -> source session. All 500 QA now carry evidence; ids match
+    haystack sessions; recall@k works end-to-end. NOTE: §3.3 makes Recall@k + NDCG@k
+    the HEADLINE retrieval metric here ("human-annotated answer location labels") —
+    this is exactly the Axis-2 (memory quality) the user asked for, straight from the
+    benchmark authors. Their own error analysis (Fig 14) splits Correct/Wrong x
+    Retrieval/Generation — the two-axis framing validated.
+  * **Abstention** [DONE]: 30 "_abs" question_ids flagged adversarial=True, gold=abstain.
+  * **Dates** [DONE]: haystack_dates reach sessions (date-stamp fix applies).
+  * **Categories**: 7 LME types pass through (single-session-user/assistant/preference,
+    multi-session, knowledge-update, temporal-reasoning, abstention).
+  * **METRIC [IMPORTANT]**: LME's official metric is the LLM-JUDGE (§3.3, Fig 10), NOT
+    F1 — with PER-TYPE judge prompts: temporal allows off-by-one days; knowledge-update
+    accepts the updated answer; preference uses a rubric; abstention checks decline.
+    So F1 is a LoCoMo-only number; for LME report JUDGE + recall@k. TODO (not yet):
+    add the 4 per-type judge prompts to match their 97%-human-agreement evaluator.
+  Net: LME is now loadable with correct evidence/abstention/dates and ready to run as
+  the SECOND conversational benchmark. Still pending before a real LME run: per-type
+  judge prompts; confirm 115k-token histories fit our context-budget conditions.
+
 - **2026-06-20 (LongMemEval gap — parallel to the LoCoMo fixes)** — Confirmed both
   convmem datasets are DIFFERENT benchmarks and BOTH are downloaded
   (locomo10.json 2.8MB; longmemeval_s.json 277MB), but we have ONLY run LoCoMo.
