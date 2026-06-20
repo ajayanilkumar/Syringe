@@ -72,7 +72,8 @@ def run_sample(sample: ConvSample, agent_llm, judge_llm,
         prompt_tokens = count_tokens(ctx) + count_tokens(qa.question)
         pred = answer_question(agent_llm, ctx, qa.question)
         is_abst = bool(getattr(qa, "adversarial", False))
-        sc = score_qa(qa.question, qa.answer, pred, judge_llm, adversarial=is_abst)
+        sc = score_qa(qa.question, qa.answer, pred, judge_llm, adversarial=is_abst,
+                      category=qa.category)
         # recall@k: which gold-evidence turns' content appears in the retrieved ctx?
         retrieved_dia = [dia for pref, dia in content_to_dia.items() if pref in ctx]
         rec = recall_at_k(retrieved_dia, getattr(qa, "evidence", None))

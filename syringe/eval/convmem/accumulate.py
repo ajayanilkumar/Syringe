@@ -187,7 +187,8 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
         pt = count_tokens(ctx) + count_tokens(qa.question)
         pred = answer_question(agent_llm, ctx, qa.question)
         is_abst = bool(getattr(qa, "adversarial", False))
-        sc = score_qa(qa.question, qa.answer, pred, judge_llm, adversarial=is_abst)
+        sc = score_qa(qa.question, qa.answer, pred, judge_llm, adversarial=is_abst,
+                      category=qa.category)
         judge = sc["judge"] if sc["judge"] is not None else 0.0
         # recall@k (Axis 2, memory quality): which gold-evidence turns/sessions'
         # content made it into the retrieved context? None when no gold evidence

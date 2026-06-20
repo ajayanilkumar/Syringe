@@ -220,3 +220,18 @@ def test_abstention_phrasings_score_correct():
                  "I don't have any record of that.",
                  "That wasn't mentioned in our conversation."):
         assert score_qa("Q", "Not answerable", pred, adversarial=True)["f1"] == 1.0
+
+
+def test_longmemeval_per_type_judge_prompts():
+    """LME (Wu et al. 2025 Fig 10) grades with type-specific rubrics. judge_prompt
+    must route by category; abstention overrides all."""
+    from syringe.eval.convmem.score import judge_prompt
+    assert "off-by-one" in judge_prompt("q", "18 days", "19 days",
+                                        category="temporal-reasoning")
+    assert "updated answer" in judge_prompt("q", "g", "p", category="knowledge-update")
+    assert "rubric" in judge_prompt("q", "g", "p",
+                                    category="single-session-preference").lower()
+    # unlisted type -> generic prompt (no special rule leaks in)
+    assert "off-by-one" not in judge_prompt("q", "g", "p", category="single-session-user")
+    # abstention wins regardless of category
+    assert "ABSTAIN" in judge_prompt("q", "g", "p", abstention=True, category="temporal")

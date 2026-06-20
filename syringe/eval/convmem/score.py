@@ -36,15 +36,69 @@ Did the response correctly ABSTAIN (say it cannot be determined / not in the \
 conversation / unknown), rather than assert a specific answer? Reply with STRICT \
 JSON: {{"correct": true|false, "reasoning": "..."}}"""
 
+# Per-question-type judge prompts, transcribed from the LongMemEval paper (Wu et al.
+# ICLR 2025, Fig 10). LME's official metric is an LLM-judge with these type-specific
+# rubrics (97%+ human agreement). Keys match our loader's category names.
+_TEMPORAL_JUDGE_PROMPT = """I will give you a question, a correct answer, and a \
+response from a model. Please decide if the response contains the correct answer. If \
+the response is equivalent to the correct answer or contains all the intermediate \
+steps to get the correct answer, it is correct. If the response only contains a \
+subset of the information required by the answer, it is incorrect. In addition, do \
+NOT penalize off-by-one errors for the number of days/weeks/months (e.g. predicting \
+19 days when the answer is 18 is still correct).
 
-def judge_prompt(question: str, gold: str, pred: str, abstention: bool = False) -> str:
+QUESTION: {question}
+CORRECT ANSWER: {gold}
+MODEL RESPONSE: {pred}
+
+Reply with STRICT JSON: {{"correct": true|false, "reasoning": "..."}}"""
+
+_KNOWLEDGE_UPDATE_JUDGE_PROMPT = """I will give you a question, a correct answer, and \
+a response from a model. Please decide if the response contains the correct answer. \
+If the response contains some previous (outdated) information ALONG WITH an updated \
+answer, it is still correct as long as the updated answer is the required one.
+
+QUESTION: {question}
+CORRECT ANSWER: {gold}
+MODEL RESPONSE: {pred}
+
+Reply with STRICT JSON: {{"correct": true|false, "reasoning": "..."}}"""
+
+_PREFERENCE_JUDGE_PROMPT = """I will give you a question, a rubric for the desired \
+personalized response, and a response from a model. Please decide if the response \
+satisfies the desired response. The model does NOT need to reflect all points in the \
+rubric — it is correct as long as it recalls and uses the user's personal \
+information correctly.
+
+QUESTION: {question}
+RUBRIC FOR DESIRED RESPONSE: {gold}
+MODEL RESPONSE: {pred}
+
+Reply with STRICT JSON: {{"correct": true|false, "reasoning": "..."}}"""
+
+# Map LME category -> its specialized judge prompt. Unlisted types use _JUDGE_PROMPT.
+_TYPE_JUDGE_PROMPTS = {
+    "temporal": _TEMPORAL_JUDGE_PROMPT,
+    "temporal-reasoning": _TEMPORAL_JUDGE_PROMPT,
+    "temporal_reasoning": _TEMPORAL_JUDGE_PROMPT,
+    "knowledge-update": _KNOWLEDGE_UPDATE_JUDGE_PROMPT,
+    "knowledge_update": _KNOWLEDGE_UPDATE_JUDGE_PROMPT,
+    "single-session-preference": _PREFERENCE_JUDGE_PROMPT,
+    "single_session_preference": _PREFERENCE_JUDGE_PROMPT,
+}
+
+
+def judge_prompt(question: str, gold: str, pred: str, abstention: bool = False,
+                 category: Optional[str] = None) -> str:
     """The exact judge prompt (shared by sync + batch judging so they never drift).
-    For ``abstention`` (adversarial) questions, correctness = the prediction declined
-    to answer, NOT a content match against a gold."""
+    For ``abstention`` questions, correctness = the prediction declined to answer.
+    For LongMemEval question types with special grading rules (temporal off-by-one,
+    knowledge-update accepts the updated answer, preference uses a rubric) the
+    matching per-type prompt is used; everything else uses the generic prompt."""
     if abstention:
         return _ABSTAIN_JUDGE_PROMPT.format(question=question[:2000], pred=pred[:2000])
-    return _JUDGE_PROMPT.format(question=question[:2000], gold=gold[:1000],
-                                pred=pred[:2000])
+    tmpl = _TYPE_JUDGE_PROMPTS.get((category or "").lower(), _JUDGE_PROMPT)
+    return tmpl.format(question=question[:2000], gold=gold[:1000], pred=pred[:2000])
 
 
 def parse_verdict(text: str) -> Optional[float]:
@@ -59,10 +113,11 @@ def parse_verdict(text: str) -> Optional[float]:
 
 
 def judge_answer(question: str, gold: str, pred: str, judge_llm,
-                 abstention: bool = False) -> Optional[float]:
+                 abstention: bool = False, category: Optional[str] = None) -> Optional[float]:
     """1.0 if ``pred`` is judged correct vs ``gold``, else 0.0. ``None`` if the
     judge errors. For abstention questions (gold says "no answer"), a correct
-    prediction is one that declines / says it cannot be determined."""
+    prediction is one that declines. ``category`` selects the LongMemEval per-type
+    grading rubric (temporal off-by-one, knowledge-update, preference) when present."""
     if judge_llm is None:
         return None
     if not (pred or "").strip():
@@ -71,7 +126,8 @@ def judge_answer(question: str, gold: str, pred: str, judge_llm,
         return 1.0 if abstention else 0.0
     try:
         text = judge_llm.generate(
-            judge_prompt(question, gold, pred, abstention=abstention), max_tokens=200)
+            judge_prompt(question, gold, pred, abstention=abstention,
+                         category=category), max_tokens=200)
         return parse_verdict(text)
     except Exception:
         return None
@@ -107,10 +163,11 @@ def f1_partial_match(pred: str, gold: str) -> float:
 
 
 def score_qa(question: str, gold: str, pred: str, judge_llm=None,
-             adversarial: bool = False) -> dict:
+             adversarial: bool = False, category: Optional[str] = None) -> dict:
     """Score one QA both ways: paper-comparable F1 partial-match AND the LLM-judge
     0/1. For adversarial questions, F1 is computed against an abstention check
-    (correct iff the prediction declines). Returns {"f1": float, "judge": 0/1/None}.
+    (correct iff the prediction declines). ``category`` routes the judge to the
+    LongMemEval per-type rubric. Returns {"f1": float, "judge": 0/1/None}.
     """
     if adversarial:
         # F1 for adversarial: 1.0 if the prediction abstains, else 0.0 (no token
@@ -119,7 +176,8 @@ def score_qa(question: str, gold: str, pred: str, judge_llm=None,
         f1 = 1.0 if declined else 0.0
     else:
         f1 = f1_partial_match(pred, gold)
-    judge = judge_answer(question, gold, pred, judge_llm, abstention=adversarial)
+    judge = judge_answer(question, gold, pred, judge_llm, abstention=adversarial,
+                         category=category)
     return {"f1": f1, "judge": judge}
 
 

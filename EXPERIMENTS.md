@@ -174,6 +174,17 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20 (LongMemEval per-type judge prompts — LME metric now complete)** —
+  Added the 4 type-specific judge prompts from Wu et al. 2025 Fig 10 (the LME official
+  evaluator, 97%+ human agreement): TEMPORAL (do not penalize off-by-one days/weeks),
+  KNOWLEDGE-UPDATE (accept the updated answer even if outdated info is also present),
+  PREFERENCE (rubric-based, partial coverage OK), and the generic prompt for the rest;
+  abstention prompt overrides all. judge_prompt/judge_answer/score_qa now take a
+  `category` and route accordingly; runner + accumulate pass qa.category. This makes
+  the LLM-judge axis paper-faithful for BOTH benchmarks (LoCoMo generic, LME per-type).
+  Notebook results cell now shows recall@k alongside judge_acc + f1 (3-metric view:
+  Axis-1 judge, Axis-1 f1[LoCoMo], Axis-2 recall@k). LME is now fully runnable.
+
 - **2026-06-20 (recall@k added to the ACCUMULATION harness — Axis 2 now live where we
   actually run)** — accumulate.py never computed recall@k — only the standard runner
   did. Fixed: build content-prefix -> dia_id from the (capped) ingested sessions, and
