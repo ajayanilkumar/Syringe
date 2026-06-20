@@ -154,6 +154,28 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20** — Trace log after the selector fix showed retrieval HEALTHY
+  (zeros 12/45 -> 1/15, mean 1.73 -> 4.40 turns, on-topic selections) but accuracy
+  still 0.07. Two further root causes found in the log:
+  (1) **Corrupted turn summaries.** Most inject lines read `turn_summary=Please
+  provide the content of the "Tools used" and "Response" sections...` — the
+  summarizer prompt hard-coded empty `Tools used:`/`Response:` lines, so on
+  conversational turns (no tools/response) the LLM replied with a meta-request. The
+  router + recency gate READ these summaries, so they were reasoning over garbage.
+  Fix: conditional scaffolding (only include tool/response lines when non-empty) +
+  a guard that falls back to the raw utterance if the model still degenerates.
+  (2) **Over-aggressive MAX_TURNS=20.** LoCoMo questions span the full ~200+ turn
+  conversation; at 20 turns most questions had NO evidence in-window -> every
+  condition near 0 (a measurement-ceiling artifact, not a Syringe failure). Bumped
+  diagnostic MAX_TURNS -> 60. Re-run pending.
+
+- **PLANNED (next code change)** — Add the cascade-style logger to the BASELINE
+  context managers we run (langmem, mem0, llamaindex, resum, zep) across all
+  benchmark harnesses, so we can see what each baseline retrieves/stores too.
+  Exclude full_history and sliding_window/recent (trivially transparent — they just
+  format text). Goal: same input/output visibility for baselines as we now have for
+  syringe, to debug fairly across conditions.
+
 - **2026-06-20** — DIAGNOSED the empty-injection bug via the new cascade trace log.
   syringe injected ~67 tokens (vs full-history ~3500), 12/45 draws injected 0 turns.
   Trace showed the cascade was correct UNTIL the turn selector: recency_gate ✅

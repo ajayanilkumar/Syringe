@@ -19,14 +19,31 @@ class Summarizer:
 
     def turn_summary(self, user_query: str, tool_calls: List[ToolCallRecord], agent_response: str) -> str:
         tools = ", ".join(f"{tc.tool_name}({tc.result_summary})" for tc in tool_calls)
+        resp = (agent_response or "").strip()
+        # Build the prompt from ONLY the fields that exist. Tool-agent turns have
+        # tools+response; conversational turns (convmem) have neither — including
+        # empty "Tools used:" / "Response:" lines makes the LLM reply "please
+        # provide the content...", which then poisons the router/gate that read
+        # this summary. Conditional scaffolding keeps it task-agnostic.
+        lines = [f"Utterance: {user_query}"]
+        if tools:
+            lines.append(f"Tools used: {tools}")
+        if resp:
+            lines.append(f"Response: {resp[:300]}")
+        body = "\n".join(lines)
         prompt = (
-            "Summarize this interaction in 1-2 concise sentences. "
-            "Preserve specific data references (table names, column names, numbers, IDs).\n\n"
-            f"User asked: {user_query}\n"
-            f"Tools used: {tools}\n"
-            f"Response: {agent_response[:300]}\n\nSummary:"
+            "Summarize this interaction in 1-2 concise sentences, capturing the key "
+            "facts stated (who/what/when, names, numbers, IDs, table/column names). "
+            "Write the summary directly; do not ask for more content.\n\n"
+            f"{body}\n\nSummary:"
         )
-        return self.llm.generate(prompt, max_tokens=100)
+        out = (self.llm.generate(prompt, max_tokens=100) or "").strip()
+        # Last-resort guard: if the model still degenerates into a meta-reply,
+        # fall back to the raw utterance (always better than "please provide...").
+        low = out.lower()
+        if not out or "provide the content" in low or low.startswith("please provide"):
+            return user_query[:200]
+        return out
 
     def update_cluster_summary(self, cluster: TopicCluster, new_turn: TurnNode) -> str:
         prompt = (

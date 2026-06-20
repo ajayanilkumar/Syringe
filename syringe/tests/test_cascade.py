@@ -152,3 +152,40 @@ def test_turn_selector_fallback_noop_when_no_candidates():
     # no turns injected -> no candidates -> empty, no crash
     dec = run_turn_selector("q", s.embedding_model.embed("q"), [], s)
     assert dec.selections == []
+
+
+# --- turn summary must not degenerate on conversational (no tool/response) turns ---
+
+def test_turn_summary_conversational_no_meta_reply():
+    """convmem turns have no tools and no response. The summary prompt must NOT
+    include empty 'Tools used:'/'Response:' scaffolding (which made the LLM reply
+    'please provide the content...', poisoning the router/gate that read it)."""
+    from syringe.operations.summarization import Summarizer
+    from syringe.core.config import SyringeConfig
+
+    class _MetaIfEmptyScaffold:
+        def generate(self, prompt, max_tokens=100):
+            # degenerate ONLY if shown empty Tools/Response lines (the old bug)
+            if "Tools used: \n" in prompt or "Response: \n" in prompt:
+                return "Please provide the content of the Tools and Response sections."
+            return "Caroline attended an LGBTQ support group."
+
+    s = Summarizer(_MetaIfEmptyScaffold(), SyringeConfig())
+    out = s.turn_summary("Caroline: I went to a LGBTQ support group.", [], "")
+    assert "provide the content" not in out.lower()
+    assert "caroline" in out.lower()
+
+
+def test_turn_summary_meta_reply_guard_falls_back_to_utterance():
+    from syringe.operations.summarization import Summarizer
+    from syringe.core.config import SyringeConfig
+
+    class _AlwaysMeta:
+        def generate(self, prompt, max_tokens=100):
+            return "Please provide the content so I can summarize."
+
+    s = Summarizer(_AlwaysMeta(), SyringeConfig())
+    out = s.turn_summary("Melanie: I painted a lake sunrise last year.", [], "")
+    # guard kicks in -> raw utterance, never the meta-reply
+    assert "provide the content" not in out.lower()
+    assert "painted a lake sunrise" in out
