@@ -143,6 +143,36 @@ def test_turn_selector_fallback_injects_when_llm_returns_empty():
     assert all("fallback" in sel.reasoning for sel in dec.selections)
 
 
+def test_cluster_router_fallback_injects_when_llm_rejects_all_clusters():
+    """At higher accumulation N the router can reject the correct on-topic cluster
+    because its lossy summary omits the queried fact (trace: cluster_ids=[] ->
+    injected_turns=0, recall collapses to 0.00). When clusters exist and memory is
+    needed, the embedding-nearest backstop must route + inject instead of nothing."""
+    from syringe.schemas import ClusterRouteDecision, RecencyDecision
+    from syringe.llm import StubRetrievalLLM
+
+    class _RejectAllRouterLLM(StubRetrievalLLM):
+        def generate_structured(self, prompt, schema, max_tokens=1024):
+            if schema is ClusterRouteDecision:
+                return ClusterRouteDecision(cluster_ids=[], reasoning="summary omits fact")
+            if schema is RecencyDecision:
+                return RecencyDecision(needs_memory=True, sufficient_in_recent=False,
+                                       recent_turn_ids=[], reasoning="need deep")
+            return super().generate_structured(prompt, schema, max_tokens)
+
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False),
+                retrieval_llm=_RejectAllRouterLLM())
+    for i in range(6):
+        s.inject(user_query=f"Caroline mentioned fact number {i} about her life",
+                 agent_response="")
+    dose = s.draw("What did Caroline say about her life?")
+    # backstop fired: the router returned [] but memory was still injected
+    assert dose.metadata["used_memory"] is True, \
+        "router-[] fallback must inject, not return empty"
+    assert dose.to_string() != ""
+
+
 def test_turn_selector_fallback_noop_when_no_candidates():
     import numpy as np
     from syringe.llm import StubRetrievalLLM

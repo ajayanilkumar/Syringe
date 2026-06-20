@@ -29,8 +29,16 @@ CURRENT QUERY:
 Decide which cluster id(s) the agent must retrieve from to handle this query. \
 PRIORITIZE RECALL: if a query could plausibly span or reference MULTIPLE topics, \
 include ALL of them — over-including a cluster is cheap, missing the one that \
-holds the referenced context causes failure. Return an empty list ONLY if the \
-query clearly starts a new/unrelated topic needing none of the existing context. \
+holds the referenced context causes failure.
+
+CRITICAL: the summaries are LOSSY abstracts — they do NOT list every fact in a \
+cluster. Route by whether a cluster is about the right PEOPLE / TOPIC / ENTITIES the \
+query concerns, NOT by whether the summary already states the specific answer. If a \
+cluster is about the person or subject the query asks about, INCLUDE it even if its \
+summary doesn't mention the exact detail — the detail lives in the underlying turns, \
+which is exactly what retrieval will fetch. Do NOT reject a clearly on-topic cluster \
+just because its summary omits the queried fact. Return an empty list ONLY if NO \
+cluster concerns the query's people/topic at all (a genuinely new, unrelated topic). \
 Include a brief reasoning."""
 
 

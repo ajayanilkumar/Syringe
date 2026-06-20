@@ -64,16 +64,28 @@ class Retriever:
         log_step("cluster_router", cluster_ids=route.cluster_ids,
                  reasoning=route.reasoning)
         if not route.cluster_ids:
-            # No relevant cluster — but recent turns may still matter.
-            if recent_ids:
-                self._add_turns(mem, recent_ids, syringe, kind="recent",
-                                reasoning="recent context; no matching cluster")
-            # Same recall backstop on the no-cluster exit.
-            self._run_completeness(mem, query, syringe)
-            mem.used_memory = not mem.is_empty()
-            log_step("draw_exit", via="no_cluster",
-                     injected_turns=len(mem.items), recent_ids=recent_ids)
-            return mem
+            # The router declined every cluster. This is a RECALL HOLE: at higher
+            # accumulation N the router sometimes rejects the correct (on-topic)
+            # cluster because its lossy summary doesn't state the queried fact. Rather
+            # than inject nothing, fall back to the embedding-nearest cluster(s) and
+            # let the turn_selector do its job — the answer lives in the turns, not
+            # the summary. Favors recall over the token-savings of bailing out.
+            fb_clusters = self._nearest_clusters(q_emb, syringe,
+                                                 k=syringe.config.cluster_router_fallback_k)
+            if fb_clusters:
+                route.cluster_ids = fb_clusters
+                log_step("cluster_router_fallback", cluster_ids=fb_clusters,
+                         reasoning="router returned []; embedding-nearest backstop")
+            else:
+                # Truly no clusters to fall back to — keep recent + completeness.
+                if recent_ids:
+                    self._add_turns(mem, recent_ids, syringe, kind="recent",
+                                    reasoning="recent context; no matching cluster")
+                self._run_completeness(mem, query, syringe)
+                mem.used_memory = not mem.is_empty()
+                log_step("draw_exit", via="no_cluster",
+                         injected_turns=len(mem.items), recent_ids=recent_ids)
+                return mem
 
         # --- Layer 2: turn selector ---
         turn_dec = run_turn_selector(query, q_emb, route.cluster_ids, syringe)
@@ -128,6 +140,17 @@ class Retriever:
                    if it.source_turn_id not in before and it.source_turn_id is not None]
         if new_ids:
             self._maybe_fragments(mem, query, new_ids, syringe)
+
+    def _nearest_clusters(self, q_emb, syringe, k: int) -> List[str]:
+        """Embedding-nearest cluster ids (cosine to centroid), recall backstop for
+        when the LLM router returns []. Reuses the write-path shortlist util."""
+        from .shortlist import shortlist
+        clusters = list(syringe.clusters.values())
+        if not clusters:
+            return []
+        ranked = shortlist(clusters, max(1, k), query_embedding=q_emb,
+                           candidate_embeddings=[c.centroid for c in clusters])
+        return [c.cluster_id for c in ranked]
 
     def _add_turns(self, mem: Memory, turn_ids: List[int], syringe, kind, reasoning):
         for tid in turn_ids:

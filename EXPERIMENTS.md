@@ -174,6 +174,27 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20 (N3 COLLAPSE root-caused + fixed — cluster_router recall hole)** —
+  syringe N3 cratered: recall@k=0.00, judge=0.00, toks=87 (vs N1 0.61/0.17/154). Trace
+  showed the cause: at N3 the graph has 3 interleaved samples in 3 clusters, and the
+  cluster_router returned cluster_ids=[] on 9 draws -> injected_turns=0 -> nothing
+  retrieved. Smoking-gun reasoning line: "...charity race involving Melanie, which is
+  NOT MENTIONED in the summaries of cluster_0 (John/Maria), cluster_1 (Caroline and
+  Melanie)..." -> the router CORRECTLY identified cluster_1 as the Caroline/Melanie
+  cluster but rejected it because the lossy SUMMARY didn't state the specific fact.
+  Same class as the earlier summarizer bug: over-trusting the lossy abstract. The
+  evidence lives in the underlying TURNS, which retrieval would have fetched. TWO fixes:
+  (1) router prompt now explicitly says summaries are LOSSY -> route by whether a
+  cluster is about the right PEOPLE/TOPIC, not whether the summary states the answer;
+  do NOT reject an on-topic cluster for an omitted fact.
+  (2) hard backstop: when the router returns [] but memory is needed, fall back to the
+  embedding-NEAREST k clusters (cluster_router_fallback_k=2) and run the selector — no
+  more injected_turns=0 on a populated graph. New test forces router=[] and asserts the
+  draw still injects. 173 passed. This was a RECALL bug (not accuracy/model) — exactly
+  what the Axis-2 metric was built to catch; without recall@k we'd have mis-read N3 as
+  "syringe degrades under accumulation" when really the router was silently bailing.
+  Re-run syringe N1-N6 to confirm recall recovers at N3+.
+
 - **2026-06-20 (recall@k ATTRIBUTION — the verdict on "are we losing?")** — syringe N1:
   recall@k=0.61, judge=0.17, f1=0.07, toks=154 (vs full_history recall=1.0, judge=0.30,
   toks=2449). VERDICT: the memory is NOT the bottleneck in the way feared — syringe
