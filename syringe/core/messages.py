@@ -165,3 +165,43 @@ def _call_name(tc: Any) -> str:
     if isinstance(tc, dict):
         return tc.get("name") or (tc.get("function") or {}).get("name") or "tool"
     return getattr(tc, "name", "tool")
+
+
+def render_turn(turn: Any, *, max_chars: int = 300, with_id: bool = True,
+                prefer_summary: bool = True) -> str:
+    """Render a TurnNode for a cascade prompt — THE single rendering path.
+
+    Uses the turn's ``.messages`` exchange when present (message path); otherwise
+    falls back to the derived fields (legacy path). This replaces the duplicated
+    "Turn N: ... | tools: ... | response: ..." templates that lived in the recency
+    gate, turn selector, and completeness check — the duplication that caused the
+    same tool-agent-framing bug to reappear in three files.
+
+    ``prefer_summary``: lead with the LLM turn_summary if available (it's the
+    distilled fact), then the rendered exchange/utterance as backup detail.
+    """
+    tid = getattr(turn, "turn_id", "?")
+    prefix = f"Turn {tid}: " if with_id else ""
+    summary = (getattr(turn, "turn_summary", "") or "").strip()
+    msgs = getattr(turn, "messages", None)
+    if msgs:
+        body = render_exchange(msgs, max_chars=max_chars)
+    else:
+        # legacy turn: synthesize an exchange view from derived fields
+        parts = []
+        uq = (getattr(turn, "user_query", "") or "").strip()
+        if uq:
+            parts.append(f"User: {uq}")
+        tcs = getattr(turn, "tool_calls", None) or []
+        if tcs:
+            names = ", ".join(getattr(tc, "tool_name", "tool") for tc in tcs)
+            parts.append(f"Assistant called: {names}")
+        resp = (getattr(turn, "agent_response", "") or "").strip()
+        if resp:
+            parts.append(f"Assistant: {resp[:200]}")
+        body = " | ".join(parts)
+    if prefer_summary and summary:
+        text = f"{summary} || {body}" if body else summary
+    else:
+        text = body or summary
+    return (prefix + text)[:len(prefix) + max_chars]

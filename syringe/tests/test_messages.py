@@ -173,3 +173,41 @@ def test_legacy_inject_still_works_identically():
     assert t.user_query == "q" and t.agent_response == "a"
     assert len(t.artifact_ids) >= 1
     assert t.messages is None                    # legacy path -> no message list
+
+
+# --- render_turn: single render path for both legacy + message turns (step 3) ---
+
+def test_render_turn_message_path():
+    from syringe.core.messages import render_turn
+    s = _mk_syringe()
+    t = s.inject_messages([Message("user", "rows?"),
+                           Message("assistant", "", tool_calls=[{"name": "sql_executor"}]),
+                           Message("tool", "42 rows", name="sql_executor"),
+                           Message("assistant", "There are 42.")])
+    out = render_turn(t)
+    assert f"Turn {t.turn_id}" in out
+    assert "sql_executor" in out or "There are 42" in out
+
+
+def test_render_turn_legacy_path():
+    from syringe.core.messages import render_turn
+    from syringe.core.types import ToolCallRecord
+    s = _mk_syringe()
+    t = s.inject(user_query="show stores", tool_calls=[ToolCallRecord("sql", {})],
+                 agent_response="done", tool_outputs=[[[1]]])
+    out = render_turn(t)
+    assert f"Turn {t.turn_id}" in out
+    # legacy turn has no .messages but still renders user/assistant
+    assert "show stores" in out or "done" in out
+
+
+def test_cascade_still_injects_after_render_migration():
+    """End-to-end: after routing all prompt sites through render_turn, a
+    back-reference query still retrieves prior turns (no regression)."""
+    s = _mk_syringe()
+    for i in range(4):
+        s.inject_messages([Message("user", f"Caroline mentioned fact {i}"),
+                           Message("assistant", "noted")])
+    dose = s.draw("What did Caroline mention?")
+    # stub LLM routes through the full cascade; should inject >0 turns
+    assert dose.to_string(view="compact").strip() != ""

@@ -233,7 +233,8 @@ class Syringe:
             if not tc.result_summary:
                 tc.result_summary = self.protocol.summarize_tool_call(tc)
 
-        turn_summary = self._generate_turn_summary(user_query, tool_calls, agent_response)
+        turn_summary = self._generate_turn_summary(user_query, tool_calls,
+                                                    agent_response, messages)
         turn = TurnNode(
             turn_id=turn_id,
             user_query=user_query,
@@ -361,9 +362,15 @@ class Syringe:
                                            EdgeType.ARTIFACT_DERIVED_FROM))
         return artifact_ids
 
-    def _generate_turn_summary(self, user_query, tool_calls, agent_response) -> str:
+    def _generate_turn_summary(self, user_query, tool_calls, agent_response,
+                               messages=None) -> str:
         if self.config.generate_summaries:
-            return self.summarizer.turn_summary(user_query, tool_calls, agent_response)
+            return self.summarizer.turn_summary(user_query, tool_calls,
+                                                agent_response, messages)
+        # extractive fallback (no LLM): render the exchange if present, else fields
+        if messages:
+            from .messages import render_exchange
+            return render_exchange(messages, max_chars=300)
         tools = "; ".join(tc.result_summary or tc.tool_name for tc in tool_calls)
         base = user_query
         if tools:

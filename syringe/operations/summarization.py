@@ -17,20 +17,27 @@ class Summarizer:
         self.llm = llm
         self.config = config
 
-    def turn_summary(self, user_query: str, tool_calls: List[ToolCallRecord], agent_response: str) -> str:
-        tools = ", ".join(f"{tc.tool_name}({tc.result_summary})" for tc in tool_calls)
-        resp = (agent_response or "").strip()
-        # Build the prompt from ONLY the fields that exist. Tool-agent turns have
-        # tools+response; conversational turns (convmem) have neither — including
-        # empty "Tools used:" / "Response:" lines makes the LLM reply "please
-        # provide the content...", which then poisons the router/gate that read
-        # this summary. Conditional scaffolding keeps it task-agnostic.
-        lines = [f"Utterance: {user_query}"]
-        if tools:
-            lines.append(f"Tools used: {tools}")
-        if resp:
-            lines.append(f"Response: {resp[:300]}")
-        body = "\n".join(lines)
+    def turn_summary(self, user_query: str, tool_calls: List[ToolCallRecord],
+                     agent_response: str, messages=None) -> str:
+        # Message path (preferred): render the whole exchange — handles chained
+        # tool calls / multiple assistant steps richly, via the single renderer.
+        if messages:
+            from ..core.messages import render_exchange
+            body = render_exchange(messages, max_chars=600, include_tool_output=True)
+        else:
+            # Legacy path: build the prompt from ONLY the fields that exist.
+            # Tool-agent turns have tools+response; conversational turns have
+            # neither — including empty "Tools used:"/"Response:" lines makes the
+            # LLM reply "please provide the content...", poisoning the router/gate
+            # that read this summary. Conditional scaffolding keeps it task-agnostic.
+            tools = ", ".join(f"{tc.tool_name}({tc.result_summary})" for tc in tool_calls)
+            resp = (agent_response or "").strip()
+            lines = [f"Utterance: {user_query}"]
+            if tools:
+                lines.append(f"Tools used: {tools}")
+            if resp:
+                lines.append(f"Response: {resp[:300]}")
+            body = "\n".join(lines)
         prompt = (
             "Summarize this interaction in 1-2 concise sentences, capturing the key "
             "facts stated (who/what/when, names, numbers, IDs, table/column names). "

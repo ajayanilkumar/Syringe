@@ -39,17 +39,10 @@ deeper search runs.
 
 
 def _render_recent(syringe: "Syringe", k: int) -> List[str]:
+    from ...core.messages import render_turn
     ids = sorted(syringe.turns.keys(), reverse=True)[:k]
     ids = sorted(ids)
-    lines = []
-    for tid in ids:
-        t = syringe.turns[tid]
-        tools = "; ".join(
-            f"{tc.tool_name}({tc.result_summary or ''})" for tc in t.tool_calls
-        )
-        summary = t.turn_summary or t.user_query
-        lines.append(f"Turn {tid}: {summary}" + (f" | tools: {tools}" if tools else ""))
-    return lines
+    return [render_turn(syringe.turns[tid]) for tid in ids]
 
 
 def run_recency_gate(query: str, syringe: "Syringe") -> RecencyDecision:

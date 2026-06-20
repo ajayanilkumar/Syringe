@@ -66,16 +66,8 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
         query_embedding=query_embedding,
         candidate_embeddings=[t.user_query_embedding for t in turns],
     )
-    rendered = []
-    for t in cands:
-        tools = "; ".join(
-            f"{tc.tool_name}({tc.result_summary or ''})" for tc in t.tool_calls
-        )
-        rendered.append(
-            f"Turn {t.turn_id}: asked '{t.user_query[:120]}'"
-            + (f" | tools: {tools}" if tools else "")
-            + (f" | result: {t.agent_response[:100]}" if t.agent_response else "")
-        )
+    from ...core.messages import render_turn
+    rendered = [render_turn(t, max_chars=220) for t in cands]
     prompt = _PROMPT.format(turns="\n".join(rendered), query=query)
     decision = syringe.reasoning_llm.generate_structured(
         prompt, TurnSelectionDecision, max_tokens=cfg.retrieval_max_tokens)

@@ -46,9 +46,9 @@ def run_completeness_check(query: str, memory: "Memory", syringe: "Syringe") -> 
     if not candidates:
         return
 
+    from ...core.messages import render_turn
     cand_lines = "\n".join(
-        f"Turn {t.turn_id}: {t.turn_summary or t.user_query[:100]}"
-        for t in candidates[-30:]  # cap the prompt
+        render_turn(t, max_chars=140) for t in candidates[-30:]  # cap the prompt
     )
     ctx = memory.to_string() if hasattr(memory, "to_string") else "\n".join(
         it.content for it in memory.items)
@@ -75,11 +75,5 @@ def run_completeness_check(query: str, memory: "Memory", syringe: "Syringe") -> 
 
 
 def _turn_text(turn) -> str:
-    tools = "; ".join(
-        f"{tc.tool_name}({tc.result_summary or ''})" for tc in turn.tool_calls)
-    parts = [f"Turn {turn.turn_id}: {turn.user_query}"]
-    if tools:
-        parts.append(f"tools: {tools}")
-    if turn.agent_response:
-        parts.append(f"response: {turn.agent_response[:200]}")
-    return " | ".join(parts)
+    from ...core.messages import render_turn
+    return render_turn(turn, max_chars=240)
