@@ -71,15 +71,35 @@ overall accuracy** now that the retriever recall hole and the answer-leak are fi
 3. **Syringe wins throughout** → GO, but reframe the headline as
    efficiency+robustness, not "breaking point."
 
-> **STATUS: NOT YET RUN.** ← update this line the moment the diagnostic completes.
+> **STATUS: GO (efficiency axis).** Diagnostic complete 2026-06-20 — see below.
 
 ### Diagnostic results (fill in)
 
 | date | benchmark | condition | metric | value | tokens | cost | notes |
 |---|---|---|---|---|---|---|---|
-| _pending_ | | | | | | | |
+| 2026-06-20 | convmem LoCoMo interleave | syringe | acc / toks | 0.60/0.47/0.53 @ N=1/3/6 | ~90-115 | ~$6 | flat tokens, healthy retrieval |
+| 2026-06-20 | convmem LoCoMo interleave | full_history | acc / toks | 0.47/0.53/0.47 @ N=1/3/6 | 2378/6673/12530 | (same run) | tokens EXPLODE with N |
+| 2026-06-20 | convmem LoCoMo interleave | recent_history | acc / toks | 0.47/0.13/0.27 @ N=1/3/6 | ~2400/3950/3962 | (same run) | sliding window COLLAPSES under interference |
 
-**Verdict:** _pending_ — GO / NO-GO / reframe.
+**Verdict: GO — on the EFFICIENCY axis (token divergence), with accuracy PARITY.**
+
+What is SOLID (claim these):
+- Syringe matches full_history accuracy at ~1-2% of the tokens (N=6: 0.53@89tok vs
+  0.47@12530tok = ~140x fewer tokens, equal-or-better accuracy).
+- The TOKEN curves diverge hard: full_history 2378->6673->12530 with N; syringe flat
+  ~90-115. This is the breaking-point story on the efficiency axis — unambiguous.
+- Syringe beats sliding-window decisively (0.53 vs 0.27 @ N=6; recent collapses to
+  0.13 @ N=3) — structured memory >> truncation under interference.
+
+What is NOT yet supported (do NOT overclaim):
+- "Syringe degrades MORE GRACEFULLY in ACCURACY as N grows" — accuracy curves are
+  flat and within noise (15-question points, +-7-13% each). The honest read is
+  accuracy PARITY with full_history, not an accuracy crossover. The win is on TOKENS.
+
+Next to firm it up: re-run with MAX_QA ~40-50 (and ideally 3 seeds) so the accuracy
+SHAPE is trustworthy. If accuracy parity holds at larger n, the paper claim is
+"matches the full-context accuracy ceiling at ~100x less context, and stays flat as
+sessions accumulate while full-context grows unboundedly."
 
 ---
 
