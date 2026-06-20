@@ -1,6 +1,6 @@
 # Syringe Schema Redesign — Message-List Exchanges (design doc, review before coding)
 
-**Status: PROPOSED. Do not implement until approved.** This is the analysis + plan
+**Status: APPROVED 2026-06-20 (a/a/a). Implementing per §6.** This is the analysis + plan
 for generalizing Syringe from a hardcoded tool-agent turn shape to an open
 message-list schema, so it plugs into ANY agentic LLM system (chat, tool-agent,
 multi-session dialogue) — the difference between "a SQL-memory we keep patching"
@@ -84,6 +84,20 @@ So the artifact tier is FIRST-CLASS for tool exchanges and naturally DORMANT for
 chat exchanges (no `tool` messages → no artifacts → two-tier) — the schema itself
 decides two-tier vs three-tier, no special-casing.
 
+**ArtifactNode activation is SCHEMA-driven, not DOMAIN-driven (confirmed).** The
+rule: an ArtifactNode is created iff an exchange contains a `tool` message — never
+"if this is CoSQL/AppWorld." The role vocabulary carries the signal; the domain
+never enters activation. Clean split:
+- **Activation** = schema-driven (tool message present → make an artifact). Domain-agnostic.
+- **Typing + fragmentation** = protocol-driven (given the raw `tool` content, what
+  KIND of artifact is it — DataFrame / SQL result / blob — and how to fragment it).
+  Domain-aware, but only AFTER activation.
+This keeps generality where it matters (any tool-emitting agent gets the artifact
+tier automatically) while preserving the protocol's smart per-type handling (e.g.
+DataFrame column-fragmentation). LoCoMo produces 0 artifacts because there's no tool
+message — NOT because we "detected conversational"; CoSQL produces a DataFrame
+artifact because there's a tool message — NOT because we "know it's SQL."
+
 ### 3.3 The single rendering function (kills the duplication)
 ```python
 # syringe/core/messages.py
@@ -148,7 +162,19 @@ calls, single-message exchanges, role-aware rendering.
 
 Each step is independently committable + reversible. No big-bang rewrite.
 
-## 7. OPEN QUESTIONS for review (decide before coding)
+## 7. RESOLVED (approved a/a/a, 2026-06-20)
+
+1. **Schema knob → (a) INFERRED.** No `schema=` parameter. User passes messages;
+   Syringe infers the pattern per exchange (tool messages → artifact tier active;
+   only user → single-message chat). Closed role vocab bounds it.
+2. **Ingestion → (a) BOTH** `inject_messages(exchange)` and `observe(msg)` (buffer,
+   flush a TurnNode at the next `user` message).
+3. **System messages → (a) METADATA.** Stored once as session metadata, EXCLUDED
+   from clustering/retrieval (so they can't pollute recall).
+
+(Original options retained below for the record.)
+
+## 7-orig. OPEN QUESTIONS (now resolved above)
 
 1. **Schema knob form.** Two options:
    - (a) **Inferred (no knob):** user just passes messages; Syringe infers the

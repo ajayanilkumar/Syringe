@@ -1,0 +1,167 @@
+"""Message-list schema for Syringe exchanges (SCHEMA_REDESIGN.md).
+
+The industry-standard message shape (OpenAI/Anthropic/Gemini) is the lingua franca
+every agent framework speaks. Syringe ingests a list of these and treats one
+EXCHANGE (user message up to but excluding the next user message) as one TurnNode.
+
+Closed role vocabulary — users compose ANY permutation but cannot invent roles:
+    system | user | assistant | tool
+
+Key rule — ArtifactNode activation is SCHEMA-driven, not DOMAIN-driven:
+an exchange yields artifacts iff it contains `tool` messages. The protocol then
+TYPES/fragments each artifact (DataFrame vs SQL vs blob). Activation never knows the
+domain; typing does. So LoCoMo (no tool msgs) is naturally two-tier; CoSQL (tool
+msgs) is three-tier — decided by the messages, not by any "if this is SQL" check.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+ROLES = ("system", "user", "assistant", "tool")
+
+
+@dataclass
+class Message:
+    """One message in the standard agent shape. ``tool_calls`` appears on assistant
+    messages; ``tool_call_id`` links a tool message to the call it answers."""
+    role: str
+    content: str = ""
+    tool_calls: Optional[List[Dict[str, Any]]] = None      # [{name, arguments, ...}]
+    tool_call_id: Optional[str] = None
+    name: Optional[str] = None                              # tool name (on tool msgs)
+    metadata: Dict[str, Any] = field(default_factory=dict)  # e.g. raw tool output object
+
+    def __post_init__(self):
+        if self.role not in ROLES:
+            raise ValueError(
+                f"unknown role {self.role!r}; allowed: {ROLES}. New roles are not "
+                f"permitted (closed vocabulary) — compose the existing roles instead."
+            )
+
+
+def coerce_message(m: Any) -> Message:
+    """Accept a Message or a plain dict (OpenAI shape) and return a Message."""
+    if isinstance(m, Message):
+        return m
+    if isinstance(m, dict):
+        return Message(
+            role=m.get("role", "user"),
+            content=m.get("content") or "",
+            tool_calls=m.get("tool_calls"),
+            tool_call_id=m.get("tool_call_id"),
+            name=m.get("name"),
+            metadata={k: v for k, v in m.items()
+                      if k not in ("role", "content", "tool_calls", "tool_call_id", "name")},
+        )
+    raise TypeError(f"cannot coerce {type(m)} to Message")
+
+
+# --------------------------------------------------------------------------- #
+# Exchange segmentation
+# --------------------------------------------------------------------------- #
+
+def split_into_exchanges(messages: List[Message]) -> List[List[Message]]:
+    """Segment a flat message stream into EXCHANGES.
+
+    An exchange runs from one ``user`` message up to (but excluding) the next
+    ``user`` message, so it can contain chained ``assistant``/``tool`` steps
+    (multi-step tool use before the user sees the final answer). ``system`` messages
+    are NOT exchange content — callers handle them separately (stored as session
+    metadata). Leading non-user messages (before any user msg) form their own
+    exchange so nothing is dropped.
+    """
+    exchanges: List[List[Message]] = []
+    cur: List[Message] = []
+    for m in messages:
+        if m.role == "system":
+            continue  # system handled by the caller as session metadata
+        if m.role == "user" and cur:
+            exchanges.append(cur)
+            cur = [m]
+        else:
+            cur.append(m)
+    if cur:
+        exchanges.append(cur)
+    return exchanges
+
+
+def extract_system_messages(messages: List[Message]) -> List[Message]:
+    """Pull out ``system`` messages (stored once as session metadata, kept out of
+    per-exchange memory so they don't pollute retrieval)."""
+    return [m for m in messages if m.role == "system"]
+
+
+# --------------------------------------------------------------------------- #
+# Derived views over an exchange (what the cascade matches / stores)
+# --------------------------------------------------------------------------- #
+
+def exchange_user_text(exchange: List[Message]) -> str:
+    """The first user message's content — the 'intent' the gate/router match on.
+    Falls back to the first non-empty content if no user message (degenerate)."""
+    for m in exchange:
+        if m.role == "user" and m.content.strip():
+            return m.content
+    for m in exchange:
+        if m.content.strip():
+            return m.content
+    return ""
+
+
+def exchange_final_response(exchange: List[Message]) -> str:
+    """The last assistant message's content — the final answer the user saw."""
+    for m in reversed(exchange):
+        if m.role == "assistant" and m.content.strip():
+            return m.content
+    return ""
+
+
+def exchange_tool_messages(exchange: List[Message]) -> List[Message]:
+    """The ``tool`` messages — these (and only these) ACTIVATE the artifact tier."""
+    return [m for m in exchange if m.role == "tool"]
+
+
+def exchange_tool_calls(exchange: List[Message]) -> List[Dict[str, Any]]:
+    """Flattened tool calls across the exchange's assistant messages."""
+    calls: List[Dict[str, Any]] = []
+    for m in exchange:
+        if m.role == "assistant" and m.tool_calls:
+            calls.extend(m.tool_calls)
+    return calls
+
+
+# --------------------------------------------------------------------------- #
+# The single rendering function (replaces the duplicated tool-agent templates)
+# --------------------------------------------------------------------------- #
+
+def render_exchange(exchange: List[Message], *, max_chars: int = 400,
+                    include_tool_output: bool = False) -> str:
+    """Render an exchange from WHATEVER roles are present. Empty parts don't render,
+    so a chat exchange shows User/Assistant and a tool exchange additionally shows
+    the tool steps — no hardcoded empty 'Tools used:' lines (the bug that made the
+    summarizer reply 'please provide the content'). Used by every prompt site."""
+    parts: List[str] = []
+    for m in exchange:
+        c = (m.content or "").strip()
+        if m.role == "user" and c:
+            parts.append(f"User: {c}")
+        elif m.role == "assistant":
+            if m.tool_calls:
+                names = ", ".join(_call_name(tc) for tc in m.tool_calls)
+                parts.append(f"Assistant called: {names}")
+            if c:
+                parts.append(f"Assistant: {c}")
+        elif m.role == "tool":
+            label = m.name or "tool"
+            if include_tool_output and c:
+                parts.append(f"[{label} output] {c}")
+            else:
+                parts.append(f"[{label} produced output]")
+    text = " | ".join(parts)
+    return text[:max_chars]
+
+
+def _call_name(tc: Any) -> str:
+    if isinstance(tc, dict):
+        return tc.get("name") or (tc.get("function") or {}).get("name") or "tool"
+    return getattr(tc, "name", "tool")
