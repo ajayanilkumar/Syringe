@@ -174,6 +174,31 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20 (recall@k ATTRIBUTION — the verdict on "are we losing?")** — syringe N1:
+  recall@k=0.61, judge=0.17, f1=0.07, toks=154 (vs full_history recall=1.0, judge=0.30,
+  toks=2449). VERDICT: the memory is NOT the bottleneck in the way feared — syringe
+  retrieves 61% of in-memory evidence at 6% of full's tokens. judge=0.17 is DOWNSTREAM
+  of recall=0.61 (can't answer what you didn't retrieve). This is a RETRIEVAL problem
+  (our cascade), and it's targeted, not diffuse. Per-category recall exposes exactly
+  where:
+    * temporal   recall=0.86  -> cascade WORKS (single-evidence "when" Qs; selector
+      picks the right turn). Proves the architecture is sound.
+    * multi_hop  recall=0.56  -> turn_selector too STINGY: 18/33 deep draws pick
+      n_selected=1, but multi-hop needs several evidence turns. Tuning fix (widen).
+    * open_domain recall=0.00 -> the RECENCY GATE kills these. Trace shows
+      "What fields would Caroline pursue" early-exits via sufficient_in_recent=True
+      (injects recent turns 56-59), but gold evidence is OLD (D1:9, D1:11). The gate's
+      "is it in recent?" guess is wrong for inferential "would/what-likely" Qs whose
+      evidence sits early in history. dia_id mapping is CORRECT (evidence refs match
+      turn dia_ids), so 0.00 is a genuine gate miss, not a measurement artifact.
+  FIX PLAN (changes cascade behavior — pending approval): (1) make recency_gate more
+  conservative — only early-exit when it is HIGHLY confident the answer is recent, else
+  fall through to deep retrieval (favor recall over token-savings on ambiguous Qs);
+  (2) widen turn_selector for multi-evidence queries (raise selection / fallback_k).
+  Both are recall levers fully under our control. Expect temporal to stay ~0.86,
+  open_domain to jump from 0.00, multi_hop to rise from 0.56 -> overall recall well
+  above 0.61, dragging judge up with it.
+
 - **2026-06-20 (LongMemEval per-type judge prompts — LME metric now complete)** —
   Added the 4 type-specific judge prompts from Wu et al. 2025 Fig 10 (the LME official
   evaluator, 97%+ human agreement): TEMPORAL (do not penalize off-by-one days/weeks),
