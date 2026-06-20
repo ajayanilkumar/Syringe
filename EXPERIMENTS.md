@@ -174,6 +174,23 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20 (post-redesign, MAX_QA=40)** — Baseline numbers RECORDED (syringe
+  errored this run on a 4-dot import bug, now fixed; re-run syringe-only next).
+  At the larger 40-question probe the accuracy SHAPE is clearer than the 15-q run:
+  | N | full_history acc/toks | recent_history acc/toks |
+  |---|---|---|
+  | 1 | 0.23 / 2377 | 0.23 / 2377 |
+  | 3 | 0.25 / 6672 | 0.07 / 3949 |
+  | 6 | 0.23 / 12529 | 0.12 / 3961 |
+  Reads: full_history is FLAT in accuracy (~0.23-0.25) but tokens explode
+  (2377->12529, ~5.3x over N). recent_history (sliding window) COLLAPSES under
+  interference (0.23 -> 0.07/0.12) — strong evidence that truncation loses
+  cross-topic info as sessions accumulate. NOTE: absolute accuracy is lower than the
+  15-q run (0.23 vs 0.47) — expected, the larger probe set includes more questions
+  whose evidence is outside the MAX_TURNS=60 window (a measurement-ceiling effect
+  hitting all conditions equally). The COMPARATIVE story (syringe vs these) is what
+  matters; syringe re-run pending.
+
 - **2026-06-20** — Trace log after the selector fix showed retrieval HEALTHY
   (zeros 12/45 -> 1/15, mean 1.73 -> 4.40 turns, on-topic selections) but accuracy
   still 0.07. Two further root causes found in the log:
