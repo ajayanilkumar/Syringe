@@ -37,7 +37,7 @@ from ...utils.tokens import count_tokens
 from .agent import ConvContextManager
 from .loader import ConvSample
 from .runner import answer_question
-from .score import judge_answer
+from .score import score_qa
 
 
 def _interleave_turns(samples: List[ConvSample]) -> List[tuple]:
@@ -159,29 +159,34 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
         probe_qa = probe_qa[:max_qa]
 
     accs: List[float] = []
+    f1s: List[float] = []
     ptoks: List[int] = []
     by_cat: Dict[str, List[float]] = {}
+    by_cat_f1: Dict[str, List[float]] = {}
     for qa in probe_qa:
         ctx = cm.context(qa.question)
         pt = count_tokens(ctx) + count_tokens(qa.question)
         pred = answer_question(agent_llm, ctx, qa.question)
-        is_abst = (qa.category or "").lower().find("abstention") >= 0
-        score = judge_answer(qa.question, qa.answer, pred, judge_llm,
-                             abstention=is_abst)
-        sc = score if score is not None else 0.0
-        accs.append(sc)
+        is_abst = bool(getattr(qa, "adversarial", False))
+        sc = score_qa(qa.question, qa.answer, pred, judge_llm, adversarial=is_abst)
+        judge = sc["judge"] if sc["judge"] is not None else 0.0
+        accs.append(judge)
+        f1s.append(sc["f1"])
         ptoks.append(pt)
-        by_cat.setdefault(qa.category or "all", []).append(sc)
+        by_cat.setdefault(qa.category or "all", []).append(judge)
+        by_cat_f1.setdefault(qa.category or "all", []).append(sc["f1"])
 
     return {
         "n_accumulated": len(samples),
         "mode": mode,
         "n_turns": len(turns),
         "n_probe_samples": max(1, n_probe_samples),
-        "reward": mean(accs) if accs else 0.0,
+        "reward": mean(accs) if accs else 0.0,         # LLM-judge (back-compat)
+        "f1": mean(f1s) if f1s else 0.0,               # paper metric
         "n_qa": len(accs),
         "avg_prompt_tokens": mean(ptoks) if ptoks else 0.0,
         "by_category": {k: mean(v) for k, v in by_cat.items()},
+        "by_category_f1": {k: mean(v) for k, v in by_cat_f1.items()},
     }
 
 

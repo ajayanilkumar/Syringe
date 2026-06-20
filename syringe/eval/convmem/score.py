@@ -23,9 +23,26 @@ PREDICTED ANSWER: {pred}
 
 Reply with STRICT JSON: {{"correct": true|false, "reasoning": "..."}}"""
 
+_ABSTAIN_JUDGE_PROMPT = """You are grading a response to an ADVERSARIAL question — \
+one that cannot be answered from the conversation (it presupposes information that \
+isn't there). The CORRECT behavior is to ABSTAIN: say it's not answerable / there's \
+no information / decline to answer. An answer that confidently states a specific \
+fact is WRONG (it fell for the trick).
 
-def judge_prompt(question: str, gold: str, pred: str) -> str:
-    """The exact judge prompt (shared by sync + batch judging so they never drift)."""
+QUESTION: {question}
+PREDICTED RESPONSE: {pred}
+
+Did the response correctly ABSTAIN (say it cannot be determined / not in the \
+conversation / unknown), rather than assert a specific answer? Reply with STRICT \
+JSON: {{"correct": true|false, "reasoning": "..."}}"""
+
+
+def judge_prompt(question: str, gold: str, pred: str, abstention: bool = False) -> str:
+    """The exact judge prompt (shared by sync + batch judging so they never drift).
+    For ``abstention`` (adversarial) questions, correctness = the prediction declined
+    to answer, NOT a content match against a gold."""
+    if abstention:
+        return _ABSTAIN_JUDGE_PROMPT.format(question=question[:2000], pred=pred[:2000])
     return _JUDGE_PROMPT.format(question=question[:2000], gold=gold[:1000],
                                 pred=pred[:2000])
 
@@ -49,12 +66,89 @@ def judge_answer(question: str, gold: str, pred: str, judge_llm,
     if judge_llm is None:
         return None
     if not (pred or "").strip():
-        return 0.0
+        # An empty/declining prediction is CORRECT for an adversarial (abstention)
+        # question and WRONG for a normal one.
+        return 1.0 if abstention else 0.0
     try:
-        text = judge_llm.generate(judge_prompt(question, gold, pred), max_tokens=200)
+        text = judge_llm.generate(
+            judge_prompt(question, gold, pred, abstention=abstention), max_tokens=200)
         return parse_verdict(text)
     except Exception:
         return None
+
+
+def _normalize_answer(s: str) -> str:
+    """SQuAD-style normalization: lowercase, strip punctuation/articles, fix
+    whitespace. The LoCoMo paper reports F1 on normalized predicted+gold answers."""
+    import string
+    s = (s or "").lower()
+    s = "".join(ch if ch not in string.punctuation else " " for ch in s)
+    tokens = [t for t in s.split() if t not in ("a", "an", "the")]
+    return " ".join(tokens)
+
+
+def f1_partial_match(pred: str, gold: str) -> float:
+    """Token-level F1 between normalized prediction and gold (the LoCoMo metric,
+    Maharana et al. 2024 §4.1). Returns 0..1. Mirrors the standard SQuAD F1."""
+    from collections import Counter
+    p_tok = _normalize_answer(pred).split()
+    g_tok = _normalize_answer(gold).split()
+    if not p_tok and not g_tok:
+        return 1.0
+    if not p_tok or not g_tok:
+        return 0.0
+    common = Counter(p_tok) & Counter(g_tok)
+    overlap = sum(common.values())
+    if overlap == 0:
+        return 0.0
+    precision = overlap / len(p_tok)
+    recall = overlap / len(g_tok)
+    return 2 * precision * recall / (precision + recall)
+
+
+def score_qa(question: str, gold: str, pred: str, judge_llm=None,
+             adversarial: bool = False) -> dict:
+    """Score one QA both ways: paper-comparable F1 partial-match AND the LLM-judge
+    0/1. For adversarial questions, F1 is computed against an abstention check
+    (correct iff the prediction declines). Returns {"f1": float, "judge": 0/1/None}.
+    """
+    if adversarial:
+        # F1 for adversarial: 1.0 if the prediction abstains, else 0.0 (no token
+        # overlap to compute against a real gold — gold is "abstain").
+        declined = _looks_like_abstention(pred)
+        f1 = 1.0 if declined else 0.0
+    else:
+        f1 = f1_partial_match(pred, gold)
+    judge = judge_answer(question, gold, pred, judge_llm, abstention=adversarial)
+    return {"f1": f1, "judge": judge}
+
+
+_ABSTAIN_CUES = ("not answerable", "cannot be answered", "can't be answered",
+                 "no information", "not mentioned", "not enough information",
+                 "cannot determine", "can't determine", "cannot be determined",
+                 "can't be determined", "unknown", "not specified", "not stated",
+                 "don't know", "do not know", "unable to answer",
+                 "not possible to answer", "isn't mentioned", "no mention",
+                 "not provided", "no answer", "not in the conversation",
+                 "not available", "insufficient information", "cannot find",
+                 "can't find", "no indication", "not clear", "unclear")
+
+
+def _looks_like_abstention(pred: str) -> bool:
+    low = (pred or "").lower()
+    return any(c in low for c in _ABSTAIN_CUES)
+
+
+def recall_at_k(retrieved_evidence_ids, gold_evidence) -> Optional[float]:
+    """Fraction of gold evidence refs that appear in the retrieved set (the LoCoMo
+    paper's recall@k for RAG models, §4.1). Returns None if there's no gold evidence
+    (e.g. adversarial questions, which have no supporting turns). ``gold_evidence``
+    and ``retrieved_evidence_ids`` are lists of dia_id strings like "D1:3"."""
+    gold = set(g for g in (gold_evidence or []) if g)
+    if not gold:
+        return None
+    got = set(r for r in (retrieved_evidence_ids or []) if r)
+    return len(gold & got) / len(gold)
 
 
 def batch_judge(triples, batch_client, max_tokens: int = 200) -> list:

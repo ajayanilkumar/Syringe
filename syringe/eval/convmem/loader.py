@@ -54,12 +54,30 @@ def default_path(dataset: str) -> Optional[str]:
     return p if os.path.exists(p) else None
 
 
+# LoCoMo category integer -> name (Maharana et al. 2024, Table 5 / §4.1).
+_LOCOMO_CATEGORIES = {
+    "1": "multi_hop", "2": "temporal", "3": "open_domain",
+    "4": "single_hop", "5": "adversarial",
+}
+
+
+def _locomo_category_name(raw) -> str:
+    """Map the opaque LoCoMo category int to a readable name; pass through if the
+    value is already a name or unknown."""
+    s = str(raw).strip().lower()
+    if s in _LOCOMO_CATEGORIES:
+        return _LOCOMO_CATEGORIES[s]
+    return s
+
+
 @dataclass
 class ConvQA:
     question: str
     answer: str
-    category: Optional[str] = None       # e.g. single-hop/multi-hop/temporal/...
+    category: Optional[str] = None       # multi_hop/temporal/open_domain/single_hop/adversarial
     qid: Optional[str] = None
+    adversarial: bool = False            # True for adversarial (gold = abstain)
+    evidence: Optional[list] = None      # gold evidence turn refs (e.g. ["D1:3"]) for recall@k
 
 
 @dataclass
@@ -169,18 +187,32 @@ def load_locomo(path: str, limit: Optional[int] = None,
                 # LoCoMo roles are SPEAKER NAMES, not user/assistant. Preserve the
                 # speaker in the content (so "who said it" survives role-norm) and
                 # keep the raw speaker as the role for text-history conditions.
-                turns.append({"role": spk, "content": f"{spk}: {text}"})
+                # dia_id (e.g. "D1:3") is the gold evidence ref used for recall@k.
+                turns.append({"role": spk, "content": f"{spk}: {text}",
+                              "dia_id": t.get("dia_id")})
             sessions.append(ConvSession(
                 session_id=f"{i}_{sk}", turns=turns,
                 timestamp=conv.get(f"{sk}_date_time")))
         qa = []
         for q in entry.get("qa", []):
-            cat = str(q.get("category", ""))
-            if skip_adversarial and "adversarial" in cat.lower():
+            cat = _locomo_category_name(q.get("category"))
+            is_adv = cat == "adversarial"
+            if skip_adversarial and is_adv:
                 continue
-            ans = q.get("answer", q.get("adversarial_answer", ""))
+            if is_adv:
+                # Per the LoCoMo paper (§4.1): adversarial questions are designed to
+                # TRICK the model; the correct response is to identify them as
+                # UNANSWERABLE. The raw `adversarial_answer` is the DISTRACTOR (the
+                # wrong answer the question tries to elicit), NOT the gold. So the
+                # gold is "not answerable" and we judge abstention.
+                ans = "Not answerable / no information in the conversation"
+            else:
+                ans = q.get("answer")
+                if ans is None:
+                    ans = q.get("adversarial_answer", "")
             qa.append(ConvQA(question=q.get("question", ""), answer=str(ans),
-                             category=cat, qid=q.get("question_id")))
+                             category=cat, qid=q.get("question_id"),
+                             adversarial=is_adv, evidence=q.get("evidence")))
         samples.append(ConvSample(
             sample_id=str(entry.get("sample_id", i)),
             sessions=sessions, qa=qa, source="locomo"))

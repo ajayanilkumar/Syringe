@@ -32,9 +32,11 @@ from ...protocols.research import ResearchProtocol
 class ConvQAResult:
     qid: str
     category: Optional[str]
-    correct: float
+    correct: float                       # LLM-judge 0/1 (back-compat "reward")
     prompt_tokens: int
     pred: str = ""
+    f1: Optional[float] = None           # paper-comparable token F1 partial-match
+    recall_at_k: Optional[float] = None  # gold evidence turns retrieved (None if no gold)
 
 
 class ConvContextManager:

@@ -40,8 +40,15 @@ def answer_question(agent_llm, context: str, question: str,
 
 def run_sample(sample: ConvSample, agent_llm, judge_llm,
                cm: ConvContextManager) -> List[ConvQAResult]:
-    """Replay the sample's sessions into ``cm``, then answer + judge each QA."""
+    """Replay the sample's sessions into ``cm``, then answer + score each QA with
+    THREE metrics: LLM-judge 0/1 (back-compat), F1 partial-match (the LoCoMo paper
+    metric), and retrieval recall@k vs gold evidence turns."""
+    from .score import score_qa, recall_at_k
+
     cm.reset()
+    # content -> dia_id, so we can tell which gold-evidence turns made it into the
+    # retrieved context (recall@k). Keyed on a distinctive content prefix.
+    content_to_dia = {}
     for sess in sample.sessions:
         # Stamp the session DATE onto its first turn: LoCoMo answers are temporal
         # and computed from per-session timestamps; dropping them caps all conditions.
@@ -51,21 +58,29 @@ def run_sample(sample: ConvSample, agent_llm, judge_llm,
             content = (turn.get("content") or "").strip()
             if not content:
                 continue  # never feed empty content (embedders reject it)
+            dia = turn.get("dia_id")
+            if dia:
+                content_to_dia[content[:60]] = dia
             if first and date:
                 content = f"[Session date: {date}] {content}"
             first = False
             cm.record(turn.get("role", "user"), content)
+
     results: List[ConvQAResult] = []
     for qa in sample.qa:
         ctx = cm.context(qa.question)
         prompt_tokens = count_tokens(ctx) + count_tokens(qa.question)
         pred = answer_question(agent_llm, ctx, qa.question)
-        is_abst = (qa.category or "").lower().find("abstention") >= 0
-        score = judge_answer(qa.question, qa.answer, pred, judge_llm, abstention=is_abst)
+        is_abst = bool(getattr(qa, "adversarial", False))
+        sc = score_qa(qa.question, qa.answer, pred, judge_llm, adversarial=is_abst)
+        # recall@k: which gold-evidence turns' content appears in the retrieved ctx?
+        retrieved_dia = [dia for pref, dia in content_to_dia.items() if pref in ctx]
+        rec = recall_at_k(retrieved_dia, getattr(qa, "evidence", None))
         results.append(ConvQAResult(
             qid=qa.qid or "", category=qa.category,
-            correct=(score if score is not None else 0.0),
-            prompt_tokens=prompt_tokens, pred=pred))
+            correct=(sc["judge"] if sc["judge"] is not None else 0.0),
+            prompt_tokens=prompt_tokens, pred=pred,
+            f1=sc["f1"], recall_at_k=rec))
     return results
 
 
@@ -87,14 +102,22 @@ def run_convmem_checkpointed(checkpoint, conditions: Dict[str, Callable[[], Conv
             try:
                 res = run_sample(s, agent_llm, judge_llm, factory())
                 accs = [r.correct for r in res]
+                f1s = [r.f1 for r in res if r.f1 is not None]
+                recs = [r.recall_at_k for r in res if r.recall_at_k is not None]
                 by_cat: Dict[str, List[float]] = {}
+                by_cat_f1: Dict[str, List[float]] = {}
                 for r in res:
                     by_cat.setdefault(r.category or "all", []).append(r.correct)
+                    if r.f1 is not None:
+                        by_cat_f1.setdefault(r.category or "all", []).append(r.f1)
                 metrics = {
-                    "reward": mean(accs) if accs else 0.0,
+                    "reward": mean(accs) if accs else 0.0,         # LLM-judge (back-compat)
+                    "f1": mean(f1s) if f1s else 0.0,               # paper metric
+                    "recall_at_k": mean(recs) if recs else None,   # retrieval recall
                     "n_qa": len(res),
                     "avg_prompt_tokens": mean([r.prompt_tokens for r in res]) if res else 0.0,
                     "by_category": {k: mean(v) for k, v in by_cat.items()},
+                    "by_category_f1": {k: mean(v) for k, v in by_cat_f1.items()},
                     "n_turns": s.n_turns,
                 }
                 checkpoint.append(CheckpointRecord(cond_name, tid, metrics=metrics))

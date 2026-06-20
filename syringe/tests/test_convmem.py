@@ -148,3 +148,48 @@ def test_syringe_conv_context_record_path_works():
     cm.record("user", "Melanie painted a sunrise")
     ctx = cm.context("What did Caroline do?")
     assert isinstance(ctx, str) and ctx.strip() != ""
+
+
+# --- LoCoMo metric fixes: F1 partial-match, adversarial, recall@k, categories ---
+
+def test_locomo_category_names_and_adversarial():
+    from syringe.eval.convmem import load_locomo, default_path
+    s = load_locomo(default_path("locomo"), limit=10)
+    cats = {q.category for sm in s for q in sm.qa}
+    assert cats <= {"multi_hop", "temporal", "open_domain", "single_hop", "adversarial"}
+    adv = [q for sm in s for q in sm.qa if q.adversarial]
+    assert len(adv) > 0
+    # adversarial gold is the abstain target, NOT the distractor adversarial_answer
+    assert all("answerable" in q.answer.lower() or "no information" in q.answer.lower()
+               for q in adv)
+
+
+def test_f1_partial_match():
+    from syringe.eval.convmem import f1_partial_match
+    assert f1_partial_match("7 May 2023", "7 May 2023") == 1.0
+    assert f1_partial_match("the dog", "dog") == 1.0          # article-insensitive
+    assert 0 < f1_partial_match("May 7th 2023", "7 May 2023") < 1.0
+    assert f1_partial_match("blue", "7 May 2023") == 0.0
+
+
+def test_score_qa_adversarial_abstain_vs_trick():
+    from syringe.eval.convmem import score_qa
+    good = score_qa("Q", "Not answerable", "I can't determine that from the conversation.",
+                    adversarial=True)
+    bad = score_qa("Q", "Not answerable", "She realized self-care is important.",
+                   adversarial=True)
+    assert good["f1"] == 1.0 and bad["f1"] == 0.0
+
+
+def test_recall_at_k():
+    from syringe.eval.convmem import recall_at_k
+    assert recall_at_k(["D1:3", "D1:5"], ["D1:3"]) == 1.0
+    assert recall_at_k(["D1:5"], ["D1:3", "D1:5"]) == 0.5
+    assert recall_at_k([], ["D1:3"]) == 0.0
+    assert recall_at_k(["D1:3"], []) is None       # no gold evidence -> None (skip)
+
+
+def test_skip_adversarial_now_works():
+    from syringe.eval.convmem import load_locomo, default_path
+    s = load_locomo(default_path("locomo"), limit=10, skip_adversarial=True)
+    assert not any(q.adversarial for sm in s for q in sm.qa)
