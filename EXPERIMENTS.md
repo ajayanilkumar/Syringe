@@ -174,6 +174,27 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20 (LongMemEval gap — parallel to the LoCoMo fixes)** — Confirmed both
+  convmem datasets are DIFFERENT benchmarks and BOTH are downloaded
+  (locomo10.json 2.8MB; longmemeval_s.json 277MB), but we have ONLY run LoCoMo.
+  LongMemEval (LME) loads via load_longmemeval + the notebook's DATASET switch, and
+  F1 (generic) works on it — BUT the LoCoMo-specific fixes do NOT yet apply to LME:
+  * **Evidence/recall@k**: LME has `answer_session_ids` (the gold evidence!) but the
+    loader DROPS it -> recall@k silently unavailable on LME. FIX: capture it like
+    LoCoMo's dia_id.
+  * **Abstention**: LME has ~30 abstention instances (per paper; question_id ends
+    "_abs") that the loader does NOT flag -> scored as normal QA (wrong, same class
+    of bug we just fixed for LoCoMo adversarial). FIX: set adversarial=True for those.
+  * **Session dates**: LME uses `haystack_dates` (vs LoCoMo session_N_date_time) ->
+    verify the date-stamp fix reaches LME turns too.
+  * **Categories**: LME types (single-session-user, multi-session, knowledge-update,
+    temporal-reasoning, single-session-assistant, ...) pass through fine (different
+    taxonomy than LoCoMo; that's expected and correct).
+  Net: LME is a SECOND, harder benchmark (500 instances, ~50 sessions each, ~115k
+  tokens for _S) we should run for external validity — but needs the same
+  paper-faithfulness pass (evidence + abstention + dates) before its numbers are
+  trustworthy. LoCoMo first (current run), then mirror the fixes to LME.
+
 - **2026-06-20 (TWO-AXIS measurement — adopt across ALL harnesses)** — Decision:
   every benchmark must report TWO orthogonal axes, not one:
   * **Axis 1 — Task/agent accuracy** (downstream outcome): did the agent complete
