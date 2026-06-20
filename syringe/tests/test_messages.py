@@ -111,3 +111,65 @@ def test_render_never_emits_empty_response_line():
     out = render_exchange(ex)
     assert out == "User: Caroline went to a support group"
     assert "Response:" not in out and "Tools used:" not in out
+
+
+# --- end-to-end: inject_messages / observe / artifact activation (step 2) ---
+
+def _mk_syringe():
+    from syringe import Syringe, SyringeConfig, DataAnalyticsProtocol
+    from syringe.embeddings import HashingEmbeddingModel
+    from syringe.llm import StubRetrievalLLM
+    return Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=128),
+                   SyringeConfig(generate_summaries=False),
+                   retrieval_llm=StubRetrievalLLM())
+
+
+def test_inject_messages_chat_is_two_tier():
+    s = _mk_syringe()
+    t = s.inject_messages([Message("user", "fav color?"), Message("assistant", "Blue")])
+    assert t.artifact_ids == []                 # no tool msg -> no artifacts
+    assert t.user_query == "fav color?"
+    assert t.agent_response == "Blue"
+    assert t.messages is not None               # source-of-truth exchange stored
+
+
+def test_inject_messages_tool_chain_activates_artifacts():
+    s = _mk_syringe()
+    t = s.inject_messages([
+        Message("user", "rows?"),
+        Message("assistant", "", tool_calls=[{"name": "sql_executor",
+                                              "arguments": {"sql": "SELECT 1"}}]),
+        Message("tool", "[[1]]", name="sql_executor", metadata={"raw_output": [[1]]}),
+        Message("assistant", "Here."),
+    ])
+    assert len(t.artifact_ids) >= 1             # tool msg -> artifact tier active
+    assert t.tool_calls and t.tool_calls[0].tool_name == "sql_executor"
+    assert t.agent_response == "Here."
+
+
+def test_inject_messages_system_is_metadata():
+    s = _mk_syringe()
+    s.inject_messages([Message("system", "you are an agent"),
+                       Message("user", "hi"), Message("assistant", "hello")])
+    assert len(s.system_messages) == 1
+    assert all(m.role != "system" for m in s.turns[0].messages)
+
+
+def test_observe_streaming_segments_on_user():
+    s = _mk_syringe()
+    assert s.observe(Message("user", "q1")) is None
+    assert s.observe(Message("assistant", "a1")) is None
+    flushed = s.observe(Message("user", "q2"))   # new user flushes previous exchange
+    assert flushed is not None and flushed.user_query == "q1"
+    last = s.flush()
+    assert last.user_query == "q2"
+
+
+def test_legacy_inject_still_works_identically():
+    from syringe.core.types import ToolCallRecord
+    s = _mk_syringe()
+    t = s.inject(user_query="q", tool_calls=[ToolCallRecord("sql", {"x": 1})],
+                 agent_response="a", tool_outputs=[[[1]]])
+    assert t.user_query == "q" and t.agent_response == "a"
+    assert len(t.artifact_ids) >= 1
+    assert t.messages is None                    # legacy path -> no message list

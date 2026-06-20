@@ -103,6 +103,10 @@ class TurnNode:
     cluster_id: Optional[str] = None
     created_at: datetime = field(default_factory=datetime.now)
     token_count: int = 0
+    # The source-of-truth exchange (list[Message]) when ingested via the message
+    # path; None for the legacy positional inject(). The derived fields above
+    # (user_query/tool_calls/agent_response) are computed from this.
+    messages: Optional[List[Any]] = None
 
 
 @dataclass

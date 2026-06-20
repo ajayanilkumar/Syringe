@@ -67,6 +67,8 @@ class Syringe:
         self.artifacts: Dict[str, ArtifactNode] = {}
         self.clusters: Dict[str, TopicCluster] = {}
         self.edges: List[Edge] = []
+        self.system_messages: List[Any] = []      # session metadata, excluded from memory
+        self._observe_buffer: List[Any] = []       # streaming-ingestion buffer (observe/flush)
         self._turn_counter = 0
 
         # v3 smart-retrieval cascade (spec §6.3-NEW).
@@ -135,8 +137,91 @@ class Syringe:
         agent_response: str = "",
         tool_outputs: Optional[List[Any]] = None,
     ) -> TurnNode:
-        """Ingest a completed turn into the session graph."""
-        tool_calls = tool_calls or []
+        """Ingest a completed turn (LEGACY positional shape).
+
+        Back-compat shim: kept so every existing adapter/test keeps working. New
+        code should prefer ``inject_messages`` (the open message-list path). This
+        builds the same TurnNode via the shared ``_ingest_exchange`` core."""
+        return self._ingest_exchange(
+            user_query=user_query,
+            tool_calls=tool_calls or [],
+            agent_response=agent_response,
+            tool_outputs=tool_outputs,
+            messages=None,
+        )
+
+    def inject_messages(self, messages: "list") -> TurnNode:
+        """Ingest ONE exchange given as a message list (the primary path).
+
+        ``messages`` is a list of ``Message`` (or OpenAI-shape dicts) forming one
+        exchange (user -> chained assistant/tool steps -> final assistant). Artifact
+        tier activates iff a ``tool`` message is present (schema-driven). System
+        messages, if any, are stored as session metadata and excluded from memory."""
+        from .messages import (coerce_message, extract_system_messages,
+                               exchange_user_text, exchange_final_response,
+                               exchange_tool_messages, exchange_tool_calls)
+        exchange = [coerce_message(m) for m in messages]
+        for sysm in extract_system_messages(exchange):
+            self.system_messages.append(sysm)
+        exchange = [m for m in exchange if m.role != "system"]
+        if not exchange:
+            raise ValueError("inject_messages: exchange has no non-system messages")
+
+        user_query = exchange_user_text(exchange)
+        agent_response = exchange_final_response(exchange)
+        # Build ToolCallRecords + paired raw outputs from the exchange's tool msgs
+        # (schema-driven activation: only tool messages yield artifacts).
+        tool_msgs = exchange_tool_messages(exchange)
+        raw_calls = exchange_tool_calls(exchange)
+        tool_calls: List[ToolCallRecord] = []
+        tool_outputs: List[Any] = []
+        for i, tm in enumerate(tool_msgs):
+            name = tm.name or (_call_name(raw_calls[i]) if i < len(raw_calls) else "tool")
+            params = _call_args(raw_calls[i]) if i < len(raw_calls) else {}
+            tool_calls.append(ToolCallRecord(tool_name=name, parameters=params))
+            # prefer a raw output object (metadata) over the text content
+            tool_outputs.append(tm.metadata.get("raw_output", tm.content))
+
+        return self._ingest_exchange(
+            user_query=user_query, tool_calls=tool_calls,
+            agent_response=agent_response, tool_outputs=tool_outputs or None,
+            messages=exchange,
+        )
+
+    def observe(self, message: "object") -> Optional[TurnNode]:
+        """Streaming ingestion: buffer messages, flush a TurnNode when the next
+        ``user`` message starts a new exchange. Returns the flushed TurnNode (the
+        PREVIOUS exchange) or None while still buffering. Call ``flush()`` at end."""
+        from .messages import coerce_message
+        m = coerce_message(message)
+        if m.role == "system":
+            self.system_messages.append(m)
+            return None
+        flushed = None
+        if m.role == "user" and self._observe_buffer:
+            flushed = self.inject_messages(self._observe_buffer)
+            self._observe_buffer = []
+        self._observe_buffer.append(m)
+        return flushed
+
+    def flush(self) -> Optional[TurnNode]:
+        """Flush any buffered ``observe`` messages as a final exchange."""
+        if self._observe_buffer:
+            turn = self.inject_messages(self._observe_buffer)
+            self._observe_buffer = []
+            return turn
+        return None
+
+    def _ingest_exchange(
+        self,
+        user_query: str,
+        tool_calls: List[ToolCallRecord],
+        agent_response: str,
+        tool_outputs: Optional[List[Any]],
+        messages: "Optional[list]",
+    ) -> TurnNode:
+        """Shared ingestion core for both inject() and inject_messages(). Identical
+        behavior to the original inject() — this is the single source of truth."""
         turn_id = self._next_turn_id()
 
         query_embedding = self.embedding_model.embed(user_query)
@@ -160,6 +245,7 @@ class Syringe:
             cluster_id=cluster_id,
             token_count=count_tokens(user_query + agent_response),
         )
+        turn.messages = messages  # source-of-truth exchange (None for legacy path)
         self.turns[turn_id] = turn
 
         cluster = self.clusters[cluster_id]
@@ -409,3 +495,33 @@ class Syringe:
     ) -> "Syringe":
         from ..utils.serialization import deserialize_state
         return deserialize_state(cls, state, protocol, embedding_model, config, llm)
+
+
+# --------------------------------------------------------------------------- #
+# Module helpers (OpenAI-shape tool_call parsing) — kept at module scope so they
+# don't split the Syringe class body.
+# --------------------------------------------------------------------------- #
+
+def _call_name(tc: Any) -> str:
+    """Extract a tool name from an OpenAI-shape tool_call dict (or object)."""
+    if isinstance(tc, dict):
+        return tc.get("name") or (tc.get("function") or {}).get("name") or "tool"
+    return getattr(tc, "name", "tool")
+
+
+def _call_args(tc: Any) -> Dict[str, Any]:
+    """Extract tool arguments from an OpenAI-shape tool_call dict (or object)."""
+    if isinstance(tc, dict):
+        args = tc.get("arguments")
+        if args is None:
+            args = (tc.get("function") or {}).get("arguments")
+        if isinstance(args, dict):
+            return args
+        if isinstance(args, str):
+            try:
+                import json
+                return json.loads(args)
+            except Exception:
+                return {"_raw": args}
+        return {}
+    return {}
