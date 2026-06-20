@@ -26,6 +26,7 @@ from .agent import (
     LangMemConvContext, ReSumConvContext, LlamaIndexConvContext,
     Mem0ConvContext, ZepConvContext, SyringeConvContext, ConvQAResult)
 from .runner import run_convmem_checkpointed, answer_question
+from .accumulate import run_accumulation_checkpointed, run_block
 from .score import judge_answer
 
 __all__ = [
@@ -35,4 +36,5 @@ __all__ = [
     "LangMemConvContext", "ReSumConvContext", "LlamaIndexConvContext",
     "Mem0ConvContext", "ZepConvContext", "SyringeConvContext", "ConvQAResult",
     "run_convmem_checkpointed", "answer_question", "judge_answer",
+    "run_accumulation_checkpointed", "run_block",
 ]

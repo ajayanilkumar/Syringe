@@ -1,0 +1,201 @@
+"""Multi-session ACCUMULATION axis — the breaking-point study (strategy §9.4c).
+
+The gap left open by "LLMs Get Lost in Multi-Turn Conversation" (Laban et al.,
+ICLR 2026): that work is single-session / <=8k tokens and explicitly does NOT
+stress long context. Real assistant users instead keep returning to the *same*
+session across days, so one working-memory instance accumulates many sessions,
+topic drift, and a snowballing history. No benchmark measures how memory
+frameworks degrade along that axis. We construct it from convmem data by keeping
+ONE memory instance alive across N samples (no reset) and probing after each
+cumulative block: a degradation curve (accuracy down, prompt-tokens up vs. N).
+
+INTERLEAVE (primary) vs STACK (control)
+---------------------------------------
+- STACK: ingest sample 1's sessions, then 2's, ... then N's, then probe. Unfair
+  to sliding-window/recent-history, which only keep the last ~k turns: stacking
+  just pushes old samples off their tail, so they "lose" for a trivial reason
+  (they were never trying to hold old context). A stack curve mostly re-proves
+  "sliding window forgets."
+- INTERLEAVE (default): weave turns from the N samples together (round-robin
+  over sessions) so answering any one sample's question requires recalling a
+  topic that other topics interrupted. This stresses *selective topic recall
+  under interference* — exactly what Tier-1 clustering is for — and is a fair,
+  meaningful test for EVERY baseline (sliding window fails because the topic is
+  genuinely out of its window, not because we artificially buried it).
+
+Probing model: probe-after-accumulate. Build the combined memory of the N
+samples in the block, then ask ALL N samples' questions against that one memory.
+Each question keeps its own gold; the test is "answer your question despite the
+other N-1 topics in memory."
+"""
+from __future__ import annotations
+
+from statistics import mean
+from typing import Callable, Dict, List, Optional
+
+from ...utils.tokens import count_tokens
+from .agent import ConvContextManager
+from .loader import ConvSample
+from .runner import answer_question
+from .score import judge_answer
+
+
+def _interleave_turns(samples: List[ConvSample]) -> List[tuple]:
+    """Round-robin interleave (role, content) turns across the samples' sessions.
+
+    We round-robin at the SESSION level across samples: take session 0 of every
+    sample in turn, then session 1 of every sample, etc.; within a session, turns
+    stay in order (a session is a coherent unit). This maximally interleaves
+    *topics* (different samples) while keeping each session internally intact.
+    Returns a flat ordered list of (role, content) with empties dropped.
+    """
+    # per-sample list of sessions, each a list of (role, content)
+    per_sample: List[List[List[tuple]]] = []
+    for s in samples:
+        sess_list: List[List[tuple]] = []
+        for sess in s.sessions:
+            turns = [(t.get("role", "user"), (t.get("content") or "").strip())
+                     for t in sess.turns]
+            turns = [(r, c) for (r, c) in turns if c]
+            if turns:
+                sess_list.append(turns)
+        per_sample.append(sess_list)
+
+    out: List[tuple] = []
+    max_sessions = max((len(sl) for sl in per_sample), default=0)
+    for si in range(max_sessions):
+        for sl in per_sample:
+            if si < len(sl):
+                out.extend(sl[si])
+    return out
+
+
+def _stack_turns(samples: List[ConvSample]) -> List[tuple]:
+    """STACK control: sample 1's sessions in full, then sample 2's, ... in order."""
+    out: List[tuple] = []
+    for s in samples:
+        for sess in s.sessions:
+            for t in sess.turns:
+                c = (t.get("content") or "").strip()
+                if c:
+                    out.append((t.get("role", "user"), c))
+    return out
+
+
+def run_block(samples: List[ConvSample], agent_llm, judge_llm,
+              cm: ConvContextManager, mode: str = "interleave",
+              n_probe_samples: int = 1, max_qa: Optional[int] = None) -> Dict[str, float]:
+    """Ingest the N samples into ONE live ``cm`` (interleaved or stacked), then
+    probe a FIXED question set against that combined memory. Returns block metrics.
+
+    Probe set (important for a fair curve): by default we probe ONLY the first
+    ``n_probe_samples`` samples' QA — a set that exists identically at every N >=
+    n_probe_samples. This is deliberate: if we instead probed *all* N samples, the
+    question set would change with N and the accuracy curve would confound "harder
+    retrieval under interference" with "different/more questions." Fixing the
+    probe set isolates the variable we care about: can the framework still answer
+    the SAME early questions as more topics accumulate around them. ``max_qa``
+    further caps total probed questions (cost control) deterministically.
+
+    NOTE: caller owns ``cm`` lifecycle. ``cm.reset()`` runs ONCE here to build the
+    block fresh; cumulative sample lists (1, 5, 10, ...) give the growing-instance
+    curve (identical memory contents at each N regardless of probe order).
+    """
+    cm.reset()
+    turns = (_interleave_turns(samples) if mode == "interleave"
+             else _stack_turns(samples))
+    for role, content in turns:
+        cm.record(role, content)
+
+    # Fixed probe set: first n_probe_samples' QA (present at every N), optionally
+    # capped at max_qa for cost. Deterministic order -> resumable + comparable.
+    probe_qa = []
+    for s in samples[:max(1, n_probe_samples)]:
+        for qa in s.qa:
+            probe_qa.append(qa)
+    if max_qa is not None:
+        probe_qa = probe_qa[:max_qa]
+
+    accs: List[float] = []
+    ptoks: List[int] = []
+    by_cat: Dict[str, List[float]] = {}
+    for qa in probe_qa:
+        ctx = cm.context(qa.question)
+        pt = count_tokens(ctx) + count_tokens(qa.question)
+        pred = answer_question(agent_llm, ctx, qa.question)
+        is_abst = (qa.category or "").lower().find("abstention") >= 0
+        score = judge_answer(qa.question, qa.answer, pred, judge_llm,
+                             abstention=is_abst)
+        sc = score if score is not None else 0.0
+        accs.append(sc)
+        ptoks.append(pt)
+        by_cat.setdefault(qa.category or "all", []).append(sc)
+
+    return {
+        "n_accumulated": len(samples),
+        "mode": mode,
+        "n_turns": len(turns),
+        "n_probe_samples": max(1, n_probe_samples),
+        "reward": mean(accs) if accs else 0.0,
+        "n_qa": len(accs),
+        "avg_prompt_tokens": mean(ptoks) if ptoks else 0.0,
+        "by_category": {k: mean(v) for k, v in by_cat.items()},
+    }
+
+
+def run_accumulation_checkpointed(
+    checkpoint,
+    conditions: Dict[str, Callable[[], ConvContextManager]],
+    samples: List[ConvSample],
+    agent_llm, judge_llm,
+    n_grid: Optional[List[int]] = None,
+    mode: str = "interleave",
+    n_probe_samples: int = 1,
+    max_qa: Optional[int] = None,
+    progress: bool = True,
+):
+    """Resumable accumulation sweep over (condition x N).
+
+    For each condition and each N in ``n_grid``, build the block from the FIRST N
+    samples (cumulative, so curves are nested and comparable) and record one
+    checkpoint per (condition, N). ``conditions`` maps name -> zero-arg cm factory.
+    The checkpoint task_id encodes ``mode`` and N so interleave/stack runs and
+    different grids coexist in one file.
+
+    ``n_probe_samples`` / ``max_qa`` fix the probe question set (see ``run_block``):
+    the SAME early questions are scored at every N, so the accuracy curve isolates
+    interference, not question-count growth — and cost stays bounded (without this,
+    N=10 on LoCoMo probes ~2000 QA = ~10x the calls of N=1).
+    """
+    from ..checkpoint import CheckpointRecord
+
+    n_grid = n_grid or [1, 5, 10, 15]
+    n_grid = [n for n in n_grid if n <= len(samples)]
+    total = len(conditions) * len(n_grid)
+    done = 0
+    for cond_name, factory in conditions.items():
+        for n in n_grid:
+            tid = f"{mode}_N{n}"
+            if checkpoint.is_done(cond_name, tid):
+                done += 1
+                continue
+            try:
+                m = run_block(samples[:n], agent_llm, judge_llm, factory(),
+                              mode=mode, n_probe_samples=n_probe_samples,
+                              max_qa=max_qa)
+                checkpoint.append(CheckpointRecord(cond_name, tid, metrics=m))
+            except Exception as e:
+                checkpoint.append(CheckpointRecord(
+                    cond_name, tid,
+                    metrics={"reward": 0.0, "n_accumulated": n, "mode": mode},
+                    error=str(e)[:300]))
+            done += 1
+            if progress:
+                last = checkpoint.records()[-1]
+                r = last.metrics.get("reward")
+                print(f"[{done}/{total}] {cond_name} {tid}: "
+                      f"acc={r:.2f} qa={last.metrics.get('n_qa')} "
+                      f"turns={last.metrics.get('n_turns')} "
+                      f"toks={last.metrics.get('avg_prompt_tokens', 0):.0f}"
+                      + (f" ERR={last.error}" if last.error else ""))
+    return checkpoint
