@@ -20,7 +20,6 @@ from typing import Any, Dict, List, Optional
 
 from ...core.config import SyringeConfig
 from ...core.graph import Syringe
-from ...core.types import ToolCallRecord
 from ...embeddings.base import EmbeddingModel
 from ...llm.base import LLMInterface
 from ...utils.tokens import count_tokens
@@ -556,8 +555,6 @@ class SyringeTauContext(TauContextManager):
                     self.sg.inject_messages(exchange)
         self._ingested = upto
 
-    def _user_context_for(self, idx: int) -> str:
-        return getattr(self, "_recent_user_text", self._last_user)
 
     # -- recording (append to the raw threaded history) --
 

@@ -19,7 +19,6 @@ from pydantic import BaseModel, Field
 
 from ...core.config import SyringeConfig
 from ...core.graph import Syringe
-from ...core.types import ToolCallRecord
 from ...embeddings.base import EmbeddingModel
 from ...llm.base import LLMInterface
 from ...utils.tokens import count_tokens
