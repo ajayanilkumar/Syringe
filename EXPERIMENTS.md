@@ -174,6 +174,39 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20 (ARCHITECTURE PIVOT from experimentation — 3 changes, user-driven)** —
+  The diagnostic runs surfaced 3 design problems. Decision: bundle #1+#2 (cheap,
+  localized, different layers -> low entanglement), then #3 as its own designed step.
+  * **#1 KILL THE RECENCY GATE.** It is an LLM call that GUESSES "is the answer
+    recent?" and we watched it guess wrong (open_domain recall=0.00: injected recent
+    turns when evidence was OLD). Replace with: ALWAYS include last-k turns verbatim
+    (config always_include_recent_k, set at init) AND ALWAYS run the cluster->selector
+    draw to find older evidence. Removes one LLM call + a whole class of recall bugs +
+    the early-exit that could skip retrieval. Lowest risk.
+  * **#2 HYBRID + THRESHOLD turn shortlist.** CORRECTION: we ALREADY shortlist turns
+    before the LLM selector (shortlist(turns, turn_shortlist_cap=12) by embedding
+    cosine) — NOT passing all turns. But it is (a) embedding-ONLY -> misses exact terms
+    (proper nouns "Yamaha FG800", "charity race") and (b) a fixed top-CAP, not a
+    recall threshold. Fix: blend ~65% semantic + ~35% BM25/keyword, and switch to
+    THRESHOLD (take everything above a low bar, up to a safety cap) so it is tuned for
+    recall not top-k. Localized to shortlist.py.
+  * **#3 CLUSTER AUTO-DECOMPOSITION (the deep one, designed separately).** Open-domain
+    conv yields very FEW clusters (2-3 for 500+ turns) -> each cluster summary is an
+    impossible compression -> router cannot tell clusters apart AND selector pool per
+    cluster is huge. This is the N3 collapse's root cause beneath the prompt patch.
+    LongMemEval §5.2 INDEPENDENTLY found "round > session" granularity for exactly this
+    reason -> validates the direction. Fix: split a cluster when it exceeds a turn
+    limit and re-summarize the parts (new centroids). OPEN DESIGN QUESTIONS to resolve
+    before coding: (1) split axis — time vs semantic sub-topic (k-means within
+    cluster); paper leans semantic. (2) trigger — turn-count threshold (simple/crude)
+    vs cohesion-based. (3) STABILITY under streaming accumulation — do turn->cluster
+    assignments stay stable or does memory churn as clusters keep splitting? (biggest
+    risk). (4) #2 vs #3 partially SUBSTITUTE — a strong within-cluster hybrid shortlist
+    reduces pressure on cluster granularity; so do #1+#2 first and re-measure whether
+    #3 is still needed before building it.
+  Guiding principle (user): "we keep building based on the results we see" — the runs
+  ARE the method; isolate changes enough to attribute their effect on recall@k.
+
 - **2026-06-20 (N3 COLLAPSE root-caused + fixed — cluster_router recall hole)** —
   syringe N3 cratered: recall@k=0.00, judge=0.00, toks=87 (vs N1 0.61/0.17/154). Trace
   showed the cause: at N3 the graph has 3 interleaved samples in 3 clusters, and the
