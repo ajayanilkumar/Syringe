@@ -174,6 +174,31 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20 (TWO-AXIS measurement — adopt across ALL harnesses)** — Decision:
+  every benchmark must report TWO orthogonal axes, not one:
+  * **Axis 1 — Task/agent accuracy** (downstream outcome): did the agent complete
+    the task / answer correctly? convmem=judge+F1, cosql=exec-accuracy, appworld=TGC,
+    tau=reward. (All present.)
+  * **Axis 2 — Memory-system quality** (what WE control): did the memory retrieve the
+    RIGHT context, independent of whether the agent then succeeded? This is what lets
+    us claim "our MEMORY is better", not just "our end-to-end number is higher" — the
+    ComoRAG/GSW framing. Currently ONLY convmem has it (recall@k vs gold evidence).
+  Plan to add Axis 2 everywhere (Syringe exposes dose.referenced_turn_ids /
+  referenced_artifact_ids, so "did it draw the needed turn/artifact" is computable):
+  - **cosql**: a callback turn's gold is the SOURCE turn it references -> recall@k =
+    did the dose include that source turn/artifact. (We already know the source turn
+    id at construction time in longify.) Clean.
+  - **appworld**: harder (no per-step gold-context labels). Proxy: artifact-reuse
+    recall — when a later step re-references an earlier output, did the dose carry it.
+  - **tau**: similar artifact/turn-reference recall where a later turn depends on an
+    earlier tool result.
+  - Report BOTH axes side by side per harness. The cleanest near-term win is cosql
+    recall@k (gold source turn is known); appworld/tau need a light gold-reference
+    annotation or a reuse-based proxy.
+  Live print fix: progress lines now show f1 + judge (+recall@k where available) —
+  the f1 was always computed/stored, just not printed (full_history N1: judge=0.30
+  but F1=0.12 — exactly why both axes matter).
+
 - **2026-06-20 (LoCoMo paper audit — 4 findings before re-running)** — Read
   Maharana et al. 2024 carefully against our harness:
   * **(1) METRIC MISMATCH [serious].** Paper uses F1 PARTIAL-MATCH on normalized

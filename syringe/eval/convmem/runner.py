@@ -127,9 +127,11 @@ def run_convmem_checkpointed(checkpoint, conditions: Dict[str, Callable[[], Conv
             done += 1
             if progress:
                 last = checkpoint.records()[-1]
-                r = last.metrics.get("reward")
+                m = last.metrics
+                r = m.get("reward"); f1 = m.get("f1"); rec = m.get("recall_at_k")
+                rec_s = f" recall@k={rec:.2f}" if rec is not None else ""
                 print(f"[{done}/{total}] {cond_name} {tid}: "
-                      f"acc={r:.2f} qa={last.metrics.get('n_qa')} "
-                      f"turns={last.metrics.get('n_turns')}"
+                      f"f1={f1:.2f} judge={r:.2f}{rec_s} "
+                      f"qa={m.get('n_qa')} turns={m.get('n_turns')}"
                       + (f" ERR={last.error}" if last.error else ""))
     return checkpoint
