@@ -174,6 +174,33 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20 (LoCoMo paper audit — 4 findings before re-running)** — Read
+  Maharana et al. 2024 carefully against our harness:
+  * **(1) METRIC MISMATCH [serious].** Paper uses F1 PARTIAL-MATCH on normalized
+    answers (answers are exact spans from the dialogue). We use a BINARY LLM-judge
+    (0/1). Our absolute numbers (0.15-0.23) are therefore NOT comparable to the
+    paper's F1 (gpt-4-turbo overall 51.6; RAG 41-43; temporal is hardest, ~25-37).
+    A binary judge is especially harsh on temporal answers ("7 May 2023" vs "May
+    7th"). DECISION NEEDED: add F1 partial-match scoring to be paper-comparable, or
+    keep LLM-judge and stop comparing to their table.
+  * **(2) CATEGORY/ADVERSARIAL [bug].** Categories load as opaque ints; paper map:
+    1=multi-hop(282), 2=temporal(321), 3=open-domain(96), 4=single-hop(841),
+    5=adversarial(446=22.4%). Our abstention detector checks
+    category.lower().find("abstention") but the category is "5" -> NEVER fires.
+    Also: this public release's category-5 examples have REAL answers (not
+    "unanswerable"), unlike the paper's adversarial definition — needs inspection,
+    not a blind fix. Map ints->names for readable by-category reporting.
+  * **(3) IMAGES->CAPTIONS [OK].** Paper replaces images with BLIP captions; our
+    loader already keeps "[shared image: ...]" text. No action.
+  * **(4) RETRIEVAL RECALL@k [opportunity].** Each QA has an `evidence` field (gold
+    turn IDs). Paper reports recall@k. We could compute it directly from
+    dose.referenced_turn_ids vs evidence -> a clean, paper-aligned "does Syringe
+    retrieve the right turns" metric (our trace already shows this qualitatively:
+    support-group Q -> turn 2 correct). Strong addition for the paper.
+  Net: do NOT trust absolute convmem accuracy until the metric matches the paper.
+  The COMPARATIVE token-efficiency story (syringe vs full vs recent) still holds
+  since all conditions use the same (judge) metric.
+
 - **2026-06-20 (post-redesign syringe run + KEY HARNESS BUG found)** — syringe N=1
   scored 0.15 @ 159 tokens. The trace log proved the schema redesign WORKS (clean
   summaries: "Caroline attended an LGBTQ support group yesterday...") and retrieval
