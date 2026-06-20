@@ -278,7 +278,7 @@ class SyringeConvContext(ConvContextManager):
         text = (content or "").strip()
         if not text:
             return
-        from ....core.messages import Message
+        from ...core.messages import Message
         self.sg.inject_messages([Message(role="user", content=text)])
 
     def context(self, query):

@@ -130,3 +130,21 @@ def test_logged_conv_context_logs_record_and_context(tmp_path):
         assert "baseline.context" in log and "retrieved_tokens" in log
     finally:
         disable_trace_log()
+
+
+def test_syringe_conv_context_record_path_works():
+    """Exercises SyringeConvContext.record() end-to-end — the path the live eval
+    hit (a relative-import bug there crashed every syringe block but unit tests,
+    which import Message directly, missed it). Guards against regressions."""
+    from syringe.eval.convmem.agent import SyringeConvContext
+    from syringe.embeddings import HashingEmbeddingModel
+    from syringe.llm import StubRetrievalLLM
+    from syringe.core.config import SyringeConfig
+    cm = SyringeConvContext(HashingEmbeddingModel(dim=128),
+                            SyringeConfig(generate_summaries=False),
+                            summary_llm=StubRetrievalLLM(), reasoning_llm=StubRetrievalLLM())
+    cm.reset()
+    cm.record("user", "Caroline went to a support group")
+    cm.record("user", "Melanie painted a sunrise")
+    ctx = cm.context("What did Caroline do?")
+    assert isinstance(ctx, str) and ctx.strip() != ""
