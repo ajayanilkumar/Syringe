@@ -53,6 +53,7 @@ class SyringeConfig:
     recency_gate_k: int = 4            # turns shown to the recency gate (Layer 0)
     cluster_shortlist_cap: int = 8     # <= cap: show LLM all clusters; else embed-shortlist top-N
     turn_shortlist_cap: int = 12       # same, for turns within a cluster
+    turn_selector_fallback_k: int = 3  # if selector returns [] in a relevant cluster, inject top-k similar turns (recall backstop)
     retrieval_max_tokens: int = 1024   # max output tokens per cascade LLM decision
     enable_fragmenting: bool = True    # Layer 3 fragment extraction (else whole-artifact)
     fragment_max_tokens: int = 600     # cap per rendered artifact fragment

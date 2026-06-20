@@ -109,3 +109,46 @@ def test_dataframe_fragment_rows():
                        schema={"columns": ["x"]})
     out = p.fragment(art, form="slice", fragment_spec="rows 0-2")
     assert "3 rows" in out
+
+
+# --- turn-selector empty -> embedding fallback (conversational recall fix) ---
+
+def test_turn_selector_fallback_injects_when_llm_returns_empty():
+    """On fact-recall over dialogue the selector LLM can wrongly return []. When the
+    router already found a relevant cluster, the backstop must inject top-k similar
+    turns instead of nothing (the bug the trace log exposed: n_selected=0)."""
+    import numpy as np
+    from syringe.schemas import TurnSelectionDecision
+    from syringe.llm import StubRetrievalLLM
+    from syringe.operations.retrieval.turn_selector import run_turn_selector
+
+    class _EmptySelectorLLM(StubRetrievalLLM):
+        def generate_structured(self, prompt, schema, max_tokens=1024):
+            if schema is TurnSelectionDecision:
+                return TurnSelectionDecision(selections=[])  # force the bad case
+            return super().generate_structured(prompt, schema, max_tokens)
+
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False),
+                retrieval_llm=_EmptySelectorLLM())
+    for i in range(5):
+        s.inject(user_query=f"Caroline mentioned fact number {i} about her life",
+                 agent_response="")
+    cluster_ids = list(s.clusters.keys())
+    q = "What did Caroline say about her life?"
+    q_emb = s.embedding_model.embed(q)
+    dec = run_turn_selector(q, q_emb, cluster_ids, s)
+    # backstop fired: non-empty, capped at fallback_k, with the fallback reasoning
+    assert 1 <= len(dec.selections) <= s.config.turn_selector_fallback_k
+    assert all("fallback" in sel.reasoning for sel in dec.selections)
+
+
+def test_turn_selector_fallback_noop_when_no_candidates():
+    import numpy as np
+    from syringe.llm import StubRetrievalLLM
+    from syringe.operations.retrieval.turn_selector import run_turn_selector
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(), retrieval_llm=StubRetrievalLLM())
+    # no turns injected -> no candidates -> empty, no crash
+    dec = run_turn_selector("q", s.embedding_model.embed("q"), [], s)
+    assert dec.selections == []

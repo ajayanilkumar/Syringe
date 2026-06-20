@@ -154,6 +154,20 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20** — DIAGNOSED the empty-injection bug via the new cascade trace log.
+  syringe injected ~67 tokens (vs full-history ~3500), 12/45 draws injected 0 turns.
+  Trace showed the cascade was correct UNTIL the turn selector: recency_gate ✅
+  (needs_memory=True), cluster_router ✅ (picked the right cluster_1 with good
+  reasoning), but **turn_selector returned n_selected=0** on fact-recall questions.
+  Root cause: the selector prompt was TOOL-AGENT framed ("turns the query references
+  or DEPENDS ON" + "tools it ran, what it produced") — wrong relation for fact-recall
+  over dialogue, where evidence turns don't "depend on" the question. Fixes: (1)
+  rewrote the prompt to be task-agnostic — select turns the query references OR that
+  are EVIDENCE for it; (2) added a deterministic recall backstop — if the selector
+  returns [] in a router-relevant cluster, inject the top-k embedding-similar turns
+  (turn_selector_fallback_k=3). No extra LLM call. Re-run syringe to confirm tokens
+  and accuracy recover.
+
 - **2026-06-20** — Accumulation harness was INTRACTABLE for syringe: it ran the
   ~6-call cascade per ingested turn, so a single (syringe, N=10) cell on full
   LoCoMo samples (~5882 turns) = ~35k sequential calls = HOURS, flushing nothing.
