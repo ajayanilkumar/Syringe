@@ -43,10 +43,17 @@ def run_sample(sample: ConvSample, agent_llm, judge_llm,
     """Replay the sample's sessions into ``cm``, then answer + judge each QA."""
     cm.reset()
     for sess in sample.sessions:
+        # Stamp the session DATE onto its first turn: LoCoMo answers are temporal
+        # and computed from per-session timestamps; dropping them caps all conditions.
+        first = True
+        date = getattr(sess, "timestamp", None)
         for turn in sess.turns:
             content = (turn.get("content") or "").strip()
             if not content:
                 continue  # never feed empty content (embedders reject it)
+            if first and date:
+                content = f"[Session date: {date}] {content}"
+            first = False
             cm.record(turn.get("role", "user"), content)
     results: List[ConvQAResult] = []
     for qa in sample.qa:

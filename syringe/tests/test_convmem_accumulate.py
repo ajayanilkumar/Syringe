@@ -180,3 +180,19 @@ def test_n_grid_clamped_to_available_samples():
             _FakeAgentLLM(), _FakeJudge(), n_grid=[1, 5, 10], progress=False)
         # N=5,10 exceed 2 samples -> clamped away; only N=1 survives
         assert {r.task_id for r in cp.records()} == {"interleave_N1"}
+
+
+def test_session_date_is_stamped_into_content():
+    """LoCoMo answers are temporal (computed from per-session timestamps). The date
+    must reach memory via content, or every condition is capped on 'when' questions."""
+    from syringe.eval.convmem.accumulate import _interleave_turns, _stack_turns
+    from syringe.eval.convmem.loader import ConvSample, ConvSession
+    sess = ConvSession(session_id="s0",
+                       turns=[{"role": "user", "content": "I went yesterday"}],
+                       timestamp="8 May, 2023")
+    sample = ConvSample(sample_id="A", sessions=[sess],
+                        qa=[], source="test")
+    for fn in (_interleave_turns, _stack_turns):
+        turns = fn([sample])
+        assert turns and "[Session date: 8 May, 2023]" in turns[0][1]
+        assert "I went yesterday" in turns[0][1]

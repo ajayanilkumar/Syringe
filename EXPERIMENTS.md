@@ -174,6 +174,21 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20 (post-redesign syringe run + KEY HARNESS BUG found)** — syringe N=1
+  scored 0.15 @ 159 tokens. The trace log proved the schema redesign WORKS (clean
+  summaries: "Caroline attended an LGBTQ support group yesterday...") and retrieval
+  is CORRECT (right turns picked every time: support-group Q -> turn 2; sunrise Q ->
+  turn 13; "moved 4 years ago" Q -> turn 47). So why 0.15? **Missing temporal
+  metadata.** Most LoCoMo questions are "WHEN did X happen?" and the gold dates are
+  computed from per-session timestamps (turn says "yesterday"; session is "8 May
+  2023" -> gold "7 May 2023"). The data HAS session_N_date_time, the loader keeps
+  ConvSession.timestamp, but the adapter's record(role, content) DROPPED it -> the
+  model never saw any date -> capped EVERY condition (full_history was 0.23 with all
+  the text too). FIX: stamp "[Session date: ...]" onto each session's first turn in
+  both the accumulation path and the standard runner. This is a HARNESS bug, not a
+  Syringe bug, and not a retrieval bug. Re-run all conditions to get the real
+  (uncapped) numbers.
+
 - **2026-06-20 (post-redesign, MAX_QA=40)** — Baseline numbers RECORDED (syringe
   errored this run on a 4-dot import bug, now fixed; re-run syringe-only next).
   At the larger 40-question probe the accuracy SHAPE is clearer than the 15-q run:

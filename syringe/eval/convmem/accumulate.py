@@ -54,9 +54,7 @@ def _interleave_turns(samples: List[ConvSample]) -> List[tuple]:
     for s in samples:
         sess_list: List[List[tuple]] = []
         for sess in s.sessions:
-            turns = [(t.get("role", "user"), (t.get("content") or "").strip())
-                     for t in sess.turns]
-            turns = [(r, c) for (r, c) in turns if c]
+            turns = _session_turns_with_date(sess)
             if turns:
                 sess_list.append(turns)
         per_sample.append(sess_list)
@@ -68,6 +66,24 @@ def _interleave_turns(samples: List[ConvSample]) -> List[tuple]:
             if si < len(sl):
                 out.extend(sl[si])
     return out
+
+
+def _session_turns_with_date(sess) -> List[tuple]:
+    """(role, content) turns for a session, with the session DATE stamped onto its
+    first turn. LoCoMo answers are heavily TEMPORAL ("when did X happen?") and the
+    gold dates are computed from the per-session timestamp (e.g. turn says
+    "yesterday", session is "8 May 2023" -> answer "7 May 2023"). The session date
+    is structured metadata that the old record(role, content) path dropped, capping
+    EVERY condition. Stamping it into content lets the model actually answer "when".
+    """
+    date = getattr(sess, "timestamp", None)
+    turns = [(t.get("role", "user"), (t.get("content") or "").strip())
+             for t in sess.turns]
+    turns = [(r, c) for (r, c) in turns if c]
+    if turns and date:
+        r0, c0 = turns[0]
+        turns[0] = (r0, f"[Session date: {date}] {c0}")
+    return turns
 
 
 def _truncate_sample(s: ConvSample, max_turns: int) -> ConvSample:
@@ -93,10 +109,7 @@ def _stack_turns(samples: List[ConvSample]) -> List[tuple]:
     out: List[tuple] = []
     for s in samples:
         for sess in s.sessions:
-            for t in sess.turns:
-                c = (t.get("content") or "").strip()
-                if c:
-                    out.append((t.get("role", "user"), c))
+            out.extend(_session_turns_with_date(sess))
     return out
 
 
