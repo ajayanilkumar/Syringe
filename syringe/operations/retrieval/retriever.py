@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, List
 
 from ...schemas import Memory, MemoryItem
+from ...utils.tracelog import log_step
 from .cluster_router import run_cluster_router
 from .fragmenter import run_fragmenter
 from .recency_gate import run_recency_gate
@@ -26,11 +27,18 @@ if TYPE_CHECKING:
 class Retriever:
     def retrieve(self, query: str, syringe: "Syringe") -> Memory:
         mem = Memory(items=[], used_memory=False, cascade_trace={})
+        log_step("draw_begin", query=query, n_turns=len(syringe.turns),
+                 n_clusters=len(syringe.clusters))
 
         # --- Layer 0: recency gate ---
         gate = run_recency_gate(query, syringe)
         mem.cascade_trace["recency_gate"] = gate.reasoning
+        log_step("recency_gate", needs_memory=gate.needs_memory,
+                 sufficient_in_recent=gate.sufficient_in_recent,
+                 recent_turn_ids=gate.recent_turn_ids, reasoning=gate.reasoning)
         if not gate.needs_memory:
+            log_step("draw_exit", via="recency_gate.needs_memory=False",
+                     injected_turns=0)
             return mem  # self-contained turn -> ZERO memory injected
 
         recent_ids = [t for t in gate.recent_turn_ids if t in syringe.turns]
@@ -45,12 +53,16 @@ class Retriever:
             # has the same recall safety net.
             self._run_completeness(mem, query, syringe)
             mem.used_memory = not mem.is_empty()
+            log_step("draw_exit", via="sufficient_in_recent",
+                     injected_turns=len(mem.items), recent_ids=recent_ids)
             return mem
 
         # --- Layer 1: cluster router ---
         q_emb = syringe.embedding_model.embed(query)
         route = run_cluster_router(query, q_emb, syringe)
         mem.cascade_trace["cluster_router"] = route.reasoning
+        log_step("cluster_router", cluster_ids=route.cluster_ids,
+                 reasoning=route.reasoning)
         if not route.cluster_ids:
             # No relevant cluster — but recent turns may still matter.
             if recent_ids:
@@ -59,6 +71,8 @@ class Retriever:
             # Same recall backstop on the no-cluster exit.
             self._run_completeness(mem, query, syringe)
             mem.used_memory = not mem.is_empty()
+            log_step("draw_exit", via="no_cluster",
+                     injected_turns=len(mem.items), recent_ids=recent_ids)
             return mem
 
         # --- Layer 2: turn selector ---
@@ -86,11 +100,16 @@ class Retriever:
         # --- Layer 3: artifact fragmenter ---
         self._maybe_fragments(mem, query, selected_ids, syringe)
 
+        log_step("turn_selector", selected_ids=selected_ids,
+                 n_selected=len(turn_dec.selections))
+
         # --- Completeness check (recall safety): back-fill missing turns + their
         #     artifacts. Runs last so it sees the full assembled context. ---
         self._run_completeness(mem, query, syringe)
 
         mem.used_memory = not mem.is_empty()
+        log_step("draw_exit", via="full_cascade", injected_turns=len(mem.items),
+                 final_turn_ids=[it.source_turn_id for it in mem.items])
         return mem
 
     # -- helpers --

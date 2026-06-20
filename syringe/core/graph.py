@@ -172,6 +172,11 @@ class Syringe:
         else:
             cluster.summary = self._extractive_cluster_summary(cluster)
 
+        from ..utils.tracelog import log_step
+        log_step("inject", turn_id=turn_id, cluster_id=cluster_id,
+                 user_query=user_query, turn_summary=turn_summary,
+                 n_clusters=len(self.clusters), n_turns=len(self.turns))
+
         self._wire_edges(turn_id, cluster_id, artifact_ids)
 
         if self.config.use_clustering and turn_id % self.config.maintenance_interval == 0:
