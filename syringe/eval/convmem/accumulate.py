@@ -70,6 +70,24 @@ def _interleave_turns(samples: List[ConvSample]) -> List[tuple]:
     return out
 
 
+def _truncate_sample(s: ConvSample, max_turns: int) -> ConvSample:
+    """Return a copy of ``s`` whose sessions are truncated to <= ``max_turns`` total
+    turns (whole sessions kept in order until the budget is hit; a final session is
+    partially included if needed). QA is left intact — we still probe this sample."""
+    from .loader import ConvSample as _CS, ConvSession as _CSess
+    kept_sessions, used = [], 0
+    for sess in s.sessions:
+        if used >= max_turns:
+            break
+        room = max_turns - used
+        turns = sess.turns[:room]
+        if turns:
+            kept_sessions.append(_CSess(session_id=sess.session_id, turns=turns,
+                                        timestamp=sess.timestamp))
+            used += len(turns)
+    return _CS(sample_id=s.sample_id, sessions=kept_sessions, qa=s.qa, source=s.source)
+
+
 def _stack_turns(samples: List[ConvSample]) -> List[tuple]:
     """STACK control: sample 1's sessions in full, then sample 2's, ... in order."""
     out: List[tuple] = []
@@ -84,7 +102,8 @@ def _stack_turns(samples: List[ConvSample]) -> List[tuple]:
 
 def run_block(samples: List[ConvSample], agent_llm, judge_llm,
               cm: ConvContextManager, mode: str = "interleave",
-              n_probe_samples: int = 1, max_qa: Optional[int] = None) -> Dict[str, float]:
+              n_probe_samples: int = 1, max_qa: Optional[int] = None,
+              max_turns: Optional[int] = None) -> Dict[str, float]:
     """Ingest the N samples into ONE live ``cm`` (interleaved or stacked), then
     probe a FIXED question set against that combined memory. Returns block metrics.
 
@@ -102,8 +121,18 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
     curve (identical memory contents at each N regardless of probe order).
     """
     cm.reset()
-    turns = (_interleave_turns(samples) if mode == "interleave"
-             else _stack_turns(samples))
+    # Cap EACH sample's turns (not the global total) so the accumulation axis is
+    # preserved: total ingested still grows with N, but each sample contributes a
+    # bounded slice. CRITICAL for tractability — syringe runs a ~6-call LLM cascade
+    # per recorded turn, so ingesting LoCoMo's full ~280-turn samples at N=10
+    # (~5882 turns) is ~35k sequential calls = HOURS/cell. With max_turns_per_sample
+    # the diagnostic finishes in minutes and the interference signal is preserved
+    # (topics still interleaved; each just contributes a bounded window).
+    cap_samples = samples
+    if max_turns is not None:
+        cap_samples = [_truncate_sample(s, max_turns) for s in samples]
+    turns = (_interleave_turns(cap_samples) if mode == "interleave"
+             else _stack_turns(cap_samples))
     for role, content in turns:
         cm.record(role, content)
 
@@ -152,6 +181,7 @@ def run_accumulation_checkpointed(
     mode: str = "interleave",
     n_probe_samples: int = 1,
     max_qa: Optional[int] = None,
+    max_turns: Optional[int] = None,
     progress: bool = True,
 ):
     """Resumable accumulation sweep over (condition x N).
@@ -182,7 +212,7 @@ def run_accumulation_checkpointed(
             try:
                 m = run_block(samples[:n], agent_llm, judge_llm, factory(),
                               mode=mode, n_probe_samples=n_probe_samples,
-                              max_qa=max_qa)
+                              max_qa=max_qa, max_turns=max_turns)
                 checkpoint.append(CheckpointRecord(cond_name, tid, metrics=m))
             except Exception as e:
                 checkpoint.append(CheckpointRecord(

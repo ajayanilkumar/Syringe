@@ -154,6 +154,15 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20** — Accumulation harness was INTRACTABLE for syringe: it ran the
+  ~6-call cascade per ingested turn, so a single (syringe, N=10) cell on full
+  LoCoMo samples (~5882 turns) = ~35k sequential calls = HOURS, flushing nothing.
+  (Observed: 30 min in, only the 0-retrieval-call baselines done.) Fix: added
+  `max_turns` (per-sample turn cap) to run_block + the sweep. Diagnostic defaults
+  now MAX_TURNS=20, N_GRID=[1,3,6], MAX_QA=15 -> whole sweep ~30 min, N-axis
+  preserved (total ingested still grows with N). Lesson: cap turns (ingestion),
+  not just QA (probing) — syringe cost scales with TURNS.
+
 - **2026-06-20** — Corrected pricing: gemini-3.5-flash is $1.50/$9.00 (not the
   $0.30/$2.50 first assumed — 5× higher). Whole cost model rebuilt; batch API made
   mandatory. GPT-5 mini ($0.125/$1.00) is ~10× cheaper than our Gemini primary —

@@ -99,6 +99,30 @@ def test_n_probe_samples_widens_probe_set():
     assert m["n_qa"] == 2             # A's + B's QA (1 each)
 
 
+def test_max_turns_caps_ingestion_but_keeps_qa_and_N_axis():
+    from syringe.eval.convmem.accumulate import _truncate_sample, _interleave_turns
+    # sample with 4 sessions x 3 turns = 12 turns; cap at 5
+    s = _sample("A", n_sessions=4, turns_per=3)
+    t = _truncate_sample(s, max_turns=5)
+    n_turns = sum(len(se.turns) for se in t.sessions)
+    assert n_turns == 5                      # capped
+    assert t.qa == s.qa                      # QA preserved (still probed)
+    # N-axis preserved: total ingested grows with N even under the cap
+    samples = [_sample(c, n_sessions=4, turns_per=3) for c in "ABC"]
+    capped = [_truncate_sample(x, 5) for x in samples]
+    assert len(_interleave_turns(capped[:1])) == 5
+    assert len(_interleave_turns(capped[:3])) == 15   # grows with N
+
+
+def test_run_block_max_turns_bounds_ingestion():
+    samples = [_sample(c, n_sessions=10, turns_per=3) for c in "ABCDE"]  # 30 turns each
+    cm = _RecordingCM()
+    run_block(samples, _FakeAgentLLM(), _FakeJudge(), cm,
+              mode="interleave", max_turns=8)
+    # each of 5 samples capped to 8 -> <= 40 recorded (vs 150 uncapped)
+    assert len(cm.seen) <= 40
+
+
 def test_max_qa_caps_probe_set():
     s = _sample("A", n_sessions=1)
     s.qa = [ConvQA(question=f"q{i}", answer=f"a{i}", qid=f"A-{i}") for i in range(5)]
