@@ -1,0 +1,167 @@
+# Syringe — Experiments Log
+
+Running record of **live** experimental results, costs, and decisions. The strategy
+doc (`SessionGraph_Paper_Strategy_v2.md`) is the *plan*; this is what *actually
+happened* when we spent money. Append-only sections; never delete a result, mark it
+superseded.
+
+> **Discipline:** run the cheap DIAGNOSTIC before any expensive batch run. A
+> *losing* number is more dangerous to discover late than a *missing* one. See the
+> Go/No-Go gate below — it decides whether the big spend is justified.
+
+---
+
+## 0. Verified pricing (June 2026) — the cost basis
+
+Per 1M tokens. **Batch API = −50% on all** (our harness is offline/resumable →
+always batch the big runs).
+
+| Model | role | input | output |
+|---|---|---|---|
+| `gemini-3.5-flash` | agent + reasoning tier | $1.50 | $9.00 |
+| `gemini-3.1-flash-lite` | judge + light cascade | $0.25 | $1.50 |
+| `gemini-embedding-001` | embeddings | $0.15 | — |
+| `gpt-5-mini` (optional 2nd) | secondary backbone | $0.125 | $1.00 |
+| Qwen3-14B (Colab/vLLM) | open secondary | free (compute) | free |
+
+**Per-turn LLM-call multiplier** (this is what makes Syringe costly):
+- baselines (full/recent/resum/langmem): ~0 retrieval calls + 1 agent answer
+- frameworks (mem0/llamaindex/zep): 1–3 calls + 1 agent answer
+- **syringe: ~6 light cascade calls (inject ~2 + draw ~4) + 1 agent answer**
+
+**Projected full-suite cost, ONE model (verified pricing):**
+| config | standard | batch −50% |
+|---|---|---|
+| full suite (6 bench × 9 cond) | $4,715 | $2,358 |
+| realistic (capped giants, core 5 cond) | $826 | **$413** |
+| realistic × 3 seeds | $2,478 | **$1,239** |
+
+**Budget on hand:** ~$600 Gemini + ~200 Colab compute units + (org credits — not
+used, by decision). ⇒ Gemini full suite is NOT affordable at standard pricing;
+**batch + capped giants + selective seeds is mandatory.**
+
+**Cost concentrates in two giants:** AppWorld (29k turns) + LongMemEval-S (20k
+turns) ≈ 85% of the bill. Cap them: AppWorld→168-task **Test-N** split (standard
+reportable split anyway); LongMemEval→**120 samples**. Everything else (CoSQL, tau,
+LoCoMo) is ~$15/condition — effectively free.
+
+---
+
+## 1. ⛳ THE GO/NO-GO GATE (run this FIRST, before any batch spend)
+
+**The single question that decides the paper:** does Syringe actually *win* — and
+specifically, does it **degrade more gracefully than baselines as sessions
+accumulate** (the §9.4c interleave curve), and does it **win CoSQL-Long callback /
+overall accuracy** now that the retriever recall hole and the answer-leak are fixed?
+
+**Diagnostic spec (cheap — target < $20, no batch needed):**
+- convmem accumulation: `MAX_QA=20`, `N_GRID=[1,5,10]`, `mode=interleave`,
+  conditions = `full_history, recent_history, syringe, mem0`. (notebook:
+  `examples/convmem_accumulation_breakpoint.ipynb`)
+- CoSQL-Long: ~20 sessions, conditions = `full_history, sliding_window, syringe`,
+  with the fixed non-leaking callbacks. (notebook: `examples/cosql_eval_checkpointed.ipynb`)
+
+**Three outcomes (decide before scaling):**
+1. **Crossover exists** (Syringe loses small at N=1, wins big at N=15; wins
+   CoSQL-Long overall) → **GO.** Build/run batch, scale to full suite. This is the
+   money figure.
+2. **Syringe trails throughout** → **NO-GO yet.** The retriever fix was
+   insufficient; diagnose further (cascade gating, cluster routing) before any big
+   spend. Do NOT batch a losing result.
+3. **Syringe wins throughout** → GO, but reframe the headline as
+   efficiency+robustness, not "breaking point."
+
+> **STATUS: NOT YET RUN.** ← update this line the moment the diagnostic completes.
+
+### Diagnostic results (fill in)
+
+| date | benchmark | condition | metric | value | tokens | cost | notes |
+|---|---|---|---|---|---|---|---|
+| _pending_ | | | | | | | |
+
+**Verdict:** _pending_ — GO / NO-GO / reframe.
+
+---
+
+## 2. Headline benchmarks (what carries acceptance)
+
+In priority order (these get 3 seeds; everything else gets 1):
+1. **CoSQL-Long** — callback + overall exec accuracy. Artifact-tier + long-range
+   retrieval win. (fixed: non-leaking callbacks, ~35-turn sessions, recall backstop)
+2. **convmem accumulation curve (§9.4c)** — the novel breaking-point figure;
+   interleave, accuracy & tokens vs N. Cites Laban et al. ICLR 2026.
+3. **AppWorld Test-N** (TGC | SGC) + **tau-bench** — external validity / downstream
+   task success.
+
+Supporting tables: compression-quality, ablations (2-tier vs 3-tier ±clustering;
+±recency-gate; ±completeness), cross-domain generalization.
+
+---
+
+## 3. Model assignment (the publishing standard for a memory-SYSTEM paper)
+
+Standard = **one primary backbone (full suite) + one secondary for a "generalizes
+across backbones" check**. Not 15 models (that's only for model-comparison papers).
+
+| model | provider | runs | $ source |
+|---|---|---|---|
+| **gemini-3.5-flash** (primary) | Google, **batched** | full suite, capped giants, 3 seeds on headlines | own $600 |
+| **Qwen3-14B** (secondary) | Colab / vLLM | headline benchmarks + ablation only (~50 compute units) | own Colab |
+| gpt-5-mini (optional 3rd) | OpenAI | headline only, 1 seed (~$30) | own pocket, NOT org |
+
+Colab note: ~200 units is 4× headroom; the binding constraint is **throughput**, not
+credits — use vLLM with batched/concurrent requests (needs an async client; the API
+runs don't). A 14B needs L4/A100 (T4 too small at fp16 → 8B or AWQ-quant).
+
+---
+
+## 3b. Cost-minimization plan (ranked by impact)
+
+Decomposition of where LLM calls live and which are reducible:
+
+| lever | what | savings | status |
+|---|---|---|---|
+| **1. Context caching** | cache the STATIC repeated prefix — AppWorld's ~142k-token API docs (re-sent every turn × task), CoSQL schema (every turn), system prompts. Gemini cached input = $0.15/1M vs $1.50/1M = **10× off the dominant repeated input**. Identical across turns AND conditions AND seeds. | huge (biggest single lever) | **TODO — build AFTER a GO verdict** |
+| **2. Cap the giants** | AppWorld → 168-task Test-N; LongMemEval → 120 samples (~85% of cost lived here) | ~5× | config (do at run time) |
+| **3. Batch independent passes** | convmem answer+judge (81% of convmem cost) + all judging → one Gemini batch job, −50% | −50% of that fraction | ✅ BUILT (`GeminiBatchClient`, `batch_judge`) |
+| **4. thinking_budget=0** | no wasted internal-reasoning tokens | done | ✅ default |
+| **5. Selective seeds** | 3 seeds on headline benchmarks only; 1 elsewhere | ~2× on non-headline | run-time |
+| **6. Open secondary model** | Qwen3-14B on Colab for the secondary backbone | removes a model's API cost | planned |
+
+**What is NOT batchable (and why):** the agentic rollouts (CoSQL/AppWorld/tau) are
+SEQUENTIAL — turn t+1's prompt depends on turn t's executed result. Batch jobs are
+async (minutes–hours each), so lockstep turn-by-turn batching across conditions —
+though logically valid (conditions' prompts differ → independent) — would need
+~35 sequential batch jobs per session = days/session. Not worth −50%. We batch the
+INDEPENDENT passes only (convmem answer+judge; all judging). Caching (lever 1) cuts
+input tokens and **stacks** with batch (orthogonal: caching cuts tokens, batch cuts
+price of what remains).
+
+**Stacked effect:** realistic suite ~$413 (batch only) → **~$150–250** with
+caching + caps + selective seeds. Fits $600 with margin.
+
+> **Sequencing rule:** lever 1 (caching) is for the FULL run — build it only after
+> the §1 diagnostic returns GO. Do not keep building cost infra for a spend that
+> isn't yet justified.
+
+## 4. Cost ledger (append each real run)
+
+| date | run | model | batch? | conditions | $ spent | cum $ |
+|---|---|---|---|---|---|---|
+| _pending_ | | | | | | |
+
+---
+
+## 5. Decisions & surprises (append-only)
+
+- **2026-06-20** — Corrected pricing: gemini-3.5-flash is $1.50/$9.00 (not the
+  $0.30/$2.50 first assumed — 5× higher). Whole cost model rebuilt; batch API made
+  mandatory. GPT-5 mini ($0.125/$1.00) is ~10× cheaper than our Gemini primary —
+  noted but primary stays Gemini (legitimately ours; org credits declined).
+- **2026-06-20** — CoSQL-Long was leaking the source question into callback
+  utterances (sliding-window k=3 scored 0.92 at distance 9 — impossible if
+  retrieval were required). Fixed: SQL-table anchor, no question restatement.
+- **2026-06-20** — Retriever had a recall hole: two early-exit paths
+  (`sufficient_in_recent`, no-cluster) skipped the completeness backstop. Real
+  CoSQL-Long data showed Syringe trailing on OVERALL accuracy (0.597 vs 0.653),
+  not just callbacks. Fixed: completeness runs on all memory-injecting exits.

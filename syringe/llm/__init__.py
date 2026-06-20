@@ -4,13 +4,16 @@ from .extractive import ExtractiveLLM
 from .stub import StubRetrievalLLM
 
 __all__ = ["LLMInterface", "ExtractiveLLM", "StubRetrievalLLM",
-           "GeminiLLM", "OpenAILLM", "AnthropicLLM"]
+           "GeminiLLM", "GeminiBatchClient", "OpenAILLM", "AnthropicLLM"]
 
 
 def __getattr__(name):
     if name == "GeminiLLM":
         from .gemini import GeminiLLM
         return GeminiLLM
+    if name == "GeminiBatchClient":
+        from .gemini_batch import GeminiBatchClient
+        return GeminiBatchClient
     if name == "OpenAILLM":
         from .openai import OpenAILLM
         return OpenAILLM
