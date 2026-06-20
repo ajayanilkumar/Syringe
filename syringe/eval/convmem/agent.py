@@ -50,6 +50,36 @@ class ConvContextManager:
         raise NotImplementedError
 
 
+class LoggedConvContext(ConvContextManager):
+    """Wraps any ConvContextManager and logs what it STORED (record) and RETRIEVED
+    (context) to the trace log — same visibility we have for the syringe cascade,
+    so we can debug langmem/mem0/llamaindex/resum/zep on equal footing. Opt-in:
+    use only when a trace log is enabled. Transparent baselines (full_history,
+    recent_history) don't need it but wrapping them is harmless."""
+
+    def __init__(self, inner: "ConvContextManager"):
+        self._inner = inner
+        self.name = inner.name
+
+    def reset(self):
+        self._inner.reset()
+
+    def record(self, role, content):
+        from ...utils.tracelog import log_method_io
+        log_method_io("record", self.name, role=role,
+                      content_chars=len((content or "")), content=(content or "")[:120])
+        return self._inner.record(role, content)
+
+    def context(self, query):
+        from ...utils.tracelog import log_method_io
+        from ...utils.tokens import count_tokens
+        ctx = self._inner.context(query)
+        log_method_io("context", self.name, query=query[:80],
+                      retrieved_tokens=count_tokens(ctx or ""),
+                      retrieved_preview=(ctx or "")[:200])
+        return ctx
+
+
 # --------------------------------------------------------------------------- #
 # Baselines (wrap the shared helpers)
 # --------------------------------------------------------------------------- #

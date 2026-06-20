@@ -80,3 +80,13 @@ def log_step(step: str, payload: Optional[dict] = None, **fields: Any) -> None:
 def _short(v: Any, n: int = 160) -> str:
     s = str(v).replace("\n", "\\n")
     return s if len(s) <= n else s[:n] + "…"
+
+
+def log_method_io(method_name: str, condition: str, **fields: Any) -> None:
+    """Log a baseline method's input/output (what it STORED on record / RETRIEVED on
+    context). Same trace surface as the syringe cascade, so we get equal visibility
+    across conditions (langmem/mem0/llamaindex/resum/zep). No-op when disabled."""
+    if not _enabled:
+        return
+    log_step(f"baseline.{method_name}", condition=condition, **fields)
+

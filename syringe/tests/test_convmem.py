@@ -110,3 +110,23 @@ def test_judge_answer_empty_pred_is_zero():
 def test_zep_available_probe():
     from syringe.eval.memory_baselines import zep_graphiti_available
     assert isinstance(zep_graphiti_available(), bool)
+
+
+def test_logged_conv_context_logs_record_and_context(tmp_path):
+    """LoggedConvContext gives baselines the same store/retrieve visibility as the
+    syringe cascade trace."""
+    from syringe.utils import enable_trace_log, disable_trace_log
+    from syringe.eval.convmem import LoggedConvContext, FullHistoryConvContext
+    logp = str(tmp_path / "io.log")
+    enable_trace_log(logp)
+    try:
+        cm = LoggedConvContext(FullHistoryConvContext())
+        cm.reset()
+        cm.record("user", "Caroline went to a support group")
+        out = cm.context("What did Caroline do?")
+        assert "support group" in out               # inner CM still works
+        log = open(logp).read()
+        assert "baseline.record" in log and "condition=full_history" in log
+        assert "baseline.context" in log and "retrieved_tokens" in log
+    finally:
+        disable_trace_log()

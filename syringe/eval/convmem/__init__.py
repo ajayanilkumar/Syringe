@@ -22,7 +22,7 @@ from .loader import (
     ConvQA, ConvSession, ConvSample, load_longmemeval, load_locomo,
     convmem_dir, default_path)
 from .agent import (
-    ConvContextManager, FullHistoryConvContext, RecentHistoryConvContext,
+    ConvContextManager, LoggedConvContext, FullHistoryConvContext, RecentHistoryConvContext,
     LangMemConvContext, ReSumConvContext, LlamaIndexConvContext,
     Mem0ConvContext, ZepConvContext, SyringeConvContext, ConvQAResult)
 from .runner import run_convmem_checkpointed, answer_question
@@ -32,7 +32,7 @@ from .score import judge_answer
 __all__ = [
     "ConvQA", "ConvSession", "ConvSample",
     "load_longmemeval", "load_locomo", "convmem_dir", "default_path",
-    "ConvContextManager", "FullHistoryConvContext", "RecentHistoryConvContext",
+    "ConvContextManager", "LoggedConvContext", "FullHistoryConvContext", "RecentHistoryConvContext",
     "LangMemConvContext", "ReSumConvContext", "LlamaIndexConvContext",
     "Mem0ConvContext", "ZepConvContext", "SyringeConvContext", "ConvQAResult",
     "run_convmem_checkpointed", "answer_question", "judge_answer",
