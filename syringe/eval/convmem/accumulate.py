@@ -37,7 +37,7 @@ from ...utils.tokens import count_tokens
 from .agent import ConvContextManager
 from .loader import ConvSample
 from .runner import answer_question
-from .score import score_qa
+from .score import score_qa, recall_at_k
 
 
 def _interleave_turns(samples: List[ConvSample]) -> List[tuple]:
@@ -149,6 +149,23 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
     for role, content in turns:
         cm.record(role, content)
 
+    # content prefix -> evidence id (dia_id), so recall@k can tell which gold
+    # evidence turns/sessions made it into the retrieved context. Built from the
+    # SAME (capped) sessions we ingested. Mirrors runner.run_sample.
+    # ``ingested_dia`` is the set of evidence ids actually present after truncation;
+    # recall@k is scored only against evidence that was ingestible, so the harness's
+    # max_turns cap doesn't unfairly penalize the memory for turns it never saw.
+    content_to_dia = {}
+    ingested_dia = set()
+    for s in cap_samples:
+        for sess in s.sessions:
+            for t in sess.turns:
+                c = (t.get("content") or "").strip()
+                dia = t.get("dia_id")
+                if c and dia:
+                    content_to_dia[c[:60]] = dia
+                    ingested_dia.add(dia)
+
     # Fixed probe set: first n_probe_samples' QA (present at every N), optionally
     # capped at max_qa for cost. Deterministic order -> resumable + comparable.
     probe_qa = []
@@ -160,9 +177,11 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
 
     accs: List[float] = []
     f1s: List[float] = []
+    recs: List[float] = []
     ptoks: List[int] = []
     by_cat: Dict[str, List[float]] = {}
     by_cat_f1: Dict[str, List[float]] = {}
+    by_cat_rec: Dict[str, List[float]] = {}
     for qa in probe_qa:
         ctx = cm.context(qa.question)
         pt = count_tokens(ctx) + count_tokens(qa.question)
@@ -170,23 +189,37 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
         is_abst = bool(getattr(qa, "adversarial", False))
         sc = score_qa(qa.question, qa.answer, pred, judge_llm, adversarial=is_abst)
         judge = sc["judge"] if sc["judge"] is not None else 0.0
+        # recall@k (Axis 2, memory quality): which gold-evidence turns/sessions'
+        # content made it into the retrieved context? None when no gold evidence
+        # (e.g. adversarial) so it doesn't dilute the average.
+        retrieved_dia = [dia for pref, dia in content_to_dia.items() if pref in ctx]
+        # fair denominator: only evidence that survived truncation (was ingestible)
+        gold_ev = getattr(qa, "evidence", None)
+        gold_ingestible = [g for g in (gold_ev or []) if g in ingested_dia]
+        rec = recall_at_k(retrieved_dia, gold_ingestible)
         accs.append(judge)
         f1s.append(sc["f1"])
         ptoks.append(pt)
         by_cat.setdefault(qa.category or "all", []).append(judge)
         by_cat_f1.setdefault(qa.category or "all", []).append(sc["f1"])
+        if rec is not None:
+            recs.append(rec)
+            by_cat_rec.setdefault(qa.category or "all", []).append(rec)
 
     return {
         "n_accumulated": len(samples),
         "mode": mode,
         "n_turns": len(turns),
         "n_probe_samples": max(1, n_probe_samples),
-        "reward": mean(accs) if accs else 0.0,         # LLM-judge (back-compat)
-        "f1": mean(f1s) if f1s else 0.0,               # paper metric
+        "reward": mean(accs) if accs else 0.0,         # Axis 1: LLM-judge (back-compat)
+        "f1": mean(f1s) if f1s else 0.0,               # Axis 1: paper metric (LoCoMo)
+        "recall_at_k": mean(recs) if recs else None,   # Axis 2: memory retrieval quality
         "n_qa": len(accs),
+        "n_qa_recall": len(recs),
         "avg_prompt_tokens": mean(ptoks) if ptoks else 0.0,
         "by_category": {k: mean(v) for k, v in by_cat.items()},
         "by_category_f1": {k: mean(v) for k, v in by_cat_f1.items()},
+        "by_category_recall": {k: mean(v) for k, v in by_cat_rec.items()},
     }
 
 
@@ -241,9 +274,10 @@ def run_accumulation_checkpointed(
             if progress:
                 last = checkpoint.records()[-1]
                 m = last.metrics
-                r = m.get("reward"); f1 = m.get("f1")
+                r = m.get("reward"); f1 = m.get("f1"); rec = m.get("recall_at_k")
+                rec_s = f" recall@k={rec:.2f}" if rec is not None else ""
                 print(f"[{done}/{total}] {cond_name} {tid}: "
-                      f"f1={f1:.2f} judge={r:.2f} qa={m.get('n_qa')} "
+                      f"f1={f1:.2f} judge={r:.2f}{rec_s} qa={m.get('n_qa')} "
                       f"turns={m.get('n_turns')} "
                       f"toks={m.get('avg_prompt_tokens', 0):.0f}"
                       + (f" ERR={last.error}" if last.error else ""))

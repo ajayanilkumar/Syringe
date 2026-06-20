@@ -196,3 +196,30 @@ def test_session_date_is_stamped_into_content():
         turns = fn([sample])
         assert turns and "[Session date: 8 May, 2023]" in turns[0][1]
         assert "I went yesterday" in turns[0][1]
+
+
+def test_run_block_computes_recall_against_ingestible_evidence():
+    """Axis 2: recall@k must be present in accumulate metrics, and a full-context CM
+    (injects everything ingested) must score recall 1.0 — proving the metric measures
+    retrieval failure, not the harness's max_turns truncation."""
+    from syringe.eval.convmem.loader import ConvSample, ConvSession, ConvQA
+
+    class FullCM:
+        name = "full"
+        def reset(self): self.seen = []
+        def record(self, role, content): self.seen.append(content)
+        def context(self, q): return " ".join(self.seen)
+
+    # two sessions, each with a dia_id; QA evidence points at session s1
+    s0 = ConvSession(session_id="s0", timestamp="1 May 2023",
+                     turns=[{"role": "user", "content": "alpha turn here",
+                             "dia_id": "D1:0"}])
+    s1 = ConvSession(session_id="s1", timestamp="2 May 2023",
+                     turns=[{"role": "user", "content": "beta evidence turn",
+                             "dia_id": "D1:1"}])
+    qa = ConvQA(question="q", answer="a", category="single", qid="A-q",
+                evidence=["D1:1"])
+    sample = ConvSample(sample_id="A", sessions=[s0, s1], qa=[qa], source="test")
+    m = run_block([sample], _FakeAgentLLM(), _FakeJudge(), FullCM(), mode="interleave")
+    assert m["recall_at_k"] == 1.0          # full context retrieves all ingested evidence
+    assert m["n_qa_recall"] == 1            # the one QA had gold evidence

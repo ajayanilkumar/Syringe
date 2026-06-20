@@ -174,6 +174,23 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20 (recall@k added to the ACCUMULATION harness — Axis 2 now live where we
+  actually run)** — accumulate.py never computed recall@k — only the standard runner
+  did. Fixed: build content-prefix -> dia_id from the (capped) ingested sessions, and
+  per probe check which gold-evidence ids appear in the retrieved context. KEY FIX:
+  score recall against INGESTIBLE evidence only (evidence ∩ ingested_dia), so the
+  harness's max_turns truncation does not unfairly penalize the memory. Validated:
+  full-context CM scores recall@k=1.0 (was 0.83 pre-fix, a pure truncation artifact),
+  so any condition < 1.0 is a GENUINE retrieval miss. Metrics gain recall_at_k +
+  by_category_recall + n_qa_recall; progress print shows it. (Notebook results cell
+  still needs the recall@k column added — deferred, notebook was running.)
+  INTERPRETATION GUARD: syringe "losing" to full_history on judge acc is EXPECTED —
+  full_history is the oracle ceiling, not a competitor. Real comparisons: (a) syringe
+  vs recent_history at equal budget (syringe holds ~0.225 while recent collapses
+  0.30->0.125), (b) accuracy-per-token (syringe ~64% of full's N1 acc at ~6% tokens:
+  154 vs 2449). recall@k now ATTRIBUTES the result: high recall+low acc=reading
+  problem; low recall=retrieval problem. Re-run syringe with recall@k on to find out.
+
 - **2026-06-20 (LongMemEval brought to paper-faithful parity — read ICLR 2025 paper)**
   Fixed the LME loader to mirror the LoCoMo fixes, per Wu et al. 2025:
   * **Evidence/recall@k** [DONE]: capture answer_session_ids (SESSION-level evidence,
