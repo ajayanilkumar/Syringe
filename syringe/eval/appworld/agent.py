@@ -386,14 +386,17 @@ class SyringeContext(ContextManager):
 
     def record(self, code: str, output: str):
         self._recent_steps.append((code, output))
-        # Each REPL step is a turn: the "user query" is the code intent, the
-        # tool output is the execution result (stored as an artifact for recall).
-        self.sg.inject(
-            user_query=code,
-            tool_calls=[ToolCallRecord("repl", {"code": code}, "")],
-            agent_response="",
-            tool_outputs=[output],
-        )
+        # Each REPL step is one exchange: assistant runs code -> tool returns output
+        # (the artifact, tier-3, schema-activated). AppWorld has no per-step user
+        # message — the task instruction is the standing context — so the exchange
+        # is assistant+tool only (the schema handles a user-less exchange fine).
+        from ...core.messages import Message
+        self.sg.inject_messages([
+            Message("assistant", "", tool_calls=[{"name": "repl",
+                                                  "arguments": {"code": code}}]),
+            Message("tool", str(output)[:500], name="repl",
+                    metadata={"raw_output": output}),
+        ])
 
 
 # --------------------------------------------------------------------------- #

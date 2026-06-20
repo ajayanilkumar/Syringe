@@ -211,3 +211,26 @@ def test_cascade_still_injects_after_render_migration():
     dose = s.draw("What did Caroline mention?")
     # stub LLM routes through the full cascade; should inject >0 turns
     assert dose.to_string(view="compact").strip() != ""
+
+
+# --- intent anchors for user-less exchanges (step 4 adapter migration) ---
+
+def test_anchor_prefers_code_over_tool_output():
+    from syringe.core.messages import exchange_user_text
+    # AppWorld-style: assistant runs code, tool returns output. Anchor = the CODE
+    # (the intent), never the output (an effect).
+    ex = [Message("assistant", "", tool_calls=[{"name": "repl",
+                  "arguments": {"code": "orders = get_orders()"}}]),
+          Message("tool", "[order1, order2]", name="repl")]
+    anchor = exchange_user_text(ex)
+    assert "get_orders" in anchor
+    assert "order1" not in anchor
+
+
+def test_anchor_prefers_user_question_when_present():
+    from syringe.core.messages import exchange_user_text
+    ex = [Message("user", "how many stores?"),
+          Message("assistant", "SELECT count(*)",
+                  tool_calls=[{"name": "sql_executor", "arguments": {"sql": "SELECT count(*)"}}]),
+          Message("tool", "[[5]]", name="sql_executor")]
+    assert exchange_user_text(ex) == "how many stores?"

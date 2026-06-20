@@ -539,40 +539,21 @@ class SyringeTauContext(TauContextManager):
         return None
 
     def _ingest_through(self, upto: int):
-        """Feed older messages [self._ingested:upto) into Syringe as turns so the
-        Dose can summarize/retrieve them. We pair assistant tool_calls with their
-        tool result; plain user/assistant text becomes a lightweight turn."""
-        i = self._ingested
-        while i < upto:
-            msg = self._history[i]
-            role = msg.get("role")
-            if role == "assistant" and msg.get("tool_calls"):
-                tc = msg["tool_calls"][0]
-                name = tc["function"]["name"]
-                try:
-                    args = json.loads(tc["function"].get("arguments") or "{}")
-                except Exception:
-                    args = {}
-                result = ""
-                if i + 1 < upto and self._history[i + 1].get("role") == "tool":
-                    result = self._history[i + 1].get("content") or ""
-                    i += 1  # consume the tool result too
-                self.sg.inject(
-                    user_query=self._user_context_for(i),
-                    tool_calls=[ToolCallRecord(name, args, "")],
-                    agent_response=f"called {name}",
-                    tool_outputs=[result] if result else [],
-                )
-            elif role == "user":
-                # remember the latest user content as the "query" for nearby turns
-                self._recent_user_text = msg.get("content") or ""
-            elif role == "assistant":
-                self.sg.inject(
-                    user_query=getattr(self, "_recent_user_text", self._last_user),
-                    tool_calls=[], agent_response=msg.get("content") or "",
-                    tool_outputs=[],
-                )
-            i += 1
+        """Feed older messages [self._ingested:upto) into Syringe as EXCHANGES.
+
+        tau's ``_history`` is already a list of OpenAI-shape message dicts, so we
+        just segment it on user boundaries and inject each exchange — Syringe
+        builds the turn, pairs chained tool calls with their results, and activates
+        the artifact tier (schema-driven). This replaces the old per-tool-call
+        inject() hack that faked ``user_query`` and mis-segmented multi-step turns."""
+        from ...core.messages import split_into_exchanges, coerce_message
+
+        window = self._history[self._ingested:upto]
+        if window:
+            msgs = [coerce_message(m) for m in window]
+            for exchange in split_into_exchanges(msgs):
+                if exchange:
+                    self.sg.inject_messages(exchange)
         self._ingested = upto
 
     def _user_context_for(self, idx: int) -> str:

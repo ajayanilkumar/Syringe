@@ -241,14 +241,15 @@ class SyringeConvContext(ConvContextManager):
                           llm=self._llm, summary_llm=self._summary_llm,
                           reasoning_llm=self._reasoning_llm)
     def record(self, role, content):
-        # Each conversation turn is its own TurnNode. Real datasets (LoCoMo) use
-        # speaker NAMES as roles and don't strictly alternate user/assistant, so we
-        # don't try to pair turns — we inject each non-empty turn as the turn text.
-        # The speaker is already preserved in the content ("Caroline: ...").
+        # Each dialogue line is its own single-message exchange. LoCoMo uses speaker
+        # NAMES (Caroline/Melanie), not user/assistant pairs, so each utterance is a
+        # standalone `user` message (the speaker is preserved in the content). This
+        # is the message-schema path; the artifact tier stays dormant (no tool msgs).
         text = (content or "").strip()
         if not text:
             return
-        self.sg.inject(user_query=text, agent_response="")
+        from ....core.messages import Message
+        self.sg.inject_messages([Message(role="user", content=text)])
 
     def context(self, query):
         return self.sg.draw(query).to_string(view="compact")

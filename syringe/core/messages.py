@@ -97,15 +97,47 @@ def extract_system_messages(messages: List[Message]) -> List[Message]:
 # --------------------------------------------------------------------------- #
 
 def exchange_user_text(exchange: List[Message]) -> str:
-    """The first user message's content — the 'intent' the gate/router match on.
-    Falls back to the first non-empty content if no user message (degenerate)."""
+    """The intent anchor the gate/router/cluster match on. Priority:
+    1. first user message content (normal chat/tool exchange),
+    2. else the assistant's action — its content, or a rendering of its tool calls
+       (for user-less exchanges like AppWorld REPL steps, where the *code/action* is
+       the intent, NOT the tool output),
+    3. else any non-empty content (last resort).
+    Tool OUTPUTS are never the anchor (they're effects, not intent)."""
     for m in exchange:
         if m.role == "user" and m.content.strip():
             return m.content
     for m in exchange:
+        if m.role == "assistant":
+            if m.content.strip():
+                return m.content
+            if m.tool_calls:
+                return "; ".join(_describe_call(tc) for tc in m.tool_calls)
+    for m in exchange:
+        if m.role != "tool" and m.content.strip():
+            return m.content
+    # only tool messages left -> use their content rather than nothing
+    for m in exchange:
         if m.content.strip():
             return m.content
     return ""
+
+
+def _describe_call(tc: Any) -> str:
+    """Render a tool call as an intent string (name + key args)."""
+    name = _call_name(tc)
+    args = tc.get("arguments") if isinstance(tc, dict) else None
+    if args is None and isinstance(tc, dict):
+        args = (tc.get("function") or {}).get("arguments")
+    if isinstance(args, dict):
+        # prefer a 'code'/'sql'/'query' arg as the human-readable intent
+        for key in ("code", "sql", "query", "input"):
+            if key in args and str(args[key]).strip():
+                return f"{name}: {str(args[key])[:160]}"
+        return f"{name}({', '.join(f'{k}={str(v)[:40]}' for k, v in list(args.items())[:3])})"
+    if isinstance(args, str) and args.strip():
+        return f"{name}: {args[:160]}"
+    return name
 
 
 def exchange_final_response(exchange: List[Message]) -> str:

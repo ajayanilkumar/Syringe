@@ -338,12 +338,17 @@ class SyringeCoSQLContext(CoSQLContext):
         return self.sg.draw(question).to_string(view="compact")
 
     def record(self, question, sql, rows):
-        self.sg.inject(
-            user_query=question,
-            tool_calls=[ToolCallRecord("sql_executor", {"sql": sql}, "")],
-            agent_response=sql,
-            tool_outputs=[rows],
-        )
+        # One exchange: user asks -> assistant runs SQL -> tool returns rows.
+        # The tool message carries the raw rows (raw_output) so the protocol can
+        # type/fragment the DataFrame artifact (schema-driven tier-3 activation).
+        from ...core.messages import Message
+        self.sg.inject_messages([
+            Message("user", question),
+            Message("assistant", sql, tool_calls=[{"name": "sql_executor",
+                                                   "arguments": {"sql": sql}}]),
+            Message("tool", str(rows)[:500], name="sql_executor",
+                    metadata={"raw_output": rows}),
+        ])
 
 
 # --------------------------------------------------------------------------- #
