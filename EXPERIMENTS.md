@@ -174,6 +174,28 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-21 (idea triage — adjacency / last-k query / multi-cluster / cluster-split)**
+  User ideas, triaged by what each actually fixes (verified against the N3 trace):
+  * CRITICAL trace fact: turn 2 (LGBTQ evidence) is in cluster_0; the router picked
+    cluster_1 -> turn 2 is NEVER a candidate. So any within-cluster improvement cannot
+    fix N3. The CLUSTER BOUNDARY (single-cluster routing gate) is the bottleneck.
+  * (a) ADJACENCY expansion (anchor turn -> also pull turns +-1/+-2): obviously right,
+    FREE (turn ids are sequential = implicit temporal edges), domain-general (adjacent
+    steps are often the data-dep neighbors in tools too). But does NOT fix N3 alone —
+    can't pull turn 2's neighbors if turn 2 is in the un-routed cluster.
+  * (b) LAST-K-TURNS QUERY ENRICHMENT (embed last-k turns to FORM the retrieval query,
+    not just inject them): right & cheap; read-side query expansion (cf LongMemEval
+    §5.4). Helps relevance but still routes to the wrong single cluster -> not the N3 fix.
+  * (c) MULTI-CLUSTER RETRIEVAL (retrieval not gated by one cluster): THIS is the N3 fix
+    — makes turn 2 reachable. Core of the user's instinct. = lightweight reference-graph
+    traversal (anchor -> expand across cluster boundaries). Pairs naturally with (a).
+  * (d) CLUSTER DIVISION at a hard turn-limit + reshaping + cluster evolution: NOVEL,
+    risky, addresses a DIFFERENT problem (too-big clusters), defer + design carefully.
+  PLAN HYPOTHESIS: the cheap bundle (a)+(b)+(c) — adjacency expansion + last-k query
+  enrichment + multi-cluster/cross-boundary retrieval — is likely MOST of the win and
+  domain-general; cluster-division (d) deferred to its own careful design. Validate by
+  re-running N1-N6 after the bundle; only build (d) if scatter persists.
+
 - **2026-06-21 (CROSS-DOMAIN analysis — do NOT fix N3 LoCoMo-biased)** — User flagged:
   any fix decided now risks over-fitting LoCoMo; we also have tool-calling benchmarks
   (AppWorld, CoSQL, tau-bench). First-principles cross-domain reasoning:
