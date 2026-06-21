@@ -91,6 +91,9 @@ class ClusterAssignmentDecision(BaseModel):
     cluster_id: Optional[str] = Field(
         None, description="Existing cluster id to join; null = start a new cluster.")
     reasoning: str = Field(..., description="Why join this cluster or start new.")
+    nearest_similarity: Optional[float] = Field(
+        default=None, exclude=True,
+        description="Cosine similarity to nearest cluster centroid (set by guardrails, not LLM).")
 
 
 class CompletenessCheck(BaseModel):
