@@ -182,6 +182,7 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
     by_cat: Dict[str, List[float]] = {}
     by_cat_f1: Dict[str, List[float]] = {}
     by_cat_rec: Dict[str, List[float]] = {}
+    per_qa_details: List[dict] = []   # full per-QA record for post-hoc diagnosis
     for qa in probe_qa:
         ctx = cm.context(qa.question)
         pt = count_tokens(ctx) + count_tokens(qa.question)
@@ -206,6 +207,22 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
         if rec is not None:
             recs.append(rec)
             by_cat_rec.setdefault(qa.category or "all", []).append(rec)
+        per_qa_details.append({
+            "qid": getattr(qa, "qid", None),
+            "category": qa.category,
+            "question": qa.question,
+            "gold_answer": qa.answer,
+            "pred_answer": pred,
+            "judge": judge,
+            "f1": sc["f1"],
+            "recall_at_k": rec,
+            "prompt_tokens": pt,
+            "retrieved_context": ctx,
+            "gold_evidence_ids": gold_ev,
+            "gold_ingestible_ids": gold_ingestible,
+            "retrieved_evidence_ids": retrieved_dia,
+            "missed_evidence_ids": [g for g in gold_ingestible if g not in retrieved_dia],
+        })
 
     return {
         "n_accumulated": len(samples),
@@ -221,6 +238,7 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
         "by_category": {k: mean(v) for k, v in by_cat.items()},
         "by_category_f1": {k: mean(v) for k, v in by_cat_f1.items()},
         "by_category_recall": {k: mean(v) for k, v in by_cat_rec.items()},
+        "per_qa": per_qa_details,   # full per-QA detail for post-hoc diagnosis
     }
 
 
