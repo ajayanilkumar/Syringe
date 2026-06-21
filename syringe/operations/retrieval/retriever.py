@@ -41,20 +41,16 @@ class Retriever:
         ordered_ids = sorted(syringe.turns.keys())
         recent_ids = ordered_ids[-recent_k:] if recent_k > 0 else []
 
-        # --- Layer 1: cluster router ---
-        # QUERY ENRICHMENT: embed the query TOGETHER WITH the last-k turns so the
-        # retrieval signal isn't just the (often anaphoric) current query. "What did
-        # she research?" is near-meaningless alone; prepending recent context anchors
-        # the embedding to the live thread. Only the EMBEDDING is enriched — the LLM
-        # prompts still get the clean query so reasoning isn't muddied.
-        enrich_k = getattr(syringe.config, "query_enrich_recent_k", 2)
-        if enrich_k > 0 and recent_ids:
-            ctx_turns = [self._turn_text(syringe.turns[t])
-                         for t in recent_ids[-enrich_k:] if t in syringe.turns]
-            enriched = " ".join(ctx_turns + [query]) if ctx_turns else query
-            q_emb = syringe.embedding_model.embed(enriched)
-        else:
-            q_emb = syringe.embedding_model.embed(query)
+        # --- Query enrichment layer (Win 2) ---
+        # Build ONE enriched query (current query + last-k turns) and reuse it across
+        # all retrieval signals. An anaphoric query ("what did she research?") is
+        # near-meaningless alone; the recent context anchors it to the live thread. We
+        # reuse the enriched text for BOTH the dense embedding (router + shortlist) AND
+        # the BM25 side of the hybrid selector — so exact terms from recent context
+        # (names, IDs) help lexical matching too. The LLM prompts still get the CLEAN
+        # query so their reasoning isn't muddied.
+        enriched_query = self._enrich_query(query, recent_ids, syringe)
+        q_emb = syringe.embedding_model.embed(enriched_query)
         route = run_cluster_router(query, q_emb, syringe)
         mem.cascade_trace["cluster_router"] = route.reasoning
         log_step("cluster_router", cluster_ids=route.cluster_ids,
@@ -84,7 +80,8 @@ class Retriever:
                 return mem
 
         # --- Layer 2: turn selector ---
-        turn_dec = run_turn_selector(query, q_emb, route.cluster_ids, syringe)
+        turn_dec = run_turn_selector(query, q_emb, route.cluster_ids, syringe,
+                                     hybrid_query=enriched_query)
         selected_ids = [s.turn_id for s in turn_dec.selections]
         reason_by_turn = {s.turn_id: s.reasoning for s in turn_dec.selections}
         # always fold in the recency-relevant turns the gate flagged
@@ -179,6 +176,17 @@ class Retriever:
         ranked = shortlist(clusters, max(1, k), query_embedding=q_emb,
                            candidate_embeddings=[c.centroid for c in clusters])
         return [c.cluster_id for c in ranked]
+
+    def _enrich_query(self, query: str, recent_ids, syringe) -> str:
+        """Win 2: query enrichment layer. Returns the current query prefixed with the
+        last-k recent turns' text, so anaphoric/under-specified queries carry the live
+        thread context. Reused for the dense embedding AND the hybrid BM25 text."""
+        enrich_k = getattr(syringe.config, "query_enrich_recent_k", 2)
+        if enrich_k <= 0 or not recent_ids:
+            return query
+        ctx = [self._turn_text(syringe.turns[t])
+               for t in recent_ids[-enrich_k:] if t in syringe.turns]
+        return " ".join(ctx + [query]) if ctx else query
 
     def _add_turns(self, mem: Memory, turn_ids: List[int], syringe, kind, reasoning):
         for tid in turn_ids:

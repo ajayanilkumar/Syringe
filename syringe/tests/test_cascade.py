@@ -382,3 +382,19 @@ def test_link_traversal_reaches_sibling_cluster_evidence():
     assert s.turns[0].references, "seed turn should have a link to traverse"
     refs = set(s.draw("Caroline LGBTQ").referenced_turn_ids)
     assert 0 in refs and len(refs) > 1, f"link traversal should add a sibling; got {refs}"
+
+
+def test_query_enrichment_layer_fuses_recent_context():
+    """Win 2: _enrich_query prepends recent-turn text to an anaphoric query, reused
+    for both dense embedding and BM25. The clean query is preserved within it."""
+    from syringe.operations.retrieval.retriever import Retriever
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False, query_enrich_recent_k=2),
+                retrieval_llm=StubRetrievalLLM())
+    for t in ["Caroline mentioned her counseling career", "Bob went fishing"]:
+        s.inject(user_query=t, agent_response="")
+    enriched = Retriever()._enrich_query("what did she pursue?", [0, 1], s)
+    assert "what did she pursue?" in enriched and "Caroline" in enriched
+    # k=0 disables enrichment -> clean query unchanged
+    s.config.query_enrich_recent_k = 0
+    assert Retriever()._enrich_query("q", [0, 1], s) == "q"

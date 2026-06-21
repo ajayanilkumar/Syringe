@@ -5,7 +5,7 @@ Within the chosen cluster(s), shows the LLM the query + candidate turn summaries
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List
+from typing import TYPE_CHECKING, List, Optional
 
 import numpy as np
 
@@ -54,7 +54,8 @@ def _candidate_turn_ids(cluster_ids: List[str], syringe: "Syringe") -> List[int]
 
 
 def run_turn_selector(query: str, query_embedding: np.ndarray,
-                      cluster_ids: List[str], syringe: "Syringe") -> TurnSelectionDecision:
+                      cluster_ids: List[str], syringe: "Syringe",
+                      hybrid_query: Optional[str] = None) -> TurnSelectionDecision:
     cfg = syringe.config
     turn_ids = _candidate_turn_ids(cluster_ids, syringe)
     turns = [syringe.turns[t] for t in turn_ids if t in syringe.turns]
@@ -66,11 +67,13 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
     # exact terms (proper nouns, specific phrases) that pure embeddings smear, and the
     # threshold keeps anything plausibly relevant rather than a fixed top-k. This is
     # the within-cluster filter — the place a big cluster's many turns get narrowed
-    # before the LLM selector reasons over them.
+    # before the LLM selector reasons over them. ``hybrid_query`` (the enriched query,
+    # Win 2) feeds BM25 so recent-context terms help lexical matching; falls back to the
+    # clean query. The LLM prompt below always gets the CLEAN query.
     cand_texts = [render_turn(t, max_chars=220) for t in turns]
     cands = hybrid_shortlist(
         turns, cfg.turn_shortlist_cap,
-        query=query,
+        query=hybrid_query or query,
         query_embedding=query_embedding,
         candidate_embeddings=[t.user_query_embedding for t in turns],
         candidate_texts=cand_texts,
