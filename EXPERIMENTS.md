@@ -174,6 +174,22 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-21 (CHEAP BUNDLE built — multi-cluster + adjacency + query-enrich)** —
+  Implemented the domain-general N3 fix (router top-N) + 2 complementary recall levers:
+  * (c) MULTI-CLUSTER: cluster_router now ALWAYS unions the embedding-nearest top-N
+    clusters (router_top_n_clusters=2) into the route after the LLM picks. Scattered
+    sibling-cluster evidence is reachable even if the LLM routes to one cluster (or
+    none). Test: router returns [] but alpha turns in the sibling cluster still surface.
+  * (a) ADJACENCY: after selection, pull +-k temporal neighbors (adjacency_expand_k=1).
+    Free (sequential ids), robust to scatter, general (adjacent steps = tool data-dep
+    neighbors). Test: select turn 5 -> 4,5,6 injected.
+  * (b) QUERY ENRICH: retrieval EMBEDDING is built from last-k turns + query
+    (query_enrich_recent_k=2) to anchor anaphoric queries ("what did she research?");
+    LLM prompts keep the clean query. Read-side query expansion (cf LongMemEval §5.4).
+  All config-gated. 178 passed. Deferred: (d) cluster division/evolution — only if
+  scatter persists after this bundle. NEXT: re-run N1-N6; expect N3 recall to recover
+  from 0.00 (sibling-cluster evidence now reachable) and the accumulation curve to flatten.
+
 - **2026-06-21 (idea triage — adjacency / last-k query / multi-cluster / cluster-split)**
   User ideas, triaged by what each actually fixes (verified against the N3 trace):
   * CRITICAL trace fact: turn 2 (LGBTQ evidence) is in cluster_0; the router picked

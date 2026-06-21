@@ -42,7 +42,19 @@ class Retriever:
         recent_ids = ordered_ids[-recent_k:] if recent_k > 0 else []
 
         # --- Layer 1: cluster router ---
-        q_emb = syringe.embedding_model.embed(query)
+        # QUERY ENRICHMENT: embed the query TOGETHER WITH the last-k turns so the
+        # retrieval signal isn't just the (often anaphoric) current query. "What did
+        # she research?" is near-meaningless alone; prepending recent context anchors
+        # the embedding to the live thread. Only the EMBEDDING is enriched — the LLM
+        # prompts still get the clean query so reasoning isn't muddied.
+        enrich_k = getattr(syringe.config, "query_enrich_recent_k", 2)
+        if enrich_k > 0 and recent_ids:
+            ctx_turns = [self._turn_text(syringe.turns[t])
+                         for t in recent_ids[-enrich_k:] if t in syringe.turns]
+            enriched = " ".join(ctx_turns + [query]) if ctx_turns else query
+            q_emb = syringe.embedding_model.embed(enriched)
+        else:
+            q_emb = syringe.embedding_model.embed(query)
         route = run_cluster_router(query, q_emb, syringe)
         mem.cascade_trace["cluster_router"] = route.reasoning
         log_step("cluster_router", cluster_ids=route.cluster_ids,
@@ -80,6 +92,19 @@ class Retriever:
             if tid not in selected_ids:
                 selected_ids.append(tid)
                 reason_by_turn.setdefault(tid, "recent context")
+        # ADJACENCY expansion: pull +-k neighbors of each selected turn. Evidence in
+        # conversation is temporally local — the answer to "what happened" is often in
+        # the next turn, and a turn referencing "yesterday" needs its session
+        # neighbors. Turn ids are sequential, so this is a free temporal-edge expansion
+        # that's robust to cluster scatter (neighbors come regardless of cluster).
+        adj_k = getattr(syringe.config, "adjacency_expand_k", 1)
+        if adj_k > 0:
+            for tid in list(selected_ids):
+                for d in range(1, adj_k + 1):
+                    for nb in (tid - d, tid + d):
+                        if nb in syringe.turns and nb not in selected_ids:
+                            selected_ids.append(nb)
+                            reason_by_turn.setdefault(nb, "adjacent to selected turn")
         mem.cascade_trace["turn_selector"] = "; ".join(
             f"{s.turn_id}: {s.reasoning}" for s in turn_dec.selections) or "none"
 

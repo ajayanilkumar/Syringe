@@ -217,6 +217,61 @@ def test_cluster_router_fallback_injects_when_llm_rejects_all_clusters():
     assert dose.to_string() != ""
 
 
+def test_multicluster_backstop_reaches_sibling_cluster_evidence():
+    """N3 collapse: one thread scatters across clusters, the router picks one, and the
+    evidence in a SIBLING cluster is unreachable. The multi-cluster backstop (union the
+    embedding-nearest top-N clusters) must make sibling-cluster turns reachable even
+    when the LLM router returns nothing."""
+    from syringe.schemas import ClusterRouteDecision, RecencyDecision
+    from syringe.llm import StubRetrievalLLM
+
+    class _RouterPicksNothing(StubRetrievalLLM):
+        def generate_structured(self, prompt, schema, max_tokens=1024):
+            if schema is ClusterRouteDecision:
+                return ClusterRouteDecision(cluster_ids=[], reasoning="picks nothing")
+            return super().generate_structured(prompt, schema, max_tokens)
+
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False, router_top_n_clusters=2,
+                              adjacency_expand_k=1, query_enrich_recent_k=0,
+                              always_include_recent_k=0),
+                retrieval_llm=_RouterPicksNothing())
+    for i in range(8):
+        s.inject(user_query=f"topic alpha discussion point {i}", agent_response="")
+    for i in range(8):
+        s.inject(user_query=f"different beta subject matter {i}", agent_response="")
+    dose = s.draw("tell me about topic alpha discussion point 1")
+    # sibling-cluster evidence (an alpha turn) is reachable despite router=[]
+    assert dose.metadata["used_memory"] is True
+    refs = set(dose.referenced_turn_ids)
+    assert refs & set(range(8)), f"alpha turns 0-7 should be reachable; got {refs}"
+
+
+def test_adjacency_expansion_pulls_neighbors():
+    """A selected turn's +-k temporal neighbors are pulled in (free locality)."""
+    from syringe.schemas import TurnSelectionDecision, TurnSelection
+    from syringe.llm import StubRetrievalLLM
+
+    class _SelectTurn5(StubRetrievalLLM):
+        def generate_structured(self, prompt, schema, max_tokens=1024):
+            if schema is TurnSelectionDecision:
+                return TurnSelectionDecision(
+                    selections=[TurnSelection(turn_id=5, reasoning="match")])
+            return super().generate_structured(prompt, schema, max_tokens)
+
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False, adjacency_expand_k=1,
+                              router_top_n_clusters=1, query_enrich_recent_k=0,
+                              always_include_recent_k=0),
+                retrieval_llm=_SelectTurn5())
+    for i in range(10):
+        s.inject(user_query=f"turn {i} content", agent_response="")
+    dose = s.draw("anything matching turn 5")
+    refs = set(dose.referenced_turn_ids)
+    # turn 5 plus its neighbors 4 and 6
+    assert {4, 5, 6} <= refs, f"adjacency should pull 4,5,6; got {refs}"
+
+
 def test_turn_selector_fallback_noop_when_no_candidates():
     import numpy as np
     from syringe.llm import StubRetrievalLLM

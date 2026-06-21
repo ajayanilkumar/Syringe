@@ -57,6 +57,9 @@ class SyringeConfig:
     hybrid_keep_threshold: float = 0.15   # keep candidates with blended score >= this (recall-tuned, not top-k)
     turn_selector_fallback_k: int = 3  # if selector returns [] in a relevant cluster, inject top-k similar turns (recall backstop)
     cluster_router_fallback_k: int = 2  # if router returns [] (rejects all clusters), fall back to embedding-nearest k clusters (recall backstop)
+    router_top_n_clusters: int = 2      # always union the embedding-nearest N clusters into the route (thread-scatter backstop)
+    adjacency_expand_k: int = 1         # pull +-k temporal neighbors of each selected turn (free conversation/tool locality)
+    query_enrich_recent_k: int = 2      # enrich the RETRIEVAL EMBEDDING with the last-k turns (anaphora/thread anchoring; LLM prompts keep the clean query)
     retrieval_max_tokens: int = 1024   # max output tokens per cascade LLM decision
     enable_fragmenting: bool = True    # Layer 3 fragment extraction (else whole-artifact)
     fragment_max_tokens: int = 600     # cap per rendered artifact fragment

@@ -65,4 +65,17 @@ def run_cluster_router(query: str, query_embedding: np.ndarray,
     # keep only ids that actually exist (LLM hallucination guard)
     valid = {c.cluster_id for c in cands}
     decision.cluster_ids = [cid for cid in decision.cluster_ids if cid in valid]
+
+    # MULTI-CLUSTER backstop for thread SCATTER: a single conversation thread drifts
+    # across clusters as its topic evolves (the N3 collapse — Caroline's turns split
+    # 96/38/10 across 3 clusters), so the LLM routing to one "Caroline cluster" misses
+    # the sibling cluster holding the evidence. Always UNION in the embedding-nearest
+    # top-N clusters so scattered evidence stays reachable. Clusters bound the pool;
+    # they no longer gate it to a single pick.
+    n = max(1, getattr(cfg, "router_top_n_clusters", 2))
+    nearest = shortlist(clusters, n, query_embedding=query_embedding,
+                        candidate_embeddings=[c.centroid for c in clusters])
+    for c in nearest:
+        if c.cluster_id not in decision.cluster_ids:
+            decision.cluster_ids.append(c.cluster_id)
     return decision
