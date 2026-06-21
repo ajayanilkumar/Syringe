@@ -694,10 +694,11 @@ class AMemMemory:
             content = (m.get("content") or "").strip()
             if not content:
                 continue
-            role = m.get("role", "user")
             try:
-                # preserve speaker in the note text (A-Mem has no role slot)
-                self._mem.add_note(content=f"{role}: {content}")
+                # content already carries the speaker (the loader prefixes "Speaker:
+                # ..."); A-Mem has no role slot, so store verbatim — do NOT re-prefix
+                # (that caused "Caroline: Caroline: ..." double-speaker).
+                self._mem.add_note(content=content)
             except Exception:
                 continue  # one unstoreable note must not crash the run
 

@@ -174,6 +174,17 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-21 (A-Mem INSTALLED + smoke-tested live)** — installed via
+  uv pip install git+https://github.com/agiresearch/A-mem.git (agentic-memory==0.0.1,
+  + rank-bm25). amem_available()=True. Smoke test on real LoCoMo-style turns w/ user's
+  OPENAI_API_KEY (gpt-4o-mini, ~cents): add_note+search_agentic round-trip WORKS,
+  correctly ranked the counseling turn for "what career is Caroline considering?".
+  FIXED a double-speaker-prefix bug: the loader already prefixes content "Speaker: ...",
+  and the adapter was re-prefixing -> "Caroline: Caroline: ..."; now stores content
+  verbatim (matches mem0/zep which don't re-prefix). A-Mem is benchmark-ready. NOTE:
+  loads a 103-shard local embedder (all-MiniLM-L6-v2) on reset + HF rate-limit warning
+  (set HF_TOKEN to speed) — fine for eval. NOT run on full benchmark yet (cost gate).
+
 - **2026-06-21 (A-Mem added as a baseline)** — A-Mem (agiresearch/A-mem, Xu et al.
   arXiv:2502.12110) is the canonical LINK-BASED memory system, the closest published
   analog to the reference-graph direction we are exploring -> MUST be benchmarked so
