@@ -174,6 +174,35 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-21 (CROSS-DOMAIN analysis — do NOT fix N3 LoCoMo-biased)** — User flagged:
+  any fix decided now risks over-fitting LoCoMo; we also have tool-calling benchmarks
+  (AppWorld, CoSQL, tau-bench). First-principles cross-domain reasoning:
+  * A cluster is meant to be a stable, separable "unit of related memory." N3
+    falsified that for CONVERSATION: relatedness is multi-dimensional & DRIFTING
+    (person? topic? event? time?) so embedding-centroid clustering SCATTERS one thread.
+  * TOOL tasks have a stable backbone conversation lacks: EXPLICIT DATA DEPENDENCIES.
+    CoSQL callback = "re-run the query from the question about X" -> gold is THAT turn's
+    SQL (typed, directed edge). AppWorld = later step reuses earlier step's output
+    variable. Relatedness in tools = "does this turn's execution DEPEND on that turn's
+    artifact?" -> a stable directed DAG of data flow, does not drift.
+  * CONCLUSION: embedding-centroid "topic cluster" solves the wrong problem in BOTH
+    domains — fails VISIBLY in conversation (scatter) and would fail SUBTLY in tools
+    (a centroid can't capture "step 14 used the variable step 6 made"). The unifying
+    primitive is the REFERENCE/DEPENDENCY GRAPH: what does this memory unit connect to?
+    Tools: explicit (artifact produced@A, consumed@B). Conversation: implicit (turn B
+    mentions entity/event introduced@A).
+  * ALREADY IN THE GRAPH (latent, unused for retrieval): TurnNode.references:List[int]
+    (turn->turn edges) and ArtifactNode.turn_id (artifact->producing-turn). The
+    dependency primitive partially EXISTS; retrieval just doesn't use it — it routes by
+    cluster centroid instead.
+  OPEN ARCHITECTURAL FORK (needs design, domain-GENERAL): does retrieval move from
+  "cluster-centroid routing" toward "reference-graph traversal" — i.e. find seed
+  turns (hybrid search), then EXPAND along reference edges to pull in connected
+  evidence regardless of which cluster it landed in? This would make clusters a
+  coarse hint, not a hard boundary, and would use the SAME mechanism for tool data-deps
+  and conversational entity-mentions. Needs: how edges get populated (explicit for
+  tools, inferred for conversation), and whether this subsumes #3 entirely.
+
 - **2026-06-21 (N3 COLLAPSE — TRUE root cause found, reframes #3)** — N3 collapsed
   AGAIN (recall=0.00 all categories) despite the router-fallback fix. The fallback was
   a symptom patch; the real cause is now nailed via the trace:
