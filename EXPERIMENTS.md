@@ -174,6 +174,36 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-21 (THE 4 WINS WORKED — N3 collapse FIXED, full curve healthy)** — Live
+  Gemini run with all 4 wins:
+                N1            N3            N6
+    recall@k    0.75          0.64          0.53     (was: 0.67 / 0.00-COLLAPSE / n/a)
+    judge       0.35          0.15          0.10
+    f1          0.15          0.08          0.08
+    tokens      1188          1360          1484     (full_history: 2449/6870/12889)
+  by-cat recall N1: temporal 1.0, multi_hop 0.61, open_domain 0.5.
+  HEADLINE: N3 recall 0.00 -> 0.64. THE COLLAPSE IS GONE. Trace confirms wins live: 0
+  recency_gate steps, 0 injected_turns=0 (no collapse signature), all 120 draws via
+  full_cascade, n_selected varied (1/2/3 — not stuck on recent window). The link graph
+  + traversal + entity-overlap reach scattered evidence. N1 also up across the board
+  (recall 0.67->0.75, judge 0.28->0.35).
+  EFFICIENCY WIN CONFIRMED: tokens 1188->1484 = 1.25x over 6x more turns, vs
+  full_history's 2449->12889 = 5.3x. Syringe stays ~flat; full explodes. At N6 syringe
+  uses ~1/9th the tokens.
+  SURPRISE / KEY NUANCE: at N6 all 360 turns landed in ONE cluster (n_clusters=1).
+  So clustering ROUTING contributed nothing at N6 — recall=0.53 was carried entirely by
+  hybrid shortlist + reference-link traversal + adjacency over a single giant cluster.
+  TWO readings: (a) GOOD — the link/hybrid layer is robust even when clustering degener-
+  ates; (b) FLAG — clustering is doing little useful work here; either fix clustering
+  (re-clustering split / better assignment) OR lean further into link-graph retrieval
+  and treat clusters as a weak prior. The 360-turn-1-cluster degeneracy is itself a
+  clustering BUG (threshold too loose -> everything merges). This is the strongest
+  evidence yet for the RECLUSTERING work — but possibly also evidence we could drop
+  clustering's gating role entirely and go link-first.
+  REMAINING GAP: recall >> judge at every N (0.64 vs 0.15 at N3). We retrieve well but
+  ANSWER poorly -> the READING/answer-generation step is now the dominant bottleneck
+  (LongMemEval §E.5). Next lever after clustering decision.
+
 - **2026-06-21 (THE 4 CLEAR WINS — built + tested, Phase 2/3)** — all four shipped,
   config-gated, no agent layer:
   * WIN 1 (link graph — the N3 scatter fix): (1a) TurnNode.prev/next_turn_id linked-list
