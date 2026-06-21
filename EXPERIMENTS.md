@@ -174,6 +174,35 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-21 (N3 COLLAPSE — TRUE root cause found, reframes #3)** — N3 collapsed
+  AGAIN (recall=0.00 all categories) despite the router-fallback fix. The fallback was
+  a symptom patch; the real cause is now nailed via the trace:
+  * Caroline/Melanie (sample A, turns 0-59) is SCATTERED across all 3 clusters:
+    96 turns in cluster_0, 38 in cluster_1, 10 in cluster_2.
+  * The router picks ONE cluster (cluster_1, the recent "necklace" Caroline turns) for
+    Caroline queries 23/24 times — but the LGBTQ evidence (turn 2) is in cluster_0.
+    -> selector never sees it -> recall=0.00. The only turns that survive are the
+    always-recent-k window (176-179 = sample C, Gina/Jon) -> zero overlap with sample-A
+    evidence.
+  ROOT CAUSE: cluster assignment is CONTENT-DRIFT UNSTABLE. As one conversation evolves
+  topics (LGBTQ -> career -> adoption -> necklace), later turns get assigned to
+  DIFFERENT clusters than early ones for the SAME speakers. A single coherent thread
+  fragments across clusters, and single-cluster routing cannot reassemble it. This is
+  problem #3, SHARPENED: not "clusters too coarse" but "clustering scatters a thread +
+  single-pick routing misses the sibling cluster holding the evidence."
+  Why N1 was fine: 1 sample, 1 cluster -> no scatter, no routing ambiguity.
+  FIX OPTIONS (decide before building):
+   (A) ROUTER picks MORE clusters / all plausibly-relevant (cheap, immediate) — but
+       defeats the point of clustering (selector pool balloons again).
+   (B) SPEAKER/THREAD-aware clustering — cluster by conversation thread/participants,
+       not drifting topic, so a person's turns stay co-located. Addresses the cause.
+   (C) Cross-cluster retrieval — after routing, expand to embedding-near turns in
+       SIBLING clusters (a turn-level recall net independent of cluster boundaries).
+   (D) #3 auto-decomposition was aimed at the OPPOSITE problem (too-few clusters);
+       here we have too-MANY-fragments-of-one-thread. So #3 as originally scoped would
+       NOT fix this — may worsen it. Reassess.
+  This is the deepest architectural issue surfaced yet. Needs design, not a quick patch.
+
 - **2026-06-21 (#1+#2 MEASURED — N1, both fixes confirmed working)** — syringe N1 with
   recency-gate removed + hybrid/BM25 shortlist:
     recall@k 0.61 -> 0.72 (+18%); judge 0.225 (flat); toks 154 -> 344; n_qa_recall=18.
