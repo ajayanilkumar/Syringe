@@ -248,6 +248,19 @@ class Syringe:
         )
         turn.messages = messages  # source-of-truth exchange (None for legacy path)
 
+        # Per-turn metadata (Win 3): cheap extractive entities + keyphrases (no LLM by
+        # default) + a multi-vector KEY embedding = embed(turn + entities + keyphrases),
+        # so entity/keyphrase matches get a retrieval pathway beyond the raw query.
+        if getattr(self.config, "extract_metadata", True):
+            from ..operations.metadata import extract_turn_metadata, build_enriched_key
+            ents, kps = extract_turn_metadata(user_query)
+            turn.entities, turn.keyphrases = ents, kps
+            key_text = build_enriched_key(user_query, ents, kps)
+            try:
+                turn.enriched_key_embedding = self.embedding_model.embed(key_text)
+            except Exception:
+                turn.enriched_key_embedding = None
+
         # Linked-list spine (Win 1a): point this turn back to the immediately prior
         # turn and forward-link that prior turn to this one. This linear order is
         # independent of clustering, so retrieval can always walk the real
@@ -296,11 +309,18 @@ class Syringe:
             return
         m = getattr(self.config, "reference_link_m", 3)
         thr = getattr(self.config, "reference_link_threshold", 0.5)
+        my_ents = {e.lower() for e in turn.entities}
         scored = []
         for tid, other in self.turns.items():
             if tid == turn.turn_id or other.user_query_embedding is None:
                 continue
             sim = cosine_similarity(emb, other.user_query_embedding)
+            # ENTITY-OVERLAP boost (Win 3 feeds Win 1b): turns naming the same entity
+            # ("Caroline") are linked even if embeddings drifted — directly bridges a
+            # thread that scattered by topic but shares a subject.
+            shared = my_ents & {e.lower() for e in other.entities}
+            if shared:
+                sim = max(sim, thr)  # ensure an entity-shared pair clears the bar
             if sim >= thr:
                 scored.append((sim, tid))
         scored.sort(reverse=True)

@@ -71,11 +71,15 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
     # Win 2) feeds BM25 so recent-context terms help lexical matching; falls back to the
     # clean query. The LLM prompt below always gets the CLEAN query.
     cand_texts = [render_turn(t, max_chars=220) for t in turns]
+    # Prefer each turn's multi-vector KEY embedding (turn + entities + keyphrases,
+    # Win 3) for semantic matching when present; fall back to the raw-query embedding.
+    cand_embs = [(t.enriched_key_embedding if t.enriched_key_embedding is not None
+                  else t.user_query_embedding) for t in turns]
     cands = hybrid_shortlist(
         turns, cfg.turn_shortlist_cap,
         query=hybrid_query or query,
         query_embedding=query_embedding,
-        candidate_embeddings=[t.user_query_embedding for t in turns],
+        candidate_embeddings=cand_embs,
         candidate_texts=cand_texts,
         semantic_weight=cfg.hybrid_semantic_weight,
         keep_threshold=cfg.hybrid_keep_threshold,

@@ -174,6 +174,29 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-21 (THE 4 CLEAR WINS — built + tested, Phase 2/3)** — all four shipped,
+  config-gated, no agent layer:
+  * WIN 1 (link graph — the N3 scatter fix): (1a) TurnNode.prev/next_turn_id linked-list
+    spine = linear order independent of clustering. (1b) _wire_reference_links =
+    bidirectional links to top-M embedding-similar prior turns (threshold-gated) PLUS
+    entity-overlap (turns naming same entity link even if embeddings drift). (1c)
+    retrieval traverses links from selected turns (link_traversal_hops) -> reaches
+    scattered sibling-cluster evidence WITHOUT routing to its cluster. Verified: seed
+    turn pulls its linked sibling in another cluster; entity-link bridges Caroline turns
+    at threshold 0.99 (embedding-only can't).
+  * WIN 2 (query enrichment layer): _enrich_query builds ONE enriched query (current +
+    last-k turns) reused for dense embedding (router/shortlist) AND BM25 (selector). LLM
+    prompts keep clean query.
+  * WIN 3 (per-turn metadata, CHEAP no-LLM default): operations/metadata.py extracts
+    capitalized-span entities + frequency keyphrases; multi-vector KEY =
+    embed(turn+entities+keyphrases) used for semantic side of hybrid shortlist. Optional
+    LLM-facts behind extract_facts_llm flag (default off). Feeds Win 1b entity-linking.
+  Cost: ingest +1 embedding/turn (enriched key), no extra LLM by default. Retrieval ~same
+  (enrichment is 1 embed; traversal/adjacency are id-walks). 186 passed.
+  NEXT: re-run N1/N3/N6 + per-category recall@k. EXPECTED: N3 recall recovers (links
+  reach scattered evidence). THEN decide if re-clustering split (RECLUSTERING_DESIGN.md)
+  is still needed — may be unnecessary now that links bridge clusters.
+
 - **2026-06-21 (A-Mem INSTALLED + smoke-tested live)** — installed via
   uv pip install git+https://github.com/agiresearch/A-mem.git (agentic-memory==0.0.1,
   + rank-bm25). amem_available()=True. Smoke test on real LoCoMo-style turns w/ user's

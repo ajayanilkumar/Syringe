@@ -66,6 +66,9 @@ class SyringeConfig:
     reference_link_m: int = 3           # link each new turn to its top-M similar prior turns
     reference_link_threshold: float = 0.5   # only link above this cosine similarity
     link_traversal_hops: int = 1        # at retrieval, expand selected turns along this many link hops
+    # Per-turn metadata (Win 3): cheap extractive entities/keyphrases + multi-vector key
+    extract_metadata: bool = True       # extract entities/keyphrases + enriched-key embedding at ingest (no LLM)
+    extract_facts_llm: bool = False     # OPTIONAL: also extract atomic facts via LLM (extra per-turn call)
     retrieval_max_tokens: int = 1024   # max output tokens per cascade LLM decision
     enable_fragmenting: bool = True    # Layer 3 fragment extraction (else whole-artifact)
     fragment_max_tokens: int = 600     # cap per rendered artifact fragment

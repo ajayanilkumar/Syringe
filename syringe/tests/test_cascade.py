@@ -398,3 +398,31 @@ def test_query_enrichment_layer_fuses_recent_context():
     # k=0 disables enrichment -> clean query unchanged
     s.config.query_enrich_recent_k = 0
     assert Retriever()._enrich_query("q", [0, 1], s) == "q"
+
+
+def test_turn_metadata_extraction_cheap_no_llm():
+    """Win 3: cheap extractive entities + keyphrases (no LLM), and the multi-vector
+    enriched-key embedding is set at ingest."""
+    from syringe.operations.metadata import extract_turn_metadata, build_enriched_key
+    ents, kps = extract_turn_metadata(
+        "Caroline went to a LGBTQ support group and plays a Yamaha FG800")
+    assert "Caroline" in ents and "LGBTQ" in ents and "Yamaha FG800" in ents
+    assert kps  # some keyphrases
+    key = build_enriched_key("base text", ents, kps)
+    assert "entities:" in key and "keyphrases:" in key
+
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False, extract_metadata=True),
+                retrieval_llm=StubRetrievalLLM())
+    s.inject(user_query="Caroline went to a LGBTQ support group", agent_response="")
+    t = s.turns[0]
+    assert t.entities and t.enriched_key_embedding is not None
+
+
+def test_metadata_disabled_leaves_turn_bare():
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False, extract_metadata=False),
+                retrieval_llm=StubRetrievalLLM())
+    s.inject(user_query="Caroline LGBTQ", agent_response="")
+    t = s.turns[0]
+    assert t.entities == [] and t.enriched_key_embedding is None
