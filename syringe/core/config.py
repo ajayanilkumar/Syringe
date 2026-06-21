@@ -77,6 +77,11 @@ class SyringeConfig:
     cluster_assign_floor: float = 0.30   # below this → force new cluster, skip LLM (clearly different)
     completeness_check: bool = True      # final recall-safety pass: back-fill missing turns
 
+    # Re-clustering split (fires inside _maintain_clusters when a cluster grows too large)
+    split_turn_limit: int = 30          # cluster with >= this many turns triggers a split attempt
+    split_max_subgroups: int = 3        # P1 proposes at most this many sub-groups (2 or 3)
+    enable_cluster_split: bool = True   # ablation toggle: disable split entirely
+
     # Ablation toggles (all True = full system). Used for the ablation study.
     use_clustering: bool = True          # Tier 1: topical clustering
     use_artifacts: bool = True           # Tier 3: raw artifact storage/retrieval

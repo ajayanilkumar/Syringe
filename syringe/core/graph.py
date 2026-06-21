@@ -519,9 +519,208 @@ class Syringe:
         for cid in merged:
             del self.clusters[cid]
 
+        # Split oversized clusters AFTER merge (so we don't split a just-merged one on the same pass).
+        if getattr(self.config, "enable_cluster_split", True):
+            self._split_oversized_clusters()
+
         for cluster in self.clusters.values():
             age_hours = (datetime.now() - cluster.last_updated).total_seconds() / 3600
             cluster.importance_score *= math.exp(-self.config.decay_rate * age_hours)
+
+    # ------------------------------------------------------------------ #
+    # Re-clustering split
+    # ------------------------------------------------------------------ #
+
+    _SPLIT_P2_PROMPT = """A topic cluster has grown too large and been split into sub-groups. \
+Decide where each sub-group should go.
+
+PARENT CLUSTER: [{parent_id}] {parent_label}
+{parent_summary}
+
+SUB-GROUPS (candidate sub-divisions):
+{subgroups}
+
+OTHER EXISTING CLUSTERS (possible merge targets):
+{others}
+
+For each sub-group, choose one action:
+  "keep"       → keep as a new distinct cluster (split off from parent)
+  "merge_into" → absorb into an existing cluster (set target_cluster_id)
+  "new"        → form a brand-new cluster on a genuinely distinct topic
+
+Rules:
+- Merge into an existing cluster only when the sub-group is clearly on the same topic.
+- Prefer "keep" (new split) when in doubt.
+- Every sub-group must get exactly one assignment.
+- For "merge_into", target_cluster_id must be one of the OTHER EXISTING CLUSTERS above.
+- Provide a short label and reasoning for each."""
+
+    def _split_oversized_clusters(self):
+        """P1 + P2: split any cluster exceeding split_turn_limit."""
+        limit = getattr(self.config, "split_turn_limit", 30)
+        max_sg = getattr(self.config, "split_max_subgroups", 3)
+        # Collect candidates (snapshot; we may mutate self.clusters during loop).
+        candidates = [
+            c for c in list(self.clusters.values()) if len(c.turn_ids) >= limit
+        ]
+        for parent in candidates:
+            if parent.cluster_id not in self.clusters:
+                continue  # already deleted by a prior iteration
+            self._do_split(parent, max_sg)
+
+    def _do_split(self, parent: TopicCluster, max_subgroups: int):
+        """Split one oversized cluster via P1 (2-means) + P2 (1 LLM call)."""
+        turn_ids = [t for t in parent.turn_ids if t in self.turns]
+        if len(turn_ids) < 4:
+            return  # too small to split meaningfully
+
+        # ---- P1: deterministic sub-grouping via 2-means on embeddings ----
+        embs = []
+        valid_ids = []
+        for tid in turn_ids:
+            t = self.turns[tid]
+            e = t.enriched_key_embedding if t.enriched_key_embedding is not None else t.user_query_embedding
+            if e is not None:
+                embs.append(e)
+                valid_ids.append(tid)
+
+        if len(embs) < 4:
+            return
+
+        emb_matrix = np.array(embs)
+        k = min(max_subgroups, 2)  # start with 2-means; could extend to 3 later
+
+        # Simple k-means (max 20 iters) — no sklearn dependency.
+        rng = np.random.default_rng(seed=42)
+        indices = rng.choice(len(emb_matrix), size=k, replace=False)
+        centroids = emb_matrix[indices].copy()
+        labels = np.zeros(len(emb_matrix), dtype=int)
+        for _ in range(20):
+            # assign
+            sims = emb_matrix @ centroids.T  # (n, k)
+            new_labels = np.argmax(sims, axis=1)
+            if np.array_equal(new_labels, labels):
+                break
+            labels = new_labels
+            # update centroids
+            for j in range(k):
+                mask = labels == j
+                if mask.any():
+                    centroids[j] = emb_matrix[mask].mean(axis=0)
+
+        # Build sub-groups: list of (turn_id list, centroid, extractive summary).
+        subgroups = []
+        for j in range(k):
+            sg_ids = [valid_ids[i] for i, lbl in enumerate(labels) if lbl == j]
+            if not sg_ids:
+                continue
+            sg_turns = [self.turns[tid] for tid in sg_ids]
+            sg_centroid = centroids[j]
+            # Extractive summary: first non-empty user query from the group.
+            first_query = next(
+                (t.user_query[:120] for t in sg_turns if t.user_query), "no summary"
+            )
+            subgroups.append({"ids": sg_ids, "centroid": sg_centroid, "summary": first_query})
+
+        if len(subgroups) < 2:
+            return  # degenerate split — all turns in one group, nothing to do
+
+        # ---- P2: one LLM call to adjudicate destinations ----
+        other_clusters = [
+            c for cid, c in self.clusters.items() if cid != parent.cluster_id
+        ]
+        sg_rendered = "\n".join(
+            f"[SG{i}] ({len(sg['ids'])} turns) \"{sg['summary']}\""
+            for i, sg in enumerate(subgroups)
+        )
+        others_rendered = "\n".join(
+            f"[{c.cluster_id}] {c.label}: {c.summary or '(no summary)'}"
+            for c in other_clusters[:10]  # cap at 10 to keep prompt bounded
+        ) or "(none)"
+        prompt = self._SPLIT_P2_PROMPT.format(
+            parent_id=parent.cluster_id,
+            parent_label=parent.label,
+            parent_summary=parent.summary or "(no summary)",
+            subgroups=sg_rendered,
+            others=others_rendered,
+        )
+        from ..schemas import ClusterSplitDecision
+        decision = self.summary_llm.generate_structured(
+            prompt, ClusterSplitDecision, max_tokens=self.config.retrieval_max_tokens
+        )
+
+        valid_other_ids = {c.cluster_id for c in other_clusters}
+        assignments = {a.subgroup_index: a for a in decision.assignments}
+
+        # Build id→subgroup map for bulk reassignment.
+        new_cluster_ids: Dict[int, Optional[str]] = {}  # sg_index → destination cluster_id or None=new
+        for i, sg in enumerate(subgroups):
+            assignment = assignments.get(i)
+            if assignment is None:
+                # LLM didn't assign this sub-group → default keep (form new cluster).
+                action = "keep"
+                target_id = None
+                label = f"{parent.label} (split {i})"
+            else:
+                action = assignment.action
+                target_id = assignment.target_cluster_id if action == "merge_into" else None
+                label = assignment.label or f"{parent.label} (split {i})"
+
+            # Hallucination guard on target.
+            if action == "merge_into" and target_id not in valid_other_ids:
+                action = "keep"
+                target_id = None
+
+            if action == "merge_into" and target_id:
+                new_cluster_ids[i] = target_id
+            else:
+                # Create a new cluster for this sub-group.
+                new_cid = f"cluster_{len(self.clusters)}"
+                while new_cid in self.clusters:
+                    new_cid += "_"
+                new_cluster = TopicCluster(
+                    cluster_id=new_cid,
+                    label=label,
+                    turn_count=0,
+                    importance_score=parent.importance_score,
+                )
+                new_cluster.centroid = sg["centroid"]
+                self.clusters[new_cid] = new_cluster
+                new_cluster_ids[i] = new_cid
+
+        # Reassign turns in bulk.
+        for i, sg in enumerate(subgroups):
+            dest_id = new_cluster_ids.get(i)
+            if dest_id is None:
+                continue
+            dest = self.clusters[dest_id]
+            for tid in sg["ids"]:
+                if tid in parent.turn_ids:
+                    parent.turn_ids.remove(tid)
+                if tid not in dest.turn_ids:
+                    dest.turn_ids.append(tid)
+                dest.turn_count = len(dest.turn_ids)
+                if tid in self.turns:
+                    self.turns[tid].cluster_id = dest_id
+            # Recompute centroid as mean of member embeddings.
+            member_embs = []
+            for tid in dest.turn_ids:
+                t = self.turns.get(tid)
+                if t:
+                    e = t.enriched_key_embedding if t.enriched_key_embedding is not None else t.user_query_embedding
+                    if e is not None:
+                        member_embs.append(e)
+            if member_embs:
+                dest.centroid = np.mean(member_embs, axis=0)
+            # Regenerate summary for the destination cluster.
+            dest_turns = [self.turns[t] for t in dest.turn_ids if t in self.turns]
+            if self.config.generate_summaries and dest_turns:
+                dest.summary = self.summarizer.regenerate_cluster_summary(dest, dest_turns)
+            dest.label = self.summarizer.cluster_label(dest.summary or dest.label)
+
+        # Remove parent if it's now empty.
+        if not parent.turn_ids:
+            del self.clusters[parent.cluster_id]
 
     def _merge_clusters(self, keep: TopicCluster, absorb: TopicCluster):
         keep.turn_ids.extend(absorb.turn_ids)

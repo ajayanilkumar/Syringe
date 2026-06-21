@@ -96,6 +96,27 @@ class ClusterAssignmentDecision(BaseModel):
         description="Cosine similarity to nearest cluster centroid (set by guardrails, not LLM).")
 
 
+class SubgroupAssignment(BaseModel):
+    """P2 adjudication: where one sub-group should go after a cluster split."""
+
+    subgroup_index: int = Field(..., description="0-based index of the sub-group being assigned.")
+    action: str = Field(
+        ...,
+        description="One of: 'keep' (keep as split of parent, forms a new cluster), "
+                    "'merge_into' (merge into an existing cluster), 'new' (form a new cluster).")
+    target_cluster_id: Optional[str] = Field(
+        None,
+        description="Only for action='merge_into': the existing cluster id to merge into.")
+    label: str = Field(..., description="Proposed label for the resulting cluster.")
+    reasoning: str = Field(..., description="Why this destination.")
+
+
+class ClusterSplitDecision(BaseModel):
+    """Write path — P2 adjudication for a cluster split."""
+
+    assignments: List[SubgroupAssignment] = Field(default_factory=list)
+
+
 class CompletenessCheck(BaseModel):
     """Final recall-safety pass: is anything obviously missing from the assembled
     context, given the query? Back-fills additional turns."""
