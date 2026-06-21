@@ -275,11 +275,13 @@ def run_accumulation_checkpointed(
             if progress:
                 last = checkpoint.records()[-1]
                 m = last.metrics
-                r = m.get("reward"); f1 = m.get("f1"); rec = m.get("recall_at_k")
-                rec_s = f" recall@k={rec:.2f}" if rec is not None else ""
+                # null-safe: on the error path the record has no f1/reward/recall keys
+                def _f(x): return f"{x:.2f}" if isinstance(x, (int, float)) else "—"
+                rec = m.get("recall_at_k")
+                rec_s = f" recall@k={_f(rec)}" if rec is not None else ""
                 print(f"[{done}/{total}] {cond_name} {tid}: "
-                      f"f1={f1:.2f} judge={r:.2f}{rec_s} qa={m.get('n_qa')} "
-                      f"turns={m.get('n_turns')} "
+                      f"f1={_f(m.get('f1'))} judge={_f(m.get('reward'))}{rec_s} "
+                      f"qa={m.get('n_qa')} turns={m.get('n_turns')} "
                       f"toks={m.get('avg_prompt_tokens', 0):.0f}"
                       + (f" ERR={last.error}" if last.error else ""))
     return checkpoint
