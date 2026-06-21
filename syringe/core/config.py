@@ -50,7 +50,7 @@ class SyringeConfig:
     recent_turn_count: int = 2
 
     # --- v3 smart-retrieval cascade (spec §6.3-NEW) ---
-    recency_gate_k: int = 4            # turns shown to the recency gate (Layer 0)
+    always_include_recent_k: int = 4   # last-k turns always seeded into every draw (replaces the recency gate)
     cluster_shortlist_cap: int = 8     # <= cap: show LLM all clusters; else embed-shortlist top-N
     turn_shortlist_cap: int = 12       # same, for turns within a cluster
     turn_selector_fallback_k: int = 3  # if selector returns [] in a relevant cluster, inject top-k similar turns (recall backstop)

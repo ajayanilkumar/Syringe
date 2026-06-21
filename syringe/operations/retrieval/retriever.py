@@ -17,7 +17,6 @@ from ...schemas import Memory, MemoryItem
 from ...utils.tracelog import log_step
 from .cluster_router import run_cluster_router
 from .fragmenter import run_fragmenter
-from .recency_gate import run_recency_gate
 from .turn_selector import run_turn_selector
 
 if TYPE_CHECKING:
@@ -30,32 +29,17 @@ class Retriever:
         log_step("draw_begin", query=query, n_turns=len(syringe.turns),
                  n_clusters=len(syringe.clusters))
 
-        # --- Layer 0: recency gate ---
-        gate = run_recency_gate(query, syringe)
-        mem.cascade_trace["recency_gate"] = gate.reasoning
-        log_step("recency_gate", needs_memory=gate.needs_memory,
-                 sufficient_in_recent=gate.sufficient_in_recent,
-                 recent_turn_ids=gate.recent_turn_ids, reasoning=gate.reasoning)
-        if not gate.needs_memory:
-            log_step("draw_exit", via="recency_gate.needs_memory=False",
-                     injected_turns=0)
-            return mem  # self-contained turn -> ZERO memory injected
-
-        recent_ids = [t for t in gate.recent_turn_ids if t in syringe.turns]
-        if gate.sufficient_in_recent:
-            self._add_turns(mem, recent_ids, syringe, kind="recent",
-                            reasoning="present in recent turns")
-            self._maybe_fragments(mem, query, recent_ids, syringe)
-            # Recall backstop: the gate runs on the light tier with only the last
-            # k turns in view, so it can wrongly judge recent-sufficient and miss
-            # a distant reference. Run the completeness pass here too (it was
-            # previously only on the Layer-2 path), so every memory-injecting exit
-            # has the same recall safety net.
-            self._run_completeness(mem, query, syringe)
-            mem.used_memory = not mem.is_empty()
-            log_step("draw_exit", via="sufficient_in_recent",
-                     injected_turns=len(mem.items), recent_ids=recent_ids)
-            return mem
+        # --- Layer 0: ALWAYS include the last-k turns verbatim (no LLM gate) ---
+        # The recency gate (an LLM call guessing "is the answer recent / is it
+        # sufficient in recent?") was removed: it added a whole class of recall bugs
+        # (e.g. it early-exited to recent turns when the real evidence was OLD ->
+        # open_domain recall=0.00). We now unconditionally seed the dose with the
+        # most recent k turns AND always run deep retrieval for older evidence. The
+        # selector can still return nothing, so self-contained queries just get the
+        # cheap recent window. recent_k is configurable at Syringe init.
+        recent_k = getattr(syringe.config, "always_include_recent_k", 4)
+        ordered_ids = sorted(syringe.turns.keys())
+        recent_ids = ordered_ids[-recent_k:] if recent_k > 0 else []
 
         # --- Layer 1: cluster router ---
         q_emb = syringe.embedding_model.embed(query)

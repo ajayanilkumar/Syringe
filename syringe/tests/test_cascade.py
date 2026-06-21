@@ -61,18 +61,37 @@ def test_back_reference_query_injects_memory(sg):
     assert "cascade_trace" in dose.metadata
 
 
-def test_self_contained_query_injects_nothing():
-    # stub with needs_memory_default=False + no back-ref cue -> empty
+def test_self_contained_query_gets_recent_window_not_nothing():
+    """The recency GATE was removed (it guessed wrong and caused recall holes). New
+    contract: every draw seeds the last-k recent turns verbatim — even a 'self-
+    contained' query gets the cheap recent window rather than nothing. This trades a
+    little token cost for never silently withholding context."""
     s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
-                SyringeConfig(generate_summaries=False),
+                SyringeConfig(generate_summaries=False, always_include_recent_k=4),
                 retrieval_llm=StubRetrievalLLM(needs_memory_default=False))
     df = pd.DataFrame({"a": [1]})
     s.inject("load data", [ToolCallRecord("sql_executor", {"query": "SELECT 1"}, "")],
              "ok", [df])
     dose = s.draw("what is the capital of France")
-    assert dose.metadata["used_memory"] is False
-    assert dose.to_string() == ""          # ZERO injected memory
-    assert dose.is_empty if hasattr(dose, "is_empty") else True
+    # last-k recent turns are seeded -> memory is used (no gate to suppress it)
+    assert dose.metadata["used_memory"] is True
+    assert dose.to_string() != ""
+
+
+def test_recent_k_controls_the_recent_window_size():
+    """always_include_recent_k controls how many recent turns are seeded verbatim.
+    With several turns and k=2, exactly the last 2 turn ids appear as the recent
+    window (retrieval backstops may add OLDER turns on top, but the window itself is
+    bounded by k)."""
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False, always_include_recent_k=2),
+                retrieval_llm=StubRetrievalLLM(needs_memory_default=False))
+    for i in range(5):
+        s.inject(user_query=f"turn {i}", agent_response="")
+    dose = s.draw("anything")
+    # the two most recent turn ids (3,4) are present in what was injected
+    refs = set(dose.referenced_turn_ids)
+    assert {3, 4} <= refs, f"recent window k=2 should include turns 3,4; got {refs}"
 
 
 def test_first_turn_draw_is_empty():
