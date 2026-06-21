@@ -11,7 +11,7 @@ import numpy as np
 
 from ...schemas import TurnSelectionDecision
 from ...utils.similarity import cosine_similarity
-from .shortlist import shortlist
+from .shortlist import shortlist, hybrid_shortlist
 
 if TYPE_CHECKING:
     from ...core.graph import Syringe
@@ -61,12 +61,22 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
     if not turns:
         return TurnSelectionDecision(selections=[])
 
-    cands = shortlist(
+    from ...core.messages import render_turn
+    # Hybrid (semantic + BM25) recall-tuned shortlist: BM25 over the turn TEXT rescues
+    # exact terms (proper nouns, specific phrases) that pure embeddings smear, and the
+    # threshold keeps anything plausibly relevant rather than a fixed top-k. This is
+    # the within-cluster filter — the place a big cluster's many turns get narrowed
+    # before the LLM selector reasons over them.
+    cand_texts = [render_turn(t, max_chars=220) for t in turns]
+    cands = hybrid_shortlist(
         turns, cfg.turn_shortlist_cap,
+        query=query,
         query_embedding=query_embedding,
         candidate_embeddings=[t.user_query_embedding for t in turns],
+        candidate_texts=cand_texts,
+        semantic_weight=cfg.hybrid_semantic_weight,
+        keep_threshold=cfg.hybrid_keep_threshold,
     )
-    from ...core.messages import render_turn
     rendered = [render_turn(t, max_chars=220) for t in cands]
     prompt = _PROMPT.format(turns="\n".join(rendered), query=query)
     decision = syringe.reasoning_llm.generate_structured(

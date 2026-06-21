@@ -174,6 +174,21 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-20/21 (#1+#2 IMPLEMENTED — recency gate removed, hybrid shortlist added)** —
+  * #1 DONE: recency gate deleted from the cascade. always_include_recent_k (default 4)
+    seeds the last-k turns verbatim every draw; deep retrieval always runs. One fewer
+    LLM call, no early-exit recall holes. Self-contained queries get the cheap recent
+    window (test updated to the new contract).
+  * #2 DONE: hybrid_shortlist() in shortlist.py blends semantic cosine (65%) + BM25
+    lexical (35%, pure-python, no deps) with min-max norm, then keeps everything above
+    hybrid_keep_threshold (0.15) up to turn_shortlist_cap (12) — recall-THRESHOLD not
+    top-k. Wired into turn_selector (the within-cluster filter). Verified BM25 rescues
+    exact terms ("Yamaha FG800" -> correct turn) that embeddings smear. Config knobs:
+    hybrid_semantic_weight, hybrid_keep_threshold. 174 passed.
+  NEXT: re-run syringe N1-N6 to measure #1+#2 effect on recall@k (esp. open_domain,
+  which the recency gate was zeroing, and multi_hop, which exact-term BM25 should
+  help). THEN decide if #3 (cluster auto-decomposition) is still needed.
+
 - **2026-06-20 (ARCHITECTURE PIVOT from experimentation — 3 changes, user-driven)** —
   The diagnostic runs surfaced 3 design problems. Decision: bundle #1+#2 (cheap,
   localized, different layers -> low entanglement), then #3 as its own designed step.

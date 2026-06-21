@@ -52,7 +52,9 @@ class SyringeConfig:
     # --- v3 smart-retrieval cascade (spec §6.3-NEW) ---
     always_include_recent_k: int = 4   # last-k turns always seeded into every draw (replaces the recency gate)
     cluster_shortlist_cap: int = 8     # <= cap: show LLM all clusters; else embed-shortlist top-N
-    turn_shortlist_cap: int = 12       # same, for turns within a cluster
+    turn_shortlist_cap: int = 12       # same, for turns within a cluster (safety cap on the hybrid shortlist)
+    hybrid_semantic_weight: float = 0.65  # within-cluster shortlist: blend 65% semantic cosine + 35% BM25 lexical
+    hybrid_keep_threshold: float = 0.15   # keep candidates with blended score >= this (recall-tuned, not top-k)
     turn_selector_fallback_k: int = 3  # if selector returns [] in a relevant cluster, inject top-k similar turns (recall backstop)
     cluster_router_fallback_k: int = 2  # if router returns [] (rejects all clusters), fall back to embedding-nearest k clusters (recall backstop)
     retrieval_max_tokens: int = 1024   # max output tokens per cascade LLM decision

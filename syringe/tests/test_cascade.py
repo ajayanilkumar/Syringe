@@ -32,6 +32,31 @@ def test_shortlist_returns_all_when_few():
     assert shortlist(["a", "b", "c"], cap=8) == ["a", "b", "c"]
 
 
+def test_hybrid_shortlist_bm25_rescues_exact_terms():
+    """The within-cluster shortlist blends semantic + BM25. BM25 must rescue a
+    candidate containing an exact rare term (proper noun) that embeddings smear."""
+    from syringe.operations.retrieval.shortlist import hybrid_shortlist
+    docs = ["I love painting landscapes",
+            "my guitar is a Yamaha FG800 acoustic",
+            "we went hiking last weekend"]
+    cands = list(range(3))
+    # lexical-only blend, over cap -> the exact-match doc (idx 1) must be kept
+    keep = hybrid_shortlist(cands, cap=1, query="Yamaha FG800 guitar",
+                            query_embedding=None, candidate_embeddings=[None] * 3,
+                            candidate_texts=docs, semantic_weight=0.0,
+                            keep_threshold=0.0)
+    assert keep == [1]
+
+
+def test_hybrid_shortlist_returns_all_when_few():
+    from syringe.operations.retrieval.shortlist import hybrid_shortlist
+    cands = ["a", "b"]
+    keep = hybrid_shortlist(cands, cap=8, query="x", query_embedding=None,
+                            candidate_embeddings=[None, None],
+                            candidate_texts=["a", "b"])
+    assert keep == ["a", "b"]            # fits within cap -> unchanged
+
+
 def test_shortlist_caps_when_many_no_embeddings():
     out = shortlist(list(range(20)), cap=5)
     assert len(out) == 5 and out == [15, 16, 17, 18, 19]  # most recent
