@@ -174,6 +174,23 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-21 (#1+#2 MEASURED — N1, both fixes confirmed working)** — syringe N1 with
+  recency-gate removed + hybrid/BM25 shortlist:
+    recall@k 0.61 -> 0.72 (+18%); judge 0.225 (flat); toks 154 -> 344; n_qa_recall=18.
+    by-category recall: temporal 0.86 (held), multi_hop 0.56 -> 0.67 (BM25 ✓),
+                        open_domain 0.00 -> 0.50 (recency-gate removal ✓).
+    by-category judge:  open_domain 0.20 -> 0.40, temporal 0.15, multi_hop 0.27.
+  Trace confirms #1 live (0 recency_gate steps), all 40 draws via full_cascade, ZERO
+  injected_turns=0 (no collapse signature). Both fixes did exactly what was predicted
+  and the effects are attributable. Token cost up to 344 (the recent-k=4 window) but
+  still ~7x under full_history (2449) — efficiency intact.
+  TWO open items: (a) N3/N6 still running — the real collapse test. (b) The
+  RECALL-vs-JUDGE GAP is now the headline problem: recall 0.72 but judge 0.225 — we
+  retrieve 72% of evidence but answer 23%. This points at the READING/answer-generation
+  step (LongMemEval §E.5: 15-19% of cases are correct-retrieval-wrong-generation), NOT
+  retrieval. Likely next lever after #3: reading strategy (the paper's Chain-of-Note +
+  structured/JSON format gave them up to +10 absolute points even with perfect recall).
+
 - **2026-06-20/21 (#1+#2 IMPLEMENTED — recency gate removed, hybrid shortlist added)** —
   * #1 DONE: recency gate deleted from the cascade. always_include_recent_k (default 4)
     seeds the last-k turns verbatim every draw; deep retrieval always runs. One fewer
