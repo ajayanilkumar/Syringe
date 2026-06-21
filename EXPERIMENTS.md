@@ -672,3 +672,75 @@ caching + caps + selective seeds. Fits $600 with margin.
   (`sufficient_in_recent`, no-cluster) skipped the completeness backstop. Real
   CoSQL-Long data showed Syringe trailing on OVERALL accuracy (0.597 vs 0.653),
   not just callbacks. Fixed: completeness runs on all memory-injecting exits.
+
+- **2026-06-21 — Post-4-wins + CoN run: N=1/3/6, MAX_TURNS=60, MAX_QA=40 (syringe only)**
+
+  Raw numbers (syringe, gemini-3.5-flash, locomo interleave):
+  ```
+             judge   f1    recall@k  avg_tokens
+  N1 (60t)   0.275  0.123   0.722     1182
+  N3 (180t)  0.200  0.062   0.583     1333
+  N6 (360t)  0.125  0.058   0.472     1440
+  ```
+  Cluster health (N6, 600 injected turns): **12 clusters**, sizes [213,133,78,36,34,34,33,22,7,5,4,1],
+  largest=35.5% — floor/ceiling guardrails fixed the 360→1 degeneracy. ✅
+
+  **FULL DIAGNOSIS from per-QA detail (N3, 40 questions):**
+
+  Failure mode breakdown:
+  ```
+  full recall (recall=1.0):  9 QA   judge=0.67  ← context arrived, reading mostly works
+  partial recall:            3 QA   judge=0.00  ← partially missing turns = hard
+  miss (recall=0):           6 QA   judge=0.17  ← some luck from world knowledge
+  no_evidence (recall=nan): 22 QA   judge=0.05  ← THE DOMINANT FAILURE MODE
+  ```
+
+  **Finding 1 — no_evidence is the primary problem (22/40 = 55% of QA)**
+  These are questions where gold evidence has no `dia_id` (LoCoMo didn't mark which
+  specific turn contains the answer). They include: relative-date temporals
+  ("How long ago was Caroline's 18th birthday?"), scattered-fact multihops
+  ("Where has Melanie camped?" → beach, mountains, forest), inference questions
+  ("Would Melanie be considered LGBTQ?"). Recall@k is nan because there's no single
+  gold evidence turn — the answer must be synthesised across MANY turns or inferred.
+  Judge=0.05 on these means the model (correctly) says "I don't know" because
+  no single retrieved passage contains the answer verbatim.
+  **Root cause: these require SYNTHESIS across multiple turns, not point retrieval.**
+  CoN doesn't help here — it notes individual passages. What's needed: a
+  pre-answer synthesis step that aggregates scattered facts before answering.
+
+  **Finding 2 — context overload on full-recall QA (recall=1.0 but judge=0.67)**
+  When evidence IS retrieved, the model gets it right 67% of the time. But the
+  worst failures are striking: "When did Caroline go to the LGBTQ support group?"
+  has recall=1.0 (D1:3 is in retrieved_evidence_ids) yet judge=0, pred="I don't know."
+  Diagnosis: retrieved context has **35 dia_ids** (most Jon/Gina business chat), 5491 chars.
+  The gold turn (D1:3) is present but the model can't find it in the noise.
+  CoN helps in principle but 35 turns × notes = ~500 tokens of notes before
+  the answer, and the model seems to bail with "I don't know" instead.
+  **Root cause: too many turns injected; turn RANKING/pruning needed before CoN.**
+
+  **Finding 3 — F1 vs judge gap (judge=0.275 but f1=0.123 at N1)**
+  Even judge=1 cases have low F1 (4 cases: judge=1, f1<0.3). These are verbosity
+  mismatches — e.g. gold="7 May 2023", pred="Caroline went to the support group in
+  early May 2023, specifically on the 7th" → judge says correct but F1 ~0.3 from
+  low token overlap. F1 as a metric strongly penalises paraphrase and preamble.
+  **Root cause: model adds preamble. Fix: constrained answer format ("Answer in
+  one short phrase:") or strip preamble in post-processing.**
+
+  **Reading gap: -0.194** (recall=0.583 > judge=0.200 on QA with evidence).
+  Negative = retrieval is ahead of reading, CoN SHOULD help.
+  But CoN did not move the needle here because the primary failure mode (Finding 1)
+  is not a reading problem — it's a synthesis problem. CoN per-passage annotation
+  cannot synthesise across 22 scattered turns that each hold one fragment.
+
+  **Priority fixes:**
+  1. **Answer format constraint** — add "Answer in one short phrase or date." to
+     the question prompt. Kills F1 verbosity penalty (Finding 3) at zero cost.
+  2. **Turn count cap before CoN** — after hybrid shortlist + turn_selector, rank by
+     relevance and hard-cap at top-K (e.g. 8) before passing to CoN. Currently 28–35
+     turns flood the reading context (Finding 2).
+  3. **Synthesis pre-step for multi-hop / no_evidence** — for questions with no
+     single retrieved passage, collect ALL cluster context and run a one-shot
+     "what do we know about X?" summary before answering. This targets Finding 1.
+  4. **Investigate LoCoMo evidence coverage** — 22/40 QA have no `dia_id`; check if
+     LoCoMo's evidence annotation is incomplete or if these are genuinely inference
+     questions. If the former, the recall@k metric is under-reporting true recall.
