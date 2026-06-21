@@ -243,6 +243,29 @@ class ZepConvContext(ConvContextManager):
         return self._mem.context(query=query)
 
 
+class AMemConvContext(ConvContextManager):
+    """A-Mem (agiresearch/A-mem) — agentic memory with Zettelkasten linking. The
+    canonical link-based memory baseline; conversation-oriented, no artifact tier."""
+    name = "amem"
+
+    def __init__(self, llm_backend: str = "openai", llm_model: str = "gpt-4o-mini",
+                 top_k: int = 15):
+        self._llm_backend = llm_backend
+        self._llm_model = llm_model
+        self._top_k = top_k
+
+    def reset(self):
+        from ..memory_baselines import AMemMemory
+        self._mem = AMemMemory(llm_backend=self._llm_backend,
+                               llm_model=self._llm_model, top_k=self._top_k)
+
+    def record(self, role, content):
+        self._mem.add_turns([{"role": role, "content": content}])
+
+    def context(self, query):
+        return self._mem.context(query=query)
+
+
 class SyringeConvContext(ConvContextManager):
     """SessionGraph in TWO-tier conversational mode (artifact tier dormant).
     Each turn injected with no tool_calls -> TopicCluster -> TurnNode only."""

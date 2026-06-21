@@ -112,6 +112,20 @@ def test_zep_available_probe():
     assert isinstance(zep_graphiti_available(), bool)
 
 
+def test_amem_available_probe():
+    from syringe.eval.memory_baselines import amem_available
+    assert isinstance(amem_available(), bool)
+
+
+def test_amem_adapter_importable_and_named():
+    """A-Mem adapter follows the ConvContextManager contract (reset/record/context)
+    and is exported. Construction is cheap (no A-Mem import until reset())."""
+    from syringe.eval.convmem import AMemConvContext
+    a = AMemConvContext()
+    assert a.name == "amem"
+    assert hasattr(a, "reset") and hasattr(a, "record") and hasattr(a, "context")
+
+
 def test_logged_conv_context_logs_record_and_context(tmp_path):
     """LoggedConvContext gives baselines the same store/retrieve visibility as the
     syringe cascade trace."""

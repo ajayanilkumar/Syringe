@@ -174,6 +174,21 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-21 (A-Mem added as a baseline)** — A-Mem (agiresearch/A-mem, Xu et al.
+  arXiv:2502.12110) is the canonical LINK-BASED memory system, the closest published
+  analog to the reference-graph direction we are exploring -> MUST be benchmarked so
+  "isn't this just A-Mem?" is answerable. Added AMemMemory (memory_baselines.py,
+  wraps AgenticMemorySystem.add_note/search_agentic) + amem_available() probe +
+  AMemConvContext adapter (reset/record/context contract, same as mem0/zep) + exports +
+  commented notebook condition + availability/contract tests. 180 passed. NOT installed
+  in this env (probe False, graceful skip). Install:
+  pip install git+https://github.com/agiresearch/A-mem.git ; needs OPENAI_API_KEY or
+  llm_backend="ollama" for local. NOTE: A-Mem's llm_backend is openai/ollama (no Gemini)
+  -> NOT all-Gemini cost-parity with our other baselines; flag this when reporting (use
+  ollama local for parity, or openai gpt-4o-mini and note the model difference). A-Mem
+  is conversation-only (no tool/artifact tier) — that is part of Syringe's claimed delta
+  to articulate (per ARCH_PROPOSAL §5).
+
 - **2026-06-21 (CHEAP BUNDLE built — multi-cluster + adjacency + query-enrich)** —
   Implemented the domain-general N3 fix (router top-N) + 2 complementary recall levers:
   * (c) MULTI-CLUSTER: cluster_router now ALWAYS unions the embedding-nearest top-N

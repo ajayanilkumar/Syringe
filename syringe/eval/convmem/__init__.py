@@ -24,7 +24,7 @@ from .loader import (
 from .agent import (
     ConvContextManager, LoggedConvContext, FullHistoryConvContext, RecentHistoryConvContext,
     LangMemConvContext, ReSumConvContext, LlamaIndexConvContext,
-    Mem0ConvContext, ZepConvContext, SyringeConvContext, ConvQAResult)
+    Mem0ConvContext, ZepConvContext, AMemConvContext, SyringeConvContext, ConvQAResult)
 from .runner import run_convmem_checkpointed, answer_question
 from .accumulate import run_accumulation_checkpointed, run_block
 from .score import judge_answer, f1_partial_match, score_qa, recall_at_k
@@ -34,7 +34,7 @@ __all__ = [
     "load_longmemeval", "load_locomo", "convmem_dir", "default_path",
     "ConvContextManager", "LoggedConvContext", "FullHistoryConvContext", "RecentHistoryConvContext",
     "LangMemConvContext", "ReSumConvContext", "LlamaIndexConvContext",
-    "Mem0ConvContext", "ZepConvContext", "SyringeConvContext", "ConvQAResult",
+    "Mem0ConvContext", "ZepConvContext", "AMemConvContext", "SyringeConvContext", "ConvQAResult",
     "run_convmem_checkpointed", "answer_question", "judge_answer",
     "run_accumulation_checkpointed", "run_block",
     "f1_partial_match", "score_qa", "recall_at_k",

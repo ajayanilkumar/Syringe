@@ -646,3 +646,72 @@ class ZepGraphitiMemory:
             self._loop_thread = t
         fut = asyncio.run_coroutine_threadsafe(coro, loop)
         return fut.result()
+
+
+# --------------------------------------------------------------------------- #
+# A-Mem (agiresearch/A-mem) — agentic memory, Zettelkasten linking + evolution
+# --------------------------------------------------------------------------- #
+def amem_available() -> bool:
+    """True iff A-Mem (``agentic_memory``) is importable. Install:
+    ``pip install git+https://github.com/agiresearch/A-mem.git``"""
+    try:
+        import agentic_memory.memory_system  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+class AMemMemory:
+    """Wraps the REAL A-Mem (agiresearch/A-mem) as an in-session memory baseline.
+
+    A-Mem (Xu et al. 2025, arXiv:2502.12110) turns each interaction into a "note"
+    with LLM-generated keywords/tags/contextual-description, then weaves notes into a
+    growing graph via DYNAMIC LINKING (Zettelkasten) and self-updates linked notes as
+    new ones arrive. Retrieval (``search_agentic``) ranks notes for a query. This is
+    the canonical LINK-BASED memory system — the closest published analog to the
+    reference-graph direction we're exploring, so it MUST be a benchmarked baseline
+    (else "isn't this just A-Mem?" is unanswered). It is conversation-oriented and has
+    no tool/artifact tier, which is part of the delta Syringe must demonstrate.
+
+    A-Mem's ``llm_backend`` supports "openai"/"ollama". For local, cost-free parity we
+    default to ollama; pass ``llm_backend="openai"`` (+ OPENAI_API_KEY) to use that.
+    Each instance is isolated (A-Mem keeps its notes in a per-process ChromaDB).
+    """
+
+    def __init__(self, model_name: str = "all-MiniLM-L6-v2",
+                 llm_backend: str = "openai", llm_model: str = "gpt-4o-mini",
+                 top_k: int = 15):
+        from agentic_memory.memory_system import AgenticMemorySystem
+        self._top_k = top_k
+        self._mem = AgenticMemorySystem(
+            model_name=model_name, llm_backend=llm_backend, llm_model=llm_model)
+
+    def add_turns(self, messages: List[Dict[str, Any]]) -> None:
+        """Add each non-empty turn as an A-Mem note (its add_note runs the LLM
+        keyword/tag/link-generation pipeline). Best-effort per turn so one bad note
+        doesn't abort the sample."""
+        for m in messages:
+            content = (m.get("content") or "").strip()
+            if not content:
+                continue
+            role = m.get("role", "user")
+            try:
+                # preserve speaker in the note text (A-Mem has no role slot)
+                self._mem.add_note(content=f"{role}: {content}")
+            except Exception:
+                continue  # one unstoreable note must not crash the run
+
+    def context(self, query: Optional[str] = None) -> str:
+        """Query-ranked notes assembled as a string (A-Mem's intended retrieval)."""
+        if not query:
+            return ""
+        try:
+            results = self._mem.search_agentic(query, k=self._top_k)
+        except Exception:
+            return ""
+        parts = []
+        for r in results or []:
+            c = r.get("content") if isinstance(r, dict) else str(r)
+            if c and str(c).strip():
+                parts.append(str(c))
+        return "\n\n".join(parts)
