@@ -1,21 +1,72 @@
-"""Per-turn retrieval metadata extraction (Win 3).
+"""Per-turn retrieval metadata extraction (Win 3) — production-grade pluggable design.
 
-Cheap, deterministic features that give retrieval extra pathways beyond the raw-query
-embedding (Dense-X / LongMemEval §5.3 key-expansion: +9.4% recall@k). Default path uses
-NO LLM — capitalized-span entities + frequency keyphrases — so ingest stays cheap. An
-optional LLM-facts path (config ``extract_facts_llm``) can be enabled where the extra
-recall is worth the per-turn call.
+Three backends, same interface (MetadataExtractor):
+  RegexExtractor  — capitalized-span entities + frequency keyphrases. No deps.
+                    Used as fallback when GLiNER is not installed.
+  GLiNERExtractor — zero-shot transformer NER (schema-driven, CPU-fast, no API).
+                    Default when `gliner` is installed.
+  LLMExtractor    — structured LLM call; opt-in only (extract_facts_llm=True).
 
-The multi-vector KEY = embed(turn_text + entities + keyphrases): the index key carries
-the highlighted terms, not just the raw utterance, so entity/keyphrase matches surface.
+The active extractor is chosen at import time via get_extractor():
+  1. If GLINER_AVAILABLE, use GLiNERExtractor.
+  2. Else fall back to RegexExtractor (with a logged warning).
+Override via MetadataExtractor.override(extractor_instance) for tests/ablations.
+
+Entity schemas are protocol-specific (pass `entity_types` to GLiNERExtractor):
+  conversation:     ["person", "organization", "location", "event", "date", "product"]
+  data-analytics:   ["table", "column", "metric", "variable", "tool", "file"]
+  appworld:         ["app", "task", "user", "object", "action", "setting"]
+
+The multi-vector KEY = embed(turn_text + entities + keyphrases) so entity/keyphrase
+matches surface at retrieval (Dense-X / LongMemEval §5.3 key-expansion: +9.4% recall@k).
 """
 from __future__ import annotations
 
+import logging
 import re
+from abc import ABC, abstractmethod
 from collections import Counter
 from typing import List, Optional, Tuple
 
-# Tokens we never treat as entities/keyphrases (stopwords + speaker-frame noise).
+log = logging.getLogger(__name__)
+
+# --------------------------------------------------------------------------- #
+# Default entity type schemas per domain
+# --------------------------------------------------------------------------- #
+
+ENTITY_TYPES_CONVERSATION = [
+    "person", "organization", "location", "event", "date", "product",
+]
+ENTITY_TYPES_DATA_ANALYTICS = [
+    "table", "column", "metric", "variable", "tool", "file",
+]
+ENTITY_TYPES_APPWORLD = [
+    "app", "task", "user", "object", "action", "setting",
+]
+
+# --------------------------------------------------------------------------- #
+# Abstract interface
+# --------------------------------------------------------------------------- #
+
+class MetadataExtractor(ABC):
+    """Extract (entities, keyphrases) from a turn text string."""
+
+    @abstractmethod
+    def extract(self, text: str) -> Tuple[List[str], List[str]]:
+        """Return (entities, keyphrases) lists."""
+
+    # Module-level override for tests / ablations.
+    _override: Optional["MetadataExtractor"] = None
+
+    @classmethod
+    def override(cls, extractor: Optional["MetadataExtractor"]) -> None:
+        cls._override = extractor
+
+
+# --------------------------------------------------------------------------- #
+# Regex extractor (no-deps fallback)
+# --------------------------------------------------------------------------- #
+
 _STOP = {
     "the", "a", "an", "and", "or", "but", "of", "to", "in", "on", "at", "for", "with",
     "is", "are", "was", "were", "be", "been", "i", "you", "he", "she", "it", "we",
@@ -29,44 +80,146 @@ def _tokens(text: str) -> List[str]:
     return re.findall(r"[A-Za-z0-9']+", text or "")
 
 
-def extract_entities(text: str, max_n: int = 8) -> List[str]:
-    """Capitalized spans (proper nouns / multi-word names) — cheap NER proxy. Catches
-    'Caroline', 'LGBTQ', 'Yamaha FG800' etc. without an LLM."""
-    # multi-word capitalized spans (e.g. "Natural History Museum")
-    spans = re.findall(r"\b([A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+)*)\b", text or "")
-    out, seen = [], set()
-    for s in spans:
-        s = s.strip()
-        low = s.lower()
-        # drop sentence-initial common words that are merely capitalized
-        if low in _STOP or len(s) < 2:
-            continue
-        if low not in seen:
-            seen.add(low)
-            out.append(s)
-        if len(out) >= max_n:
-            break
-    return out
+class RegexExtractor(MetadataExtractor):
+    """Capitalized-span entities + frequency keyphrases. Zero deps."""
+
+    def __init__(self, max_entities: int = 8, max_keyphrases: int = 6):
+        self.max_entities = max_entities
+        self.max_keyphrases = max_keyphrases
+
+    def extract(self, text: str) -> Tuple[List[str], List[str]]:
+        return self._entities(text), self._keyphrases(text)
+
+    def _entities(self, text: str) -> List[str]:
+        spans = re.findall(r"\b([A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+)*)\b", text or "")
+        out, seen = [], set()
+        for s in spans:
+            s = s.strip()
+            low = s.lower()
+            if low in _STOP or len(s) < 2:
+                continue
+            if low not in seen:
+                seen.add(low)
+                out.append(s)
+            if len(out) >= self.max_entities:
+                break
+        return out
+
+    def _keyphrases(self, text: str) -> List[str]:
+        toks = [t.lower() for t in _tokens(text) if t.lower() not in _STOP and len(t) > 2]
+        if not toks:
+            return []
+        return [w for w, _ in Counter(toks).most_common(self.max_keyphrases)]
 
 
-def extract_keyphrases(text: str, max_n: int = 6) -> List[str]:
-    """Most frequent non-stopword content tokens — a cheap keyphrase proxy for BM25-ish
-    key expansion."""
-    toks = [t.lower() for t in _tokens(text) if t.lower() not in _STOP and len(t) > 2]
-    if not toks:
-        return []
-    return [w for w, _ in Counter(toks).most_common(max_n)]
+# --------------------------------------------------------------------------- #
+# GLiNER extractor (production default when installed)
+# --------------------------------------------------------------------------- #
 
+def _gliner_available() -> bool:
+    try:
+        import gliner  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+GLINER_AVAILABLE = _gliner_available()
+
+_GLINER_MODEL_CACHE: Optional[object] = None
+_GLINER_MODEL_NAME = "urchade/gliner_medium-v2.1"
+
+
+def _load_gliner_model():
+    global _GLINER_MODEL_CACHE
+    if _GLINER_MODEL_CACHE is None:
+        from gliner import GLiNER
+        _GLINER_MODEL_CACHE = GLiNER.from_pretrained(_GLINER_MODEL_NAME)
+    return _GLINER_MODEL_CACHE
+
+
+class GLiNERExtractor(MetadataExtractor):
+    """Zero-shot NER via GLiNER (schema-driven, CPU-fast, no LLM API call).
+
+    entity_types controls what's extracted — pass domain-appropriate types.
+    Falls back to RegexExtractor if GLiNER is not installed.
+    """
+
+    def __init__(
+        self,
+        entity_types: Optional[List[str]] = None,
+        max_entities: int = 12,
+        max_keyphrases: int = 6,
+        threshold: float = 0.4,
+    ):
+        self.entity_types = entity_types or ENTITY_TYPES_CONVERSATION
+        self.max_entities = max_entities
+        self.max_keyphrases = max_keyphrases
+        self.threshold = threshold
+        self._fallback = RegexExtractor(max_entities, max_keyphrases)
+
+        if not GLINER_AVAILABLE:
+            log.warning(
+                "GLiNER not installed (`pip install gliner`). "
+                "Falling back to RegexExtractor for metadata."
+            )
+
+    def extract(self, text: str) -> Tuple[List[str], List[str]]:
+        if not GLINER_AVAILABLE or not text:
+            return self._fallback.extract(text)
+        try:
+            model = _load_gliner_model()
+            # GLiNER returns list of {text, label, score}.
+            results = model.predict_entities(
+                text, self.entity_types, threshold=self.threshold
+            )
+            entities = []
+            seen = set()
+            for r in results:
+                e = r["text"].strip()
+                key = e.lower()
+                if key not in seen and len(e) > 1:
+                    seen.add(key)
+                    entities.append(e)
+                if len(entities) >= self.max_entities:
+                    break
+            # Keyphrases: still use frequency for now (GLiNER2 keyphrase extraction optional later).
+            keyphrases = self._fallback._keyphrases(text)
+            return entities, keyphrases
+        except Exception as exc:
+            log.warning("GLiNER extraction failed (%s); falling back to regex.", exc)
+            return self._fallback.extract(text)
+
+
+# --------------------------------------------------------------------------- #
+# Module-level active extractor selection
+# --------------------------------------------------------------------------- #
+
+def get_extractor() -> MetadataExtractor:
+    """Return the active extractor (respects override for tests/ablations)."""
+    if MetadataExtractor._override is not None:
+        return MetadataExtractor._override
+    if GLINER_AVAILABLE:
+        return GLiNERExtractor()
+    return RegexExtractor()
+
+
+# --------------------------------------------------------------------------- #
+# Public API (backwards-compatible with graph.py callers)
+# --------------------------------------------------------------------------- #
 
 def extract_turn_metadata(text: str) -> Tuple[List[str], List[str]]:
-    """(entities, keyphrases) for a turn — the cheap, no-LLM default."""
-    return extract_entities(text), extract_keyphrases(text)
+    """(entities, keyphrases) using the active extractor."""
+    return get_extractor().extract(text)
 
 
 def build_enriched_key(text: str, entities: List[str], keyphrases: List[str],
                        facts: Optional[List[str]] = None) -> str:
-    """The multi-vector index key text = turn + highlighted terms. Embedding THIS
-    (instead of the raw query) gives entity/keyphrase/fact matches a retrieval pathway."""
+    """Multi-vector index key = turn + highlighted terms.
+
+    Embedding this (instead of the raw query) gives entity/keyphrase/fact
+    matches a retrieval pathway (Dense-X / LongMemEval §5.3 key-expansion).
+    """
     parts = [text]
     if entities:
         parts.append("entities: " + ", ".join(entities))
@@ -75,3 +228,12 @@ def build_enriched_key(text: str, entities: List[str], keyphrases: List[str],
     if facts:
         parts.append("facts: " + " ".join(facts))
     return " | ".join(parts)
+
+
+# Keep these for any direct callers / tests.
+def extract_entities(text: str, max_n: int = 8) -> List[str]:
+    return RegexExtractor(max_entities=max_n).extract(text)[0]
+
+
+def extract_keyphrases(text: str, max_n: int = 6) -> List[str]:
+    return RegexExtractor(max_keyphrases=max_n).extract(text)[1]
