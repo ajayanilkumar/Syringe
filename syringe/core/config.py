@@ -60,6 +60,12 @@ class SyringeConfig:
     router_top_n_clusters: int = 2      # always union the embedding-nearest N clusters into the route (thread-scatter backstop)
     adjacency_expand_k: int = 1         # pull +-k temporal neighbors of each selected turn (free conversation/tool locality)
     query_enrich_recent_k: int = 2      # enrich the RETRIEVAL EMBEDDING with the last-k turns (anaphora/thread anchoring; LLM prompts keep the clean query)
+    # Inter-cluster reference links (Win 1b/1c): bridge clusters so retrieval reaches
+    # related evidence regardless of cluster scatter.
+    use_reference_links: bool = True
+    reference_link_m: int = 3           # link each new turn to its top-M similar prior turns
+    reference_link_threshold: float = 0.5   # only link above this cosine similarity
+    link_traversal_hops: int = 1        # at retrieval, expand selected turns along this many link hops
     retrieval_max_tokens: int = 1024   # max output tokens per cascade LLM decision
     enable_fragmenting: bool = True    # Layer 3 fragment extraction (else whole-artifact)
     fragment_max_tokens: int = 600     # cap per rendered artifact fragment

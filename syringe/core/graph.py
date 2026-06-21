@@ -247,6 +247,15 @@ class Syringe:
             token_count=count_tokens(user_query + agent_response),
         )
         turn.messages = messages  # source-of-truth exchange (None for legacy path)
+
+        # Linked-list spine (Win 1a): point this turn back to the immediately prior
+        # turn and forward-link that prior turn to this one. This linear order is
+        # independent of clustering, so retrieval can always walk the real
+        # conversation flow regardless of how turns scattered across clusters.
+        if self.turns:
+            prev_id = max(self.turns)        # most-recently ingested turn id
+            turn.prev_turn_id = prev_id
+            self.turns[prev_id].next_turn_id = turn_id
         self.turns[turn_id] = turn
 
         cluster = self.clusters[cluster_id]
@@ -265,11 +274,41 @@ class Syringe:
                  n_clusters=len(self.clusters), n_turns=len(self.turns))
 
         self._wire_edges(turn_id, cluster_id, artifact_ids)
+        self._wire_reference_links(turn)
 
         if self.config.use_clustering and turn_id % self.config.maintenance_interval == 0:
             self._maintain_clusters()
 
         return turn
+
+    def _wire_reference_links(self, turn: "TurnNode") -> None:
+        """Inter-cluster reference links (Win 1b): connect this turn to the most
+        embedding-similar PRIOR turns above a threshold (bidirectional). These links
+        bridge clusters — one conversation thread scatters across clusters as its topic
+        drifts, but pairwise similarity links survive that drift, so retrieval can reach
+        related evidence regardless of which cluster it landed in (the N3 scatter fix;
+        A-Mem's linking insight). Domain-general: same mechanism connects conversational
+        entity-mentions and tool data-flow (similar tool outputs/queries)."""
+        if not getattr(self.config, "use_reference_links", True):
+            return
+        emb = turn.user_query_embedding
+        if emb is None or len(self.turns) <= 1:
+            return
+        m = getattr(self.config, "reference_link_m", 3)
+        thr = getattr(self.config, "reference_link_threshold", 0.5)
+        scored = []
+        for tid, other in self.turns.items():
+            if tid == turn.turn_id or other.user_query_embedding is None:
+                continue
+            sim = cosine_similarity(emb, other.user_query_embedding)
+            if sim >= thr:
+                scored.append((sim, tid))
+        scored.sort(reverse=True)
+        for _sim, tid in scored[:m]:
+            if tid not in turn.references:
+                turn.references.append(tid)
+            if turn.turn_id not in self.turns[tid].references:   # bidirectional
+                self.turns[tid].references.append(turn.turn_id)
 
     # Backwards-friendly aliases.
     get_context = draw

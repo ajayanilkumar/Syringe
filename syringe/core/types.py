@@ -98,9 +98,20 @@ class TurnNode:
     agent_response: str = ""
     turn_summary: str = ""
     intent_tags: List[str] = field(default_factory=list)
-    references: List[int] = field(default_factory=list)
+    references: List[int] = field(default_factory=list)        # inter-cluster reference links (Win 1b)
     referenced_artifact_ids: List[str] = field(default_factory=list)
     cluster_id: Optional[str] = None
+    # Linked-list spine (Win 1a): the linear conversation order, independent of and
+    # robust to ANY clustering decision. prev/next always point to the chronological
+    # neighbor turn (or None at the ends). Free, deterministic, never wrong.
+    prev_turn_id: Optional[int] = None
+    next_turn_id: Optional[int] = None
+    # Per-turn retrieval metadata (Win 3): cheap features that give extra retrieval
+    # pathways beyond the raw-query embedding. All optional / populated at ingest.
+    entities: List[str] = field(default_factory=list)
+    keyphrases: List[str] = field(default_factory=list)
+    facts: List[str] = field(default_factory=list)
+    enriched_key_embedding: Optional[np.ndarray] = None        # embed(turn + facts + entities)
     created_at: datetime = field(default_factory=datetime.now)
     token_count: int = 0
     # The source-of-truth exchange (list[Message]) when ingested via the message

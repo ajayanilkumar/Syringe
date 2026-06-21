@@ -318,3 +318,67 @@ def test_turn_summary_meta_reply_guard_falls_back_to_utterance():
     # guard kicks in -> raw utterance, never the meta-reply
     assert "provide the content" not in out.lower()
     assert "painted a lake sunrise" in out
+
+
+# --- Win 1: linked-list spine + inter-cluster reference links + traversal ----
+
+def test_linked_list_spine_chains_turns():
+    """Win 1a: prev/next pointers form the linear conversation order, robust to
+    clustering."""
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False),
+                retrieval_llm=StubRetrievalLLM())
+    for i in range(4):
+        s.inject(user_query=f"turn {i}", agent_response="")
+    chain, tid = [], 0
+    while tid is not None:
+        chain.append(tid)
+        tid = s.turns[tid].next_turn_id
+    assert chain == [0, 1, 2, 3]
+    assert s.turns[0].prev_turn_id is None and s.turns[3].next_turn_id is None
+    assert s.turns[2].prev_turn_id == 1 and s.turns[2].next_turn_id == 3
+
+
+def test_reference_links_are_bidirectional_and_topical():
+    """Win 1b: similar turns link (bidirectionally); dissimilar ones don't."""
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False, reference_link_threshold=0.1,
+                              reference_link_m=2),
+                retrieval_llm=StubRetrievalLLM())
+    for t in ["Caroline LGBTQ support group", "Melanie painting sunrise",
+              "Caroline counseling career", "Caroline LGBTQ support group again"]:
+        s.inject(user_query=t, agent_response="")
+    # every link is mirrored
+    for tid, turn in s.turns.items():
+        for r in turn.references:
+            assert tid in s.turns[r].references
+    # at least some links formed
+    assert any(turn.references for turn in s.turns.values())
+
+
+def test_link_traversal_reaches_sibling_cluster_evidence():
+    """Win 1c: a selected turn pulls in its linked turns even if the selector picked
+    only one and the linked turn is in a different cluster (the N3 scatter fix)."""
+    from syringe.schemas import ClusterRouteDecision, TurnSelectionDecision, TurnSelection
+
+    class _Ctl(StubRetrievalLLM):
+        def generate_structured(self, prompt, schema, max_tokens=1024):
+            if schema is ClusterRouteDecision:
+                return ClusterRouteDecision(cluster_ids=[], reasoning="x")
+            if schema is TurnSelectionDecision:
+                return TurnSelectionDecision(
+                    selections=[TurnSelection(turn_id=0, reasoning="seed")])
+            return super().generate_structured(prompt, schema, max_tokens)
+
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False, reference_link_threshold=0.1,
+                              reference_link_m=2, link_traversal_hops=1,
+                              adjacency_expand_k=0, always_include_recent_k=0,
+                              query_enrich_recent_k=0, router_top_n_clusters=1),
+                retrieval_llm=_Ctl())
+    for t in ["Caroline LGBTQ support group", "Melanie painting", "Bob fishing",
+              "Caroline LGBTQ support group meeting"]:
+        s.inject(user_query=t, agent_response="")
+    assert s.turns[0].references, "seed turn should have a link to traverse"
+    refs = set(s.draw("Caroline LGBTQ").referenced_turn_ids)
+    assert 0 in refs and len(refs) > 1, f"link traversal should add a sibling; got {refs}"

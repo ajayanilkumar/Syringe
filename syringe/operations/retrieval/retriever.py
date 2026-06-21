@@ -105,6 +105,25 @@ class Retriever:
                         if nb in syringe.turns and nb not in selected_ids:
                             selected_ids.append(nb)
                             reason_by_turn.setdefault(nb, "adjacent to selected turn")
+        # LINK TRAVERSAL (Win 1c): expand each selected turn along its reference links
+        # (the inter-cluster bridges built at ingest). This is the cross-cluster reach
+        # that fixes scatter: a selected Caroline turn pulls in its linked Caroline
+        # turns even if they landed in a DIFFERENT cluster the router didn't pick.
+        # Unlike adjacency (temporal), links are SEMANTIC and cross cluster boundaries.
+        hops = getattr(syringe.config, "link_traversal_hops", 1)
+        frontier = list(selected_ids)
+        for _ in range(max(0, hops)):
+            nxt = []
+            for tid in frontier:
+                turn = syringe.turns.get(tid)
+                for ref in (turn.references if turn else []):
+                    if ref in syringe.turns and ref not in selected_ids:
+                        selected_ids.append(ref)
+                        reason_by_turn.setdefault(ref, "linked to selected turn")
+                        nxt.append(ref)
+            frontier = nxt
+            if not frontier:
+                break
         mem.cascade_trace["turn_selector"] = "; ".join(
             f"{s.turn_id}: {s.reasoning}" for s in turn_dec.selections) or "none"
 
