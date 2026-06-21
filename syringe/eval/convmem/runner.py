@@ -27,13 +27,59 @@ not contain the answer, say you don't know.
 
 # Answer"""
 
+# Chain-of-Note reading prompt (LongMemEval §5.5 / CoN-RAG).
+# Two-step: (1) annotate each passage with a note → (2) synthesize the answer.
+# Even with perfect recall, structured reading gives +10 points over flat prompting.
+_CON_PROMPT = """You are given retrieved memory passages and a question. \
+Read each passage carefully and write a short note about whether and how it helps \
+answer the question. Then give your final answer.
+
+# Memory Passages
+{context}
+
+# Question
+{question}
+
+Instructions:
+1. For each passage, write one note: what relevant fact (if any) it contains for the question.
+   Format: [Note N]: <what this passage tells us relevant to the question, or "not relevant">
+2. After ALL notes, write:
+   ANSWER: <your concise factual answer>
+   If no passage contains the answer, write: ANSWER: I don't know.
+   If the question asks about something that didn't happen, write: ANSWER: [abstain]
+
+Notes and answer:"""
+
+
+def _parse_con_answer(output: str) -> str:
+    """Extract just the ANSWER line from Chain-of-Note output."""
+    for line in reversed(output.splitlines()):
+        line = line.strip()
+        if line.upper().startswith("ANSWER:"):
+            return line[len("ANSWER:"):].strip()
+    # Fallback: return the last non-empty line.
+    lines = [l.strip() for l in output.splitlines() if l.strip()]
+    return lines[-1] if lines else output.strip()
+
 
 def answer_question(agent_llm, context: str, question: str,
-                    max_tokens: int = 256) -> str:
-    """Answer ``question`` from assembled ``context`` with the agent LLM."""
-    prompt = _ANSWER_PROMPT.format(context=context or "(empty)", question=question)
+                    max_tokens: int = 512,
+                    use_chain_of_note: bool = True) -> str:
+    """Answer ``question`` from assembled ``context`` with the agent LLM.
+
+    When ``use_chain_of_note=True`` (default), uses the Chain-of-Note reading
+    strategy: annotate each passage → synthesize answer. This closes the
+    recall→judge gap (+10 pts on LongMemEval §5.5 even with perfect recall).
+    """
+    if use_chain_of_note:
+        prompt = _CON_PROMPT.format(context=context or "(empty)", question=question)
+    else:
+        prompt = _ANSWER_PROMPT.format(context=context or "(empty)", question=question)
     try:
-        return agent_llm.generate(prompt, max_tokens=max_tokens).strip()
+        raw = agent_llm.generate(prompt, max_tokens=max_tokens).strip()
+        if use_chain_of_note:
+            return _parse_con_answer(raw)
+        return raw
     except Exception as e:
         return f"[answer error: {e}]"
 
