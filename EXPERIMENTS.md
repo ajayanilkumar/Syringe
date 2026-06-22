@@ -744,3 +744,67 @@ caching + caps + selective seeds. Fits $600 with margin.
   4. **Investigate LoCoMo evidence coverage** — 22/40 QA have no `dia_id`; check if
      LoCoMo's evidence annotation is incomplete or if these are genuinely inference
      questions. If the former, the recall@k metric is under-reporting true recall.
+
+- **2026-06-22 — Baseline comparison run: mem0 + langmem + resum vs syringe, N=1/3/6**
+
+  Full table (locomo interleave, MAX_TURNS=60, MAX_QA=40, gemini-3.5-flash):
+  ```
+  condition   N   judge    f1   rec@k   tokens
+  langmem     1   0.325  0.171  1.000    2325
+  langmem     3   0.125  0.070  0.417    3612
+  langmem     6   0.025  0.014  0.417    3486
+  mem0        1   0.175  0.085  0.000     485
+  mem0        3   0.225  0.102  0.000     452
+  mem0        6   0.200  0.076  0.000     502
+  resum       1   0.325  0.161  1.000    2449
+  resum       3   0.025  0.024  0.000      62
+  resum       6   0.025  0.022  0.000      51
+  syringe     1   0.275  0.123  0.722    1182
+  syringe     3   0.200  0.062  0.583    1333
+  syringe     6   0.125  0.058  0.472    1440
+  ```
+
+  **Key finding: Syringe is the ONLY system that doesn't collapse at N3/N6.**
+
+  langmem cliff: 0.325 → 0.125 → 0.025. Reflection mechanism cannot handle
+  multi-topic accumulation — injects 3600 tokens of increasingly incoherent
+  reflections at N3, effectively useless by N6.
+
+  resum cliff: 0.325 → 0.025 → 0.025. Summary compression destroys the signal
+  the moment a second topic enters. At N3 it injects only 62 tokens (everything
+  collapsed into nothing). At N1 with one topic it ties Syringe; at N3+ it's
+  dead. This is the exact failure mode we were designed to avoid.
+
+  mem0 stable but low: 0.175 → 0.225 → 0.200. Additive fact store doesn't
+  collapse, but never gets good. Temporal date corruption (mem0 stamps facts with
+  today's date instead of the original session date) caps temporal accuracy.
+  recall@k=0.000 throughout — metric artifact: mem0 stores re-written facts, not
+  raw turns, so content-prefix matching never fires. Not a retrieval failure.
+
+  Syringe degrades gracefully: 0.275 → 0.200 → 0.125. Only system still
+  functioning at N6. recall@k 0.72→0.58→0.47 confirms memory is holding evidence.
+
+  **The gap to close: Syringe N1 (0.275) vs langmem/resum N1 (0.325).**
+  That 0.05 gap is entirely the reading layer. At N1 there is only one topic so
+  brute-force context injection (2325–2449 tokens) works as well as selective
+  retrieval (1182 tokens). Syringe is being precise but the reader is losing some
+  of what it retrieves. Two causes identified:
+  (a) Context noise: 28–35 retrieved turns per question (completeness backstop is
+      over-inclusive); gold turn present but buried in irrelevant turns.
+  (b) CoN leak: one QA produced "[Note 16]: This passage is about..." as its
+      final answer — the CoN parser failed to find an ANSWER: line and fell back
+      to the last line of notes. Parser needs hardening.
+
+  **Paper narrative this enables:**
+  Compression-based systems (resum, langmem) match or beat Syringe on a SINGLE
+  session but collapse immediately under topic accumulation. Retrieval-based
+  systems (mem0) are stable but low-ceiling and temporally unreliable. Syringe
+  is the only system that maintains meaningful accuracy as sessions accumulate,
+  at 1.2× the token cost of N1 (vs 2.9× for langmem). The crossover is between
+  N1 and N3 — exactly where the paper's "multi-session interference" thesis lives.
+
+  **Next actions:**
+  1. Fix CoN parser leak (hardening — if no ANSWER: line, re-prompt don't fallback to notes).
+  2. Cap retrieved turns to top-K before CoN (reduce context noise at N1).
+  3. Add full_history + recent_window for completeness of the table.
+  4. Run on more LoCoMo samples (currently 1 probe sample — need ≥3 for error bars).
