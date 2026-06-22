@@ -57,28 +57,47 @@ def _parse_con_answer(output: str) -> str:
         line = line.strip()
         if line.upper().startswith("ANSWER:"):
             return line[len("ANSWER:"):].strip()
-    # Fallback: return the last non-empty line.
-    lines = [l.strip() for l in output.splitlines() if l.strip()]
-    return lines[-1] if lines else output.strip()
+    return None  # signal to caller that no ANSWER: line was found
+
+
+_CON_RETRY_PROMPT = """Your previous response did not include an ANSWER: line. \
+Based on your notes, give a final answer now.
+
+ANSWER: <your concise answer, or "I don't know" if the memory doesn't contain it>"""
 
 
 def answer_question(agent_llm, context: str, question: str,
                     max_tokens: int = 512,
-                    use_chain_of_note: bool = True) -> str:
+                    use_chain_of_note: bool = True,
+                    con_top_k: int = 12) -> str:
     """Answer ``question`` from assembled ``context`` with the agent LLM.
 
     When ``use_chain_of_note=True`` (default), uses the Chain-of-Note reading
-    strategy: annotate each passage → synthesize answer. This closes the
-    recall→judge gap (+10 pts on LongMemEval §5.5 even with perfect recall).
+    strategy: annotate each passage → synthesize answer.
+
+    ``con_top_k``: cap the context to at most this many bullet/turn lines before
+    passing to CoN. Prevents context overload (28–35 turns → buried gold turn).
     """
     if use_chain_of_note:
-        prompt = _CON_PROMPT.format(context=context or "(empty)", question=question)
+        # Cap context lines to reduce noise before CoN reads them.
+        ctx = context or "(empty)"
+        lines = [l for l in ctx.splitlines() if l.strip()]
+        if len(lines) > con_top_k:
+            ctx = "\n".join(lines[:con_top_k])
+        prompt = _CON_PROMPT.format(context=ctx, question=question)
     else:
         prompt = _ANSWER_PROMPT.format(context=context or "(empty)", question=question)
     try:
         raw = agent_llm.generate(prompt, max_tokens=max_tokens).strip()
         if use_chain_of_note:
-            return _parse_con_answer(raw)
+            answer = _parse_con_answer(raw)
+            if answer is None:
+                # No ANSWER: line — re-prompt once rather than leaking a note line.
+                retry = agent_llm.generate(
+                    prompt + "\n\n" + raw + "\n\n" + _CON_RETRY_PROMPT,
+                    max_tokens=64).strip()
+                answer = _parse_con_answer(retry) or retry.strip()
+            return answer
         return raw
     except Exception as e:
         return f"[answer error: {e}]"
