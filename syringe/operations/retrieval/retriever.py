@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, List
 
 from ...schemas import Memory, MemoryItem
+from ...utils.similarity import cosine_similarity
 from ...utils.tracelog import log_step
 from .cluster_router import run_cluster_router
 from .fragmenter import run_fragmenter
@@ -123,6 +124,21 @@ class Retriever:
                 break
         mem.cascade_trace["turn_selector"] = "; ".join(
             f"{s.turn_id}: {s.reasoning}" for s in turn_dec.selections) or "none"
+
+        # Rank selected turns by relevance to the query before rendering.
+        # Temporal/insertion order buries the most relevant turn when 20-35 turns
+        # are injected — CoN reads top-first, so ranking puts the gold turn first.
+        # Recent turns (kind="recent") are kept at the end (they're already anchored).
+        def _turn_sim(tid: int) -> float:
+            t = syringe.turns.get(tid)
+            if t is None:
+                return -1.0
+            emb = t.enriched_key_embedding if t.enriched_key_embedding is not None else t.user_query_embedding
+            if emb is None:
+                return 0.0
+            return float(cosine_similarity(q_emb, emb))
+
+        selected_ids = sorted(selected_ids, key=_turn_sim, reverse=True)
 
         for tid in selected_ids:
             turn = syringe.turns.get(tid)

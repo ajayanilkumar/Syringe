@@ -74,7 +74,7 @@ class SyringeConfig:
     fragment_max_tokens: int = 600     # cap per rendered artifact fragment
     llm_cluster_assignment: bool = True  # write-path: LLM decides cluster join (else cosine)
     cluster_assign_ceiling: float = 0.85  # above this → join nearest, skip LLM (clearly same topic)
-    cluster_assign_floor: float = 0.30   # below this → force new cluster, skip LLM (clearly different)
+    cluster_assign_floor: float = 0.45   # below this → force new cluster, skip LLM (clearly different)
     completeness_check: bool = True      # final recall-safety pass: back-fill missing turns
 
     # Re-clustering split (fires inside _maintain_clusters when a cluster grows too large)

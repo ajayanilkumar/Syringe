@@ -387,7 +387,7 @@ class Mem0Memory:
     # gemini-embedding-001 default output dim; the vector store must match it.
     _EMBED_DIMS = 768
 
-    def __init__(self, llm_model: str = "gemini-2.5-flash",
+    def __init__(self, llm_model: str = "gemini-3.5-flash",
                  embed_model: str = "models/gemini-embedding-001",
                  session_id: str = "syringe_baseline", top_k: int = 20,
                  query_mode: bool = False):
