@@ -1,0 +1,344 @@
+# Syringe: Engineering Reference
+
+---
+
+## Architecture Overview
+
+Syringe is a three-tier hierarchical graph memory for LLM agents. The fundamental design choice: **structured artifacts are never summarized away** — they live in Tier 3 and are paged in only when referenced.
+
+```
+Ingestion path:
+  inject_messages(messages) → TurnNode
+    → metadata extraction (entities, keyphrases, enriched embedding)
+    → cluster assignment (floor/ceiling/LLM middle-band)
+    → reference link wiring (entity-overlap + similarity + temporal)
+    → linked-list spine (next/prev)
+    → maintenance (merge + split)
+
+Retrieval path:
+  draw(query) → Memory
+    → query enrichment (last-k context)
+    → cluster router (embedding-shortlist + LLM pick + nearest-N union)
+    → turn selector (hybrid: 65% semantic + 35% BM25)
+    → adjacency expansion (±k temporal neighbors)
+    → link traversal (cross-cluster reference edges)
+    → relevance ranking (cosine sort before render)
+    → completeness check (recall safety back-fill)
+    → CoN reading layer (answer_question in runner.py)
+```
+
+### API
+
+```python
+sg = Syringe(summary_llm=..., reasoning_llm=..., embedding_model=...)
+
+# Primary ingestion — OpenAI/Gemini/Anthropic message format:
+sg.inject_messages(messages: list[Message]) -> TurnNode
+
+# Streaming convenience — buffers; flushes a TurnNode at next "user" message:
+sg.observe(message: Message)
+
+# Back-compat shim (internally calls inject_messages):
+sg.inject(user_query, tool_calls=[], agent_response="", tool_outputs=[])
+
+# Retrieval:
+mem = sg.draw(query: str) -> Memory
+```
+
+Exchange granularity = one TurnNode = everything from one user message up to (but excluding) the next user message (including chained tool calls and multi-step assistant messages). This is how ReAct/tool agents actually run.
+
+### Schema-Driven Tier Activation
+
+ArtifactNode (Tier 3) activates **iff** an exchange contains a `tool` message. Never "if this is CoSQL/AppWorld." The role vocabulary carries the signal; domain never enters activation logic. A conversational exchange produces 0 artifacts automatically — no special-casing.
+
+---
+
+## Core Data Structures
+
+**TopicCluster (Tier 1)** — `syringe/core/types.py`
+```
+cluster_id, topic_summary, centroid (embedding), turn_ids [],
+entity_set, merge_count, last_updated
+```
+
+**TurnNode (Tier 2)** — `syringe/core/types.py`
+```
+turn_id, messages: List[Message],              # source of truth
+user_query, user_query_embedding,              # derived: first user message
+tool_calls [], artifact_ids [],                # derived: tool/artifact messages
+agent_response, turn_summary,                  # derived: last assistant message
+cluster_id,
+entities [], keyphrases [],                    # metadata extraction
+enriched_key_embedding,                        # embed(text + facts + entities)
+references: List[int],                         # inter-cluster reference edges
+next_turn_id, prev_turn_id                     # linked-list spine
+```
+
+**ArtifactNode (Tier 3)** — `syringe/core/types.py`
+```
+artifact_id, turn_id, artifact_type,
+raw_content, compact_repr, schema_info,
+derived_from: List[str]                        # lineage edges
+```
+
+**Message** — `syringe/core/messages.py`
+```python
+{"role": "system"|"user"|"assistant"|"tool",
+ "content": str,
+ "tool_calls": [...]?,       # on assistant messages
+ "tool_call_id": str?}       # on tool messages
+```
+
+---
+
+## Cluster Assignment (`syringe/operations/retrieval/cluster_assign.py`)
+
+Three-band logic — avoids the 360→1 degeneracy caused by a purely join-biased LLM prompt:
+
+```python
+ceiling = cfg.cluster_assign_ceiling  # default 0.85
+floor   = cfg.cluster_assign_floor    # default 0.45
+
+if best_sim >= ceiling:
+    # clearly same topic → join nearest, skip LLM
+if best_sim < floor:
+    # clearly new topic → force new cluster, skip LLM
+# else: LLM with balanced prompt (neither join- nor spawn-biased)
+```
+
+Config knobs: `cluster_assign_ceiling=0.85`, `cluster_assign_floor=0.45`.
+
+The balanced prompt (middle band) explicitly shows both options — "join X" vs "create new" — with equal weight. Old join-biased prompt caused all turns to merge; floor raised from 0.30 → 0.45 after skew observed at N6.
+
+---
+
+## Re-Clustering Split (`syringe/core/graph.py`: `_split_oversized_clusters`, `_do_split`)
+
+Fires inside `_maintain_clusters` when `len(cluster.turn_ids) >= split_turn_limit` (default 30). Two phases:
+
+**P1 (deterministic, no LLM):** 2-means on turn embeddings (numpy, no sklearn). Produces 2–3 sub-groups with centroids and extractive summaries. Blends semantic, temporal (linked-list span), and entity signals.
+
+**P2 (one LLM call):** Pass parent cluster summary + sub-group summaries + other cluster labels. Decide for each sub-group: `keep_as_split_of_parent | merge_into_<existing> | form_new_cluster`. One call per split event, not O(k). Hallucination guard: only valid cluster ids accepted.
+
+Split moves turn_ids in bulk and reuses `_merge_clusters` centroid math.
+
+Config: `split_turn_limit=30`, `split_max_subgroups=3`, `enable_cluster_split=True`.
+
+**Why links make split safe:** even if split scatters related turns, the reference edge graph preserves cross-cluster reach. Split correctness is a ranking concern, not a recall cliff.
+
+---
+
+## Metadata Extraction (`syringe/operations/metadata.py`)
+
+Pluggable interface:
+
+```python
+class MetadataExtractor(ABC):
+    _override: Optional["MetadataExtractor"] = None
+
+    @classmethod
+    def override(cls, extractor): cls._override = extractor
+
+    @abstractmethod
+    def extract(self, text: str) -> Tuple[List[str], List[str]]: ...  # (entities, keyphrases)
+```
+
+**GLiNERExtractor** — default when `gliner` is installed. Zero-shot transformer NER, no per-turn LLM call, ~ms/turn on CPU. Schema-driven entity types per domain:
+```python
+ENTITY_TYPES_CONVERSATION   = ["person","organization","location","event","date","product"]
+ENTITY_TYPES_DATA_ANALYTICS = ["table","column","metric","variable","tool","file"]
+ENTITY_TYPES_APPWORLD       = ["app","task","user","object","action","setting"]
+```
+
+**RegexExtractor** — fallback when `gliner` not installed. Capitalized-span heuristic. Logged warning, never crashes.
+
+Availability-gated: same pattern as baseline/embedding model plumbing.
+
+---
+
+## Reference Link Wiring (`syringe/core/graph.py`)
+
+At ingest, each new TurnNode's `references` list is populated with:
+- Temporal adjacency: prev/next turn ids (linked-list)
+- Semantic similarity: top-M prior turns above `reference_link_threshold` (cosine on enriched embeddings)
+- Entity overlap: prior turns sharing at least one entity
+
+Config: `reference_link_m=3`, `reference_link_threshold=0.5`.
+
+At retrieval, `link_traversal_hops=1` expands selected turns along reference edges — the cross-cluster reach that fixes topic-scatter. Unlike adjacency (temporal), links are semantic and cross cluster boundaries.
+
+---
+
+## Retrieval Cascade (`syringe/operations/retrieval/retriever.py`)
+
+**Layer 0 — recent seeding:** Always include last `always_include_recent_k=4` turns. No LLM gate (removed: it early-exited to recent turns when evidence was old → recall=0.00).
+
+**Query enrichment:** Enrich query with last `query_enrich_recent_k=2` turns' text before embedding. Reused for both dense (embedding) and BM25 signals. LLM prompts keep the clean query.
+
+**Cluster router fallback:** If LLM router returns [], fall back to embedding-nearest `cluster_router_fallback_k=2` clusters rather than exiting. Favors recall.
+
+**Hybrid turn selector:** `hybrid_semantic_weight=0.65` (dense cosine) + 0.35 (BM25 lexical). `hybrid_keep_threshold=0.15` (recall-tuned, not top-k). `turn_selector_fallback_k=3` if selector returns [].
+
+**Relevance ranking:** Selected turns are sorted by cosine similarity to query embedding before rendering. Prevents CoN from reading the gold turn last (context overload buries it).
+
+**`router_top_n_clusters=2`:** Always union the embedding-nearest N clusters into the route as a thread-scatter backstop.
+
+---
+
+## CoN Reading Layer (`syringe/eval/convmem/runner.py`)
+
+Chain-of-Note (LongMemEval §5.5) with two fixes applied:
+
+1. **Parser fix:** `_parse_con_answer` returns `None` (not last line) when no `ANSWER:` found, triggering a retry with `_CON_RETRY_PROMPT`. Old behavior leaked note lines (e.g. `"[Note 16]: This passage is about..."`) as answers.
+
+2. **Turn cap:** `con_top_k=12` — if retrieved context exceeds 12 lines, truncate before CoN reads it. Prevents context overload (28–35 turns would bury the gold turn).
+
+```python
+def _parse_con_answer(output: str) -> Optional[str]:
+    for line in reversed(output.splitlines()):
+        if line.strip().upper().startswith("ANSWER:"):
+            return line[len("ANSWER:"):].strip()
+    return None
+```
+
+---
+
+## Eval Harnesses
+
+### Convmem (`syringe/eval/convmem/`)
+
+**Loader:** `loader.py` — LongMemEval + LoCoMo → common `ConvSample` format.
+
+**Agent interface:** `ConvContextManager` ABC with `record(role, content)`, `context(query)`, `reset()`. Conditions: `full_history`, `recent_history`, `langmem`, `resum`, `llamaindex`, `mem0`, `zep`, `syringe`, `syringe_no_cluster`.
+
+**Runner:** `runner.py` — replay sessions → `context(q)` → `answer_question()` with CoN → LLM-judge. Three metrics per QA: `judge` (0/1), `f1` (partial match), `recall_at_k` (gold evidence turn presence). Per-QA detail stored in `metrics["per_qa_details"]` for post-hoc diagnosis.
+
+**Notebook:** `examples/convmem_accumulation_breakpoint.ipynb` — 8 diagnostic cells (F1 deep-dive, gold vs retrieved context, cluster health, turn-picking accuracy).
+
+### AppWorld (`syringe/eval/appworld/`)
+
+Two-venv setup: AppWorld sandbox server in `.venv-appworld` (pydantic v1), Gemini client in `.venv`. Server runs via `appworld server` on a port; agent calls REST. Structured output (`{plan, code}`) for deterministic step parsing.
+
+### CoSQL (`syringe/eval/cosql/`)
+
+Two modes: native (short dialogues, ~5 turns, exec accuracy) + CoSQL-Long (interleaved same-DB dialogues with callback turns, sweeps to ~45 turns).
+
+### τ-bench (`syringe/eval/taubench/`)
+
+Airline + retail customer-service. Multi-turn tool-agent-user dialogue. Passes full exchange messages to `inject_messages` (not per-call inject).
+
+---
+
+## Baselines (`syringe/eval/memory_baselines.py`)
+
+| Class | Philosophy |
+|---|---|
+| `RecentHistoryContext` | Truncation: last N turns that fit budget |
+| `LangMemSummarizer` | Running summary + verbatim recent (real `langmem` package) |
+| `ReSumSummarizer` | Budget-triggered full-history compress + hard reset (Algorithm 1 from paper) |
+| `LlamaIndexMemory` | FIFO buffer + FactExtractionMemoryBlock (in-process, no server) |
+| `Mem0Memory` | LLM fact-extraction → in-memory Qdrant (Gemini LLM + embedder) |
+| `ZepContext` | Graphiti+Kuzu+Gemini temporal knowledge graph (convmem only) |
+
+**Mem0 model:** Use `gemini-3.5-flash` (NOT `gemini-2.5-flash`). Thinking mode produces malformed JSON in `json_object` mode → dozens of `Error parsing extraction response` per run → silently drops facts.
+
+**Mem0 Qdrant fix:** Pass `QdrantClient(location=":memory:")` via config — bypasses file-lock deadlock when >1 session per process.
+
+---
+
+## Known Issues & Design Decisions
+
+**360→1 cluster degeneracy (FIXED):** Was caused by join-biased LLM prompt with no embedding floor. Fixed by floor/ceiling guardrails in `cluster_assign.py`. Floor raised from 0.30 → 0.45 after N6 skew.
+
+**Synthesis gap (OPEN):** ~55% of QA failures need aggregation across many turns. No single gold evidence turn. CoN doesn't help here — it reads individual passages, can't aggregate. Requires a synthesis-focused answer prompt.
+
+**F1 verbosity (OPEN):** LLM adds preamble ("Based on the conversation..."), gold is a short phrase. Fix: add "Answer in one short phrase or date" constraint.
+
+**Mem0 temporal corruption (UPSTREAM BUG):** Mem0 stamps facts with current date instead of session date ("June 20, 2026" instead of "May 7, 2023"). Not fixed here.
+
+**Mem0 recall@k=0 (NOT A BUG):** Mem0 stores rewritten facts, not raw turns. Content-prefix matching never fires. This is a metric-artifact, not a retrieval failure.
+
+**CluStream (DEFERRED):** Replace hard cluster assignment with online micro-clusters + on-demand macro-clustering. Only build if P1 (metadata) + P2 (links) leave residual scatter after measurement.
+
+**A-Mem baseline (DEFERRED):** Needs OpenAI credits or ollama. If built, must run on LongMemEval+LoCoMo with same two-axis metrics to establish "what Syringe does that A-Mem doesn't."
+
+---
+
+## Config Reference (`syringe/core/config.py`, `SyringeConfig`)
+
+```python
+# Cascade
+always_include_recent_k: int = 4
+query_enrich_recent_k: int = 2
+cluster_shortlist_cap: int = 8
+turn_shortlist_cap: int = 12
+hybrid_semantic_weight: float = 0.65
+hybrid_keep_threshold: float = 0.15
+turn_selector_fallback_k: int = 3
+cluster_router_fallback_k: int = 2
+router_top_n_clusters: int = 2
+adjacency_expand_k: int = 1
+link_traversal_hops: int = 1
+completeness_check: bool = True
+
+# Cluster assignment
+cluster_assign_ceiling: float = 0.85
+cluster_assign_floor: float = 0.45
+llm_cluster_assignment: bool = True
+
+# Re-clustering split
+split_turn_limit: int = 30
+split_max_subgroups: int = 3
+enable_cluster_split: bool = True
+
+# Metadata
+extract_metadata: bool = True
+extract_facts_llm: bool = False     # optional: extra LLM call per turn for atomic facts
+reference_link_m: int = 3
+reference_link_threshold: float = 0.5
+
+# Ablation toggles
+use_clustering: bool = True
+use_artifacts: bool = True
+use_reference_detection: bool = True
+use_entity_overlap: bool = True
+use_semantic_refs: bool = True
+use_budget_allocation: bool = True
+use_lineage: bool = True
+```
+
+---
+
+## Quick-Start Code
+
+```python
+from syringe import Syringe
+from syringe.providers import GeminiLLM, GeminiEmbedding
+
+sg = Syringe(
+    summary_llm=GeminiLLM("gemini-3.1-flash-lite"),
+    reasoning_llm=GeminiLLM("gemini-3.5-flash"),
+    embedding_model=GeminiEmbedding("gemini-embedding-001"),
+)
+
+# Turn without tool
+sg.inject_messages([
+    {"role": "user", "content": "What is the capital of France?"},
+    {"role": "assistant", "content": "The capital of France is Paris."},
+])
+
+# Turn with tool
+sg.inject_messages([
+    {"role": "user", "content": "Load Q3 sales data"},
+    {"role": "assistant", "content": None,
+     "tool_calls": [{"id": "tc1", "function": {"name": "sql_exec",
+                     "arguments": '{"query": "SELECT * FROM sales WHERE quarter=3"}'}}]},
+    {"role": "tool", "tool_call_id": "tc1",
+     "content": "revenue,region\n4200000,West\n3100000,East\n..."},
+    {"role": "assistant", "content": "Loaded 500 rows across 2 regions."},
+])
+
+# Retrieval
+mem = sg.draw("Compare churn rates with the regional revenue from earlier")
+context_str = "\n".join(item.content for item in mem.items)
+```
