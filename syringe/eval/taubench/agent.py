@@ -27,6 +27,63 @@ from .protocol import TauBenchProtocol
 
 RESPOND = "respond"
 
+# Appended to the tau-bench wiki to ground the agent in the tool-call → observe
+# → respond pattern before the live conversation starts.
+_TAU_FEW_SHOT = """
+
+---
+## Example interactions (for illustration — not real user data)
+
+### Retail: cancel a pending order
+User: I need to cancel my order W1234567.
+[think] I need to verify identity first before any action.
+call: find_user_id_by_email(email="user@example.com")
+result: {"user_id": "U999"}
+call: get_order_details(order_id="W1234567")
+result: {"order_id": "W1234567", "status": "pending", "total": 49.99, "payment_method": "credit_card"}
+Response: I found order W1234567 for $49.99 (status: pending). May I ask your reason for cancelling — "no longer needed" or "ordered by mistake"?
+User: No longer needed.
+Response: To confirm: cancel order W1234567 ($49.99, credit card refund in 5–7 business days). Shall I proceed?
+User: Yes.
+call: cancel_order(order_id="W1234567", reason="no longer needed")
+result: {"status": "cancelled"}
+Response: Done — order W1234567 has been cancelled. Your refund will appear in 5–7 business days.
+
+### Retail: modify item in a pending order
+User: I want to change the shirt in my order W7654321 from size M to size L.
+call: find_user_id_by_email(email="user@example.com")
+result: {"user_id": "U888"}
+call: get_order_details(order_id="W7654321")
+result: {"order_id": "W7654321", "status": "pending", "items": [{"item_id": "IT001", "name": "T-shirt", "option": "blue, M", "price": 25.99}]}
+call: get_product_details(item_id="IT001")
+result: {"available_options": ["blue, S", "blue, M", "blue, L", "blue, XL"], "item_id_L": "IT002"}
+Response: I can change your T-shirt (blue, M → blue, L, price unchanged). Confirm?
+User: Yes please.
+call: modify_pending_order_items(order_id="W7654321", item_ids=["IT001"], new_item_ids=["IT002"])
+result: {"status": "ok"}
+Response: Done — your order now has a blue T-shirt in size L.
+
+### Airline: rebook a cancelled flight
+User: My flight was cancelled. I need to rebook on the next available flight to JFK.
+call: find_user_id_by_email(email="flyer@example.com")
+result: {"user_id": "UA77"}
+call: get_reservation(reservation_id="R555")
+result: {"flights": [{"flight_number": "HA101", "origin": "LAX", "destination": "JFK", "date": "2024-05-10", "status": "cancelled"}], "cabin": "economy", "payment": "credit_card_visa"}
+call: search_direct_flight(origin="LAX", destination="JFK", date="2024-05-10")
+result: [{"flight_number": "HA205", "date": "2024-05-10", "price": 210.00, "available_seats": {"economy": 4}}]
+Response: The next available direct LAX→JFK flight is HA205 on 2024-05-10 at $210 (economy, 4 seats left). Rebook onto this flight?
+User: Yes.
+call: update_reservation(reservation_id="R555", flights=["HA205"], cabin="economy", payment_id="credit_card_visa")
+result: {"status": "confirmed"}
+Response: Your reservation R555 is now on flight HA205 (LAX→JFK, 2024-05-10, economy). Is there anything else I can help you with?
+---
+"""
+
+
+def augment_wiki(wiki: str) -> str:
+    """Append few-shot examples to the tau-bench wiki."""
+    return wiki + _TAU_FEW_SHOT
+
 
 def message_to_action(message: Dict[str, Any]):
     """Convert a litellm assistant message into a tau-bench Action."""
@@ -70,7 +127,7 @@ class FullHistoryTauContext(TauContextManager):
 
     def reset(self, wiki: str, first_user_obs: str):
         self._messages: List[Dict[str, Any]] = [
-            {"role": "system", "content": wiki},
+            {"role": "system", "content": augment_wiki(wiki)},
             {"role": "user", "content": first_user_obs},
         ]
 
@@ -108,7 +165,7 @@ class RecentHistoryTauContext(TauContextManager):
         self._budget = budget_tokens
 
     def reset(self, wiki: str, first_user_obs: str):
-        self.wiki = wiki
+        self.wiki = augment_wiki(wiki)
         self._first_user = {"role": "user", "content": first_user_obs}
         self._messages: List[Dict[str, Any]] = [dict(self._first_user)]
 
@@ -153,7 +210,7 @@ class LangMemTauContext(TauContextManager):
         self._summarizer = LangMemSummarizer(model_name=model_name, max_tokens=max_tokens)
 
     def reset(self, wiki: str, first_user_obs: str):
-        self.wiki = wiki
+        self.wiki = augment_wiki(wiki)
         self._messages: List[Dict[str, Any]] = [
             {"role": "user", "content": first_user_obs}]
 
@@ -202,7 +259,7 @@ class ReSumTauContext(TauContextManager):
 
     def reset(self, wiki: str, first_user_obs: str):
         from ..memory_baselines import ReSumSummarizer
-        self.wiki = wiki
+        self.wiki = augment_wiki(wiki)
         self._question = first_user_obs            # the ReSum query q
         self._summarizer = ReSumSummarizer(self._llm, self._max_summary_tokens)
         self._summary = ""                          # current compressed state s
@@ -273,7 +330,7 @@ class LlamaIndexTauContext(TauContextManager):
 
     def reset(self, wiki: str, first_user_obs: str):
         from ..memory_baselines import LlamaIndexMemory
-        self.wiki = wiki
+        self.wiki = augment_wiki(wiki)
         self._mem = LlamaIndexMemory(llm_model=self._llm_model,
                                      token_limit=self._token_limit,
                                      block_mode=self._block_mode)
@@ -336,7 +393,7 @@ class Mem0TauContext(TauContextManager):
 
     def reset(self, wiki: str, first_user_obs: str):
         from ..memory_baselines import Mem0Memory
-        self.wiki = wiki
+        self.wiki = augment_wiki(wiki)
         self._mem = Mem0Memory(llm_model=self._llm_model, top_k=self._top_k,
                                query_mode=self._query_mode)
         first = {"role": "user", "content": first_user_obs}
@@ -439,7 +496,7 @@ class SyringeTauContext(TauContextManager):
         self._tool_body_char_cap = 6000
 
     def reset(self, wiki: str, first_user_obs: str):
-        self.wiki = wiki
+        self.wiki = augment_wiki(wiki)
         self.sg = Syringe(protocol=TauBenchProtocol(),
                           embedding_model=self._embedding_model,
                           config=self._config, llm=self._llm,

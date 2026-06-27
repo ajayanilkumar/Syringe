@@ -361,6 +361,38 @@ earlier turns (follow-ups, references like "those", "the previous result").
 
 {schema}
 
+---
+Example A (standalone question):
+Schema: employees(id, name, department, salary); departments(id, name, budget)
+History: (none)
+Current question: What is the average salary in the Engineering department?
+```sql
+SELECT AVG(salary) FROM employees WHERE department = 'Engineering'
+```
+
+Example B (elliptical follow-up referencing a prior result):
+Schema: products(id, name, category, price, stock); orders(id, product_id, quantity, date)
+History:
+User: List all products in the Electronics category with price above 500.
+SQL:  SELECT name, price FROM products WHERE category = 'Electronics' AND price > 500
+Current question: Which of those have stock below 50?
+```sql
+SELECT name, price, stock FROM products WHERE category = 'Electronics' AND price > 500 AND stock < 50
+```
+
+Example C (callback turn — re-applying a prior filter to a new metric):
+Schema: students(id, name, major, gpa); courses(id, title, credits, department)
+History:
+User: Show students majoring in Computer Science.
+SQL:  SELECT id, name FROM students WHERE major = 'Computer Science'
+User: Now show their average GPA.
+SQL:  SELECT AVG(gpa) FROM students WHERE major = 'Computer Science'
+Current question: How many of them have a GPA above 3.5?
+```sql
+SELECT COUNT(*) FROM students WHERE major = 'Computer Science' AND gpa > 3.5
+```
+---
+
 {history_block}Current question: {question}
 
 Respond with ONLY the SQL query in a ```sql ... ``` block."""

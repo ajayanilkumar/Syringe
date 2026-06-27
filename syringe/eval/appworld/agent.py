@@ -60,7 +60,9 @@ asks a question, submit the answer with the right type/format: \
 apis.supervisor.complete_task(answer=<answer>) — printing it is NOT enough \
 (unsubmitted scores zero).
 
-EXAMPLE (a DIFFERENT task, to show the flow — not your task):
+EXAMPLES (DIFFERENT tasks — not your task):
+
+--- Example 1: Cross-app query (Contacts + Venmo) ---
 TASK: "How much in total did I send to my roommate on Venmo last month?"
 Step plan: "discover venmo APIs"
   code: print(apis.api_docs.show_api_descriptions(app_name='venmo'))
@@ -69,7 +71,7 @@ Step plan: "check the login + transactions API docs"
 Step plan: "get my credentials and log in"
   code: creds = apis.supervisor.show_account_passwords(); pw = next(c['password'] for c in creds if c['account_name']=='venmo'); prof = apis.supervisor.show_profile(); token = apis.venmo.login(username=prof['email'], password=pw); print(token)
 Step plan: "find the roommate's user id"
-  code: print(apis.phone.search_contacts(query='roommate'))   # (use the right app/api per the docs)
+  code: print(apis.phone.search_contacts(query='roommate'))
 Step plan: "page through last month's transactions to that user and sum amounts"
   code: total = 0.0; page = 1
         while True:
@@ -82,7 +84,55 @@ Step plan: "page through last month's transactions to that user and sum amounts"
         print('total:', total)
 Step plan: "submit the answer"
   code: apis.supervisor.complete_task(answer=total)
-(End of example.)"""
+
+--- Example 2: Shopping + order history (Amazon) ---
+TASK: "What is the total I spent on orders placed in March this year on Amazon?"
+Step plan: "discover amazon APIs"
+  code: print(apis.api_docs.show_api_descriptions(app_name='amazon'))
+Step plan: "check order history API doc"
+  code: print(apis.api_docs.show_api_doc(app_name='amazon', api_name='get_orders'))
+Step plan: "log in to amazon"
+  code: creds = apis.supervisor.show_account_passwords(); prof = apis.supervisor.show_profile()
+        pw = next(c['password'] for c in creds if c['account_name']=='amazon')
+        token = apis.amazon.login(username=prof['email'], password=pw); print(token)
+Step plan: "page through orders and sum March totals"
+  code: total = 0.0; page = 1
+        while True:
+            orders = apis.amazon.get_orders(access_token=token, page_index=page, page_limit=20)
+            if not orders: break
+            for o in orders:
+                if o['order_date'].startswith('2023-03'):
+                    total += o['total_price']
+            page += 1
+        print('march total:', total)
+Step plan: "submit answer"
+  code: apis.supervisor.complete_task(answer=round(total, 2))
+
+--- Example 3: Calendar + multi-step lookup ---
+TASK: "Add a 1-hour dentist appointment on the first free weekday morning next week to my Google Calendar."
+Step plan: "discover calendar APIs"
+  code: print(apis.api_docs.show_api_descriptions(app_name='google_calendar'))
+Step plan: "check create_event and list_events docs"
+  code: print(apis.api_docs.show_api_doc(app_name='google_calendar', api_name='list_events'))
+        print(apis.api_docs.show_api_doc(app_name='google_calendar', api_name='create_event'))
+Step plan: "log in and get next week's events"
+  code: creds = apis.supervisor.show_account_passwords(); prof = apis.supervisor.show_profile()
+        pw = next(c['password'] for c in creds if c['account_name']=='google_calendar')
+        token = apis.google_calendar.login(username=prof['email'], password=pw)
+        events = apis.google_calendar.list_events(access_token=token, start_date='2023-05-08', end_date='2023-05-12')
+        print(events)
+Step plan: "find first free 9-10am slot and create event"
+  code: busy_days = {e['date'] for e in events if e['start_time'] < '10:00' and e['end_time'] > '09:00'}
+        for day in ['2023-05-08','2023-05-09','2023-05-10','2023-05-11','2023-05-12']:
+            if day not in busy_days:
+                free_day = day; break
+        result = apis.google_calendar.create_event(access_token=token, title='Dentist appointment',
+                     date=free_day, start_time='09:00', end_time='10:00')
+        print(result)
+Step plan: "submit confirmation"
+  code: apis.supervisor.complete_task(answer=f"Dentist appointment added on {free_day} at 9am")
+
+(End of examples.)"""
 
 
 def extract_code(text: str) -> Optional[str]:

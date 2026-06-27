@@ -44,9 +44,51 @@ Instructions:
 1. For each passage, write one note: what relevant fact (if any) it contains for the question.
    Format: [Note N]: <what this passage tells us relevant to the question, or "not relevant">
 2. After ALL notes, write:
-   ANSWER: <your concise factual answer>
+   ANSWER: <your concise factual answer — a short phrase or date, not a full sentence>
    If no passage contains the answer, write: ANSWER: I don't know.
    If the question asks about something that didn't happen, write: ANSWER: [abstain]
+
+---
+Example A (single-hop, fact recall):
+Passage 1: "Alex mentioned he started a new job at a hospital as a nurse."
+Passage 2: "Alex talked about his weekend hiking trip to Yosemite."
+Question: Where does Alex work?
+[Note 1]: Alex started a job at a hospital as a nurse — directly answers the question.
+[Note 2]: Not relevant — hiking trip, no job information.
+ANSWER: A hospital (as a nurse)
+
+Example B (temporal, date recall):
+Passage 1: "On 12 March 2023, Maya said she submitted her PhD thesis."
+Passage 2: "Maya mentioned she defended her thesis successfully."
+Question: When did Maya submit her PhD thesis?
+[Note 1]: Maya submitted on 12 March 2023 — exact date provided.
+[Note 2]: Mentions defence success but no submission date.
+ANSWER: 12 March 2023
+
+Example C (multi-hop, evidence chaining):
+Passage 1: "Sam runs the local youth soccer league every Saturday."
+Passage 2: "The soccer league raises money for the city children's hospital."
+Question: What cause does Sam's weekend activity support?
+[Note 1]: Sam's Saturday soccer league is mentioned — connects to the cause indirectly.
+[Note 2]: The soccer league raises money for the children's hospital — completes the chain.
+ANSWER: The city children's hospital
+
+Example D (knowledge-update — use the most recent fact):
+Passage 1: "In January, Jordan's best 5K time was 28 minutes."
+Passage 2: "Jordan ran a personal best of 24 minutes 10 seconds at the April race."
+Question: What is Jordan's personal best 5K time?
+[Note 1]: January time of 28 minutes — an earlier record, now superseded.
+[Note 2]: April result of 24:10 — the more recent personal best.
+ANSWER: 24 minutes 10 seconds
+
+Example E (adversarial / never happened — abstain):
+Passage 1: "Lisa talked about planning a trip to Japan next year."
+Passage 2: "Lisa said she's been saving money for the trip."
+Question: Did Lisa visit Japan?
+[Note 1]: Lisa planned a future trip to Japan — not yet taken.
+[Note 2]: Saving money for the trip — still future.
+ANSWER: [abstain]
+---
 
 Notes and answer:"""
 
