@@ -224,6 +224,7 @@ __pycache__/
 .pytest_cache/
 .venv-appworld/
 data/
-experiments/
+# notebooks/experiments/ is tracked (diagnostic notebooks)
+# results/ (gitignored) — use .gitkeep to preserve dir structure
 .claude/settings.local.json
 results/
