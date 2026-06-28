@@ -849,3 +849,27 @@ caching + caps + selective seeds. Fits $600 with margin.
   2. Cap retrieved turns to top-K before CoN (reduce context noise at N1).
   3. Add full_history + recent_window for completeness of the table.
   4. Run on more LoCoMo samples (currently 1 probe sample — need ≥3 for error bars).
+
+### 2026-06-28 — Clustering v4 FULL PORT into graph.py (default path) — GREEN
+
+Ported the validated v4 spike into production (`graph.py` + `cluster_assign_v4.py` +
+`retriever.py`); deleted v3 `cluster_assign.py`, `cluster_router.py`, and all
+merge/split/decay code. Live re-validation on the same 40 LoCoMo turns through the
+PRODUCTION `Syringe.inject`/`draw` path (not the spike):
+
+- **40 turns → 5 clusters** (career/LGBTQ arc=22, adoption=10, transgender-journey=5,
+  greeting=2, self-care=1). Matches the spike's clean separation; entities are real
+  (no "Hey Mel"/"Good" greeting noise). v3 collapsed the same data to 1–2 clusters.
+- draw() routes + ranks correctly across the three probe queries (incl. the elliptical
+  "what about the adoption?").
+
+**Surprise / bug caught in the port:** routing Stage A through the *lite summary tier*
+(`gemini-3.1-flash-lite`) collapsed everything to **1 cluster** — the lite model can't do
+the "prefer new when in doubt" discrimination. Fix: Stage A assignment + read-path routing
+use the **reasoning tier** (`gemini-3.5-flash`, matching the spike's `assign_llm`); only
+Stage B resummarization stays on the lite tier. This is the single config detail that makes
+or breaks v4 clustering quality.
+
+Full test suite: 138 passed (5 pre-existing failures unrelated — `syringe.eval.results`
+ModuleNotFound). Clustering/cascade/graph/appworld tests all green; `StubRetrievalLLM`
+extended to handle `StageADecision`/`_RouteDecision` so offline determinism holds.

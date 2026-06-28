@@ -93,6 +93,16 @@ derived_from: List[str]                        # lineage edges
 
 ## Clustering v4 — LLM-Reasoned Self-Contained Clusters (CURRENT DESIGN)
 
+> **Status: PORTED & DEFAULT (2026-06-28).** v4 is now the production path in
+> `syringe/core/graph.py` (write: `_assign_cluster_v4` + `_resummarize_cluster`) and
+> `syringe/operations/retrieval/{cluster_assign_v4.py,retriever.py}` (read: `run_v4_router`
+> + length-normalized/NER within-cluster ranking). The v3 `cluster_assign.py`,
+> `cluster_router.py`, and all merge/split/decay code were deleted. New `TurnNode.resolved_text`
+> holds the Stage A self-contained paraphrase (embedded + rendered to CoN). Knobs live in
+> `SyringeConfig` (`k_prev_turns=6`, `resummary_full_interval=8`, `resummary_full_boundaries=(15,30,50)`,
+> `draw_topk_turns=5`, `ner_overlap_weight=0.25`, `length_norm_cap=40`). Offline determinism is
+> preserved via `StubRetrievalLLM` handling `StageADecision`/`_RouteDecision`.
+
 **Motivation.** v3's geometric criterion (cosine to a running-mean centroid) collapsed
 conversational data to 1–2 clusters. Three compounding failures: (1) regex NER emitted
 greeting noise ("Hey Mel", "Good") as entities, polluting every downstream signal;
@@ -243,13 +253,18 @@ At retrieval, `link_traversal_hops=1` expands selected turns along reference edg
 
 ---
 
-## Retrieval Cascade (`syringe/operations/retrieval/retriever.py`) — v3, BEING SUPERSEDED
+## Retrieval Cascade (`syringe/operations/retrieval/retriever.py`) — v4 routing on a v3 cascade body
 
-> **Note:** The v4 read path (see "READ — `draw()` retrieval" above) replaces the
-> embedding-shortlist + hybrid-BM25 cascade below with LLM query-resolution → LLM global
-> routing → top-k-mean length-normalized within-cluster ranking → reference-link expansion.
-> The v3 cascade details below are retained for reference until the v4 read path lands in
-> `retriever.py`.
+> **Status (2026-06-28).** Layer 1 routing is now v4: `run_v4_router` does LLM
+> query-resolution + global routing over ALL cluster summaries (no centroid shortlist) and
+> returns `resolved_query`/`query_entities`. The retriever embeds the *resolved* query
+> (still enriched with recent turns) and the final turn ranking uses the v4 score
+> (`_v4_turn_score`: sqrt length-normalized cosine + `ner_overlap_weight` entity bonus).
+> Everything downstream of routing is UNCHANGED and intentionally kept: Layer-0 recent
+> seeding, turn selector, adjacency expansion, reference-link traversal (CoN's cross-cluster
+> reach), artifact fragmenter, and the completeness back-fill. The embedding-nearest cluster
+> fallback (`cluster_router_fallback_k`) still fires when the router returns []. Turns are
+> rendered to CoN from `resolved_text` (self-contained).
 
 **Layer 0 — recent seeding:** Always include last `always_include_recent_k=4` turns. No LLM gate (removed: it early-exited to recent turns when evidence was old → recall=0.00).
 

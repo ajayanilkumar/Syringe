@@ -92,6 +92,9 @@ class TurnNode:
 
     turn_id: int
     user_query: str
+    # v4: self-contained paraphrase of user_query (ellipsis/pronouns resolved by
+    # Stage A). This is what gets embedded + summarized; user_query stays verbatim.
+    resolved_text: str = ""
     user_query_embedding: Optional[np.ndarray] = None
     tool_calls: List[ToolCallRecord] = field(default_factory=list)
     artifact_ids: List[str] = field(default_factory=list)

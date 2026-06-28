@@ -41,6 +41,10 @@ class ClusterRouteDecision(BaseModel):
         description="Ids of clusters to retrieve from; empty list = none needed "
                     "(a new/unrelated topic).")
     reasoning: str = Field(..., description="Why these clusters (or none).")
+    # v4: the router also resolves the query (self-contained) + extracts its entities,
+    # consumed by the retriever for the dense embedding and NER-overlap turn ranking.
+    resolved_query: str = Field(default="")
+    query_entities: List[str] = Field(default_factory=list)
 
 
 class TurnSelection(BaseModel):

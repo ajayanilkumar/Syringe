@@ -1,0 +1,195 @@
+"""Clustering v4 — LLM-reasoned self-contained clusters (CURRENT DESIGN).
+
+Replaces the v3 geometric cluster-assign (cosine-to-centroid + floor/ceiling/
+middle-band LLM) and the v3 cluster_router. Validated GREEN in the inspector
+spike (40 LoCoMo turns: v3 gave 2 collapsed clusters, v4 gave 4 clean ones).
+
+WRITE path — one structured LLM call per turn (Stage A):
+    stage_a(raw_text, syringe) -> StageADecision
+      decision      : exact existing cluster_id to JOIN, or "new"
+      resolved_text : self-contained paraphrase (ellipsis/pronouns resolved)
+      entities      : salient NER on the RESOLVED text (no greeting/regex noise)
+    Stage B (cluster resummarization) lives in graph.py (_resummarize_cluster):
+    incremental most turns, periodic full re-read to fight summary drift.
+
+READ path — query resolution + global routing (run_v4_router):
+    resolve the query to self-contained form, then reason over ALL cluster
+    summaries (no centroid shortlist) to pick relevant clusters. Returns a
+    ClusterRouteDecision (drop-in for the v3 router) with resolved_query/
+    query_entities attached so the retriever can embed the resolved query and
+    apply the NER-overlap bonus during within-cluster ranking.
+
+No merge / no split / no decomposition / no decay: clusters are self-contained
+by construction because Stage A reasons with global cluster visibility.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, List
+
+from pydantic import BaseModel, Field
+
+from ...schemas import ClusterRouteDecision
+
+if TYPE_CHECKING:
+    from ...core.graph import Syringe
+
+
+# --------------------------------------------------------------------------- #
+# Structured LLM outputs
+# --------------------------------------------------------------------------- #
+
+class StageADecision(BaseModel):
+    """Stage A: assignment + ellipsis resolution + NER, one call."""
+    decision: str = Field(default="new",
+                          description="'new' or the EXACT existing cluster_id to join")
+    reasoning: str = Field(default="", description="why this decision")
+    resolved_text: str = Field(
+        default="",
+        description="self-contained paraphrase of the turn with ellipsis/references resolved")
+    entities: List[str] = Field(default_factory=list,
+                                description="salient entities in resolved_text")
+
+
+class _RouteDecision(BaseModel):
+    """draw() Step 1+2: resolve the query and pick relevant clusters."""
+    resolved_query: str = Field(default="")
+    query_entities: List[str] = Field(default_factory=list)
+    cluster_ids: List[str] = Field(default_factory=list,
+                                   description="relevant cluster_ids, most relevant first")
+    reasoning: str = Field(default="")
+
+
+# --------------------------------------------------------------------------- #
+# Prompts (ported verbatim from the validated v4 spike)
+# --------------------------------------------------------------------------- #
+
+_STAGE_A_PROMPT = """You are maintaining a set of topic clusters over a multi-turn \
+conversation/session. A new turn just arrived. Decide whether it JOINS one of the \
+existing clusters or starts a NEW one, resolve any ellipsis/references in the turn, \
+and extract its salient entities.
+
+EXISTING CLUSTERS (summary + turn count):
+{clusters}
+
+PREVIOUS {k} TURNS (most recent last; each tagged with the cluster it went to):
+{recent}
+
+CURRENT TURN:
+{turn}
+
+Instructions:
+1. decision: return the EXACT cluster_id to join if this turn continues/extends that \
+cluster's thread, OR "new" if it introduces a meaningfully different subject. \
+Topic similarity alone is NOT enough — it must genuinely extend the thread. Prefer \
+"new" when in doubt. If there are no clusters, return "new".
+2. resolved_text: rewrite the current turn as a SELF-CONTAINED statement. Resolve \
+pronouns, "the same thing", "that one", and elliptical references using the previous \
+turns. If the turn is already self-contained, return it largely unchanged. Never \
+invent facts not present in the turn or recent context.
+3. entities: list the salient named entities / key noun phrases in resolved_text \
+(people, orgs, places, events, tables, tasks, products). Do NOT include greetings, \
+filler, or pronouns."""
+
+_ROUTE_PROMPT = """A new user query arrived. Resolve it to a self-contained form using \
+the recent turns, then pick which existing topic clusters are relevant to answering it.
+
+EXISTING CLUSTERS (summary + turn count):
+{clusters}
+
+PREVIOUS {k} TURNS (most recent last):
+{recent}
+
+CURRENT QUERY:
+{query}
+
+Instructions:
+1. resolved_query: rewrite the query as self-contained (resolve "the other one", \
+"that", pronouns) using recent turns.
+2. query_entities: salient entities/noun phrases in the resolved query.
+3. cluster_ids: the cluster_ids relevant to answering this query, MOST relevant first. \
+Usually 1-3. Use the EXACT ids shown above. PRIORITIZE RECALL: if the query could \
+plausibly span multiple topics, include all of them — over-including is cheap, missing \
+the cluster that holds the referenced context causes failure. Summaries are LOSSY: \
+route by whether a cluster is about the right PEOPLE/TOPIC/ENTITIES, not whether the \
+summary states the exact answer."""
+
+
+# --------------------------------------------------------------------------- #
+# Shared rendering helpers (operate on the production Syringe)
+# --------------------------------------------------------------------------- #
+
+def _render_clusters(syringe: "Syringe") -> str:
+    if not syringe.clusters:
+        return "(none yet)"
+    return "\n".join(
+        f"[{c.cluster_id}] (turns={len(c.turn_ids)}) {c.summary or '(no summary)'}"
+        for c in syringe.clusters.values()
+    )
+
+
+def _render_recent(syringe: "Syringe", k: int) -> str:
+    ordered = sorted(syringe.turns.keys())[-k:]
+    if not ordered:
+        return "(none)"
+    out = []
+    for tid in ordered:
+        t = syringe.turns[tid]
+        text = t.resolved_text or t.user_query
+        out.append(f"  ({t.cluster_id}) {text}")
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------------------- #
+# WRITE: Stage A (assign + resolve + NER)
+# --------------------------------------------------------------------------- #
+
+def stage_a(raw_text: str, syringe: "Syringe") -> StageADecision:
+    """One structured LLM call: assignment + ellipsis-resolution + NER, all on the
+    raw turn with global cluster visibility. Hallucination-guarded against unknown
+    cluster ids (forces 'new')."""
+    k = getattr(syringe.config, "k_prev_turns", 6)
+    prompt = _STAGE_A_PROMPT.format(
+        clusters=_render_clusters(syringe), k=k,
+        recent=_render_recent(syringe, k), turn=raw_text,
+    )
+    # Stage A is reasoning-heavy ("prefer new when in doubt" discrimination) — the lite
+    # summary tier collapses everything into one cluster. Use the reasoning tier (matches
+    # the validated spike's assign_llm). Resolution + NER ride along on the same call.
+    dec = syringe.reasoning_llm.generate_structured(prompt, StageADecision, max_tokens=512)
+    dec.resolved_text = (dec.resolved_text or raw_text).strip()
+    dec.entities = [e.strip() for e in (dec.entities or []) if e.strip()]
+    target = (dec.decision or "new").strip()
+    if target != "new" and target not in syringe.clusters:
+        target = "new"  # hallucination guard
+    dec.decision = target
+    return dec
+
+
+# --------------------------------------------------------------------------- #
+# READ: query resolution + global routing
+# --------------------------------------------------------------------------- #
+
+def run_v4_router(query: str, syringe: "Syringe") -> ClusterRouteDecision:
+    """Resolve the query + route over ALL cluster summaries (no centroid shortlist).
+    Returns a ClusterRouteDecision (drop-in for the v3 router) with resolved_query
+    and query_entities attached as attributes for the retriever's embed + NER step."""
+    if not syringe.clusters:
+        out = ClusterRouteDecision(cluster_ids=[], reasoning="No clusters yet.")
+        out.resolved_query = query
+        out.query_entities = []
+        return out
+
+    k = getattr(syringe.config, "k_prev_turns", 6)
+    prompt = _ROUTE_PROMPT.format(
+        clusters=_render_clusters(syringe), k=k,
+        recent=_render_recent(syringe, k), query=query,
+    )
+    # Routing also resolves the query (anaphora) — reasoning tier, matching the spike.
+    route = syringe.reasoning_llm.generate_structured(prompt, _RouteDecision, max_tokens=512)
+    valid = set(syringe.clusters)
+    cluster_ids = [cid for cid in route.cluster_ids if cid in valid]
+
+    out = ClusterRouteDecision(cluster_ids=cluster_ids, reasoning=route.reasoning or "")
+    out.resolved_query = (route.resolved_query or query).strip()
+    out.query_entities = [e.strip() for e in (route.query_entities or []) if e.strip()]
+    return out

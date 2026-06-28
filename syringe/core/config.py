@@ -10,18 +10,27 @@ class SyringeConfig:
     # Context budget
     context_budget: int = 8000
 
-    # Clustering
-    cluster_threshold: float = 0.65
-    cluster_merge_threshold: float = 0.85
+    # Clustering (v4: LLM-reasoned self-contained clusters; no merge/split/decay)
+    cluster_threshold: float = 0.65        # cosine fallback only (use_clustering ablation)
     max_clusters: int = 20
+
+    # --- Clustering v4 knobs (write: Stage A assign+resolve+NER, Stage B resummary) ---
+    k_prev_turns: int = 6                  # previous-k turns shown to Stage A / routing
+    resummary_full_interval: int = 8       # full cluster re-read every N turns (drift fight)
+    resummary_full_boundaries: tuple = (15, 30, 50)  # also full re-read at these sizes
+    cluster_scaling_prefilter: bool = False  # optional centroid pre-filter (OFF; kept for ablation)
+    # v4 read: within-cluster turn ranking
+    draw_topk_turns: int = 5               # top-k length-normalized turn sims averaged per cluster
+    ner_overlap_weight: float = 0.25       # NER-overlap bonus added to turn score
+    length_norm_cap: int = 40              # token cap for sqrt length-normalization
+    route_fallback_k: int = 2              # embedding-nearest clusters if router returns []
 
     # Reference detection
     reference_similarity_threshold: float = 0.70
     max_references: int = 10
 
-    # Maintenance
-    maintenance_interval: int = 5
-    decay_rate: float = 0.01
+    # Maintenance (v4: merge/split/decay removed; clusters are self-contained)
+    maintenance_interval: int = 5  # retained for back-compat; no maintenance pass runs
 
     # Budget allocation (should sum to <= 0.90, leaving headroom for overhead)
     budget_allocation: Dict[str, float] = field(default_factory=lambda: {
@@ -72,15 +81,8 @@ class SyringeConfig:
     retrieval_max_tokens: int = 1024   # max output tokens per cascade LLM decision
     enable_fragmenting: bool = True    # Layer 3 fragment extraction (else whole-artifact)
     fragment_max_tokens: int = 600     # cap per rendered artifact fragment
-    llm_cluster_assignment: bool = True  # write-path: LLM decides cluster join (else cosine)
-    cluster_assign_ceiling: float = 0.85  # above this → join nearest, skip LLM (clearly same topic)
-    cluster_assign_floor: float = 0.45   # below this → force new cluster, skip LLM (clearly different)
+    llm_cluster_assignment: bool = True  # write-path: v4 Stage A LLM assignment (else cosine fallback)
     completeness_check: bool = True      # final recall-safety pass: back-fill missing turns
-
-    # Re-clustering split (fires inside _maintain_clusters when a cluster grows too large)
-    split_turn_limit: int = 30          # cluster with >= this many turns triggers a split attempt
-    split_max_subgroups: int = 3        # P1 proposes at most this many sub-groups (2 or 3)
-    enable_cluster_split: bool = True   # ablation toggle: disable split entirely
 
     # Ablation toggles (all True = full system). Used for the ablation study.
     use_clustering: bool = True          # Tier 1: topical clustering

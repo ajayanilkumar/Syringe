@@ -68,12 +68,53 @@ class StubRetrievalLLM(LLMInterface):
                            for a in ids])
         if schema is ClusterAssignmentDecision:
             return self._assign_cluster_stub(prompt)
+        if schema.__name__ == "StageADecision":
+            # v4 write-path Stage A: deterministic assignment (content-word overlap),
+            # resolved_text == raw turn, entities == its content words.
+            return self._stage_a_stub(prompt, schema)
+        if schema.__name__ == "_RouteDecision":
+            # v4 read-path router: route to ALL shown clusters (recall-maximal), echo
+            # the query as resolved, extract its content words as entities.
+            ids = _CLUSTER_ID.findall(prompt)
+            qparts = prompt.split("CURRENT QUERY:")
+            qtext = (qparts[1] if len(qparts) > 1 else "").split("Instructions:")[0].strip()
+            ents = sorted({w for w in re.findall(r"[a-z]{3,}", qtext.lower())
+                           if w not in _GENERIC})
+            return schema(resolved_query=qtext.strip(), query_entities=ents,
+                          cluster_ids=ids, reasoning="stub: all")
         if schema.__name__ == "CompletenessCheck":
             # deterministic: assume the cascade's selection was complete
             return schema(complete=True, missing_turn_ids=[], reasoning="stub")
         # default: empty instance
         from .base import _empty_instance
         return _empty_instance(schema)
+
+    def _stage_a_stub(self, prompt: str, schema):
+        """v4 Stage A proxy: pick the cluster whose summary shares the most content
+        words with the CURRENT TURN (generic words excluded); else 'new'. Resolved
+        text is the raw turn; entities are its content words."""
+        parts = prompt.split("CURRENT TURN:")
+        clusters_blob = parts[0].split("PREVIOUS")[0]  # only the cluster summaries
+        # The turn is the text after the marker, up to the trailing Instructions block.
+        tail = (parts[1] if len(parts) > 1 else "")
+        turn_text = tail.split("Instructions:")[0].strip()
+
+        def content_words(text):
+            return {w for w in re.findall(r"[a-z]{3,}", text.lower())
+                    if w not in _GENERIC}
+
+        turn_words = content_words(turn_text)
+        best_id, best_overlap = None, 0
+        for line in clusters_blob.splitlines():
+            m = _CLUSTER_ID.search(line)
+            if not m:
+                continue
+            overlap = len(turn_words & content_words(line))
+            if overlap > best_overlap:
+                best_overlap, best_id = overlap, m.group(1)
+        decision = best_id if (best_id and best_overlap >= 1) else "new"
+        return schema(decision=decision, reasoning="stub",
+                      resolved_text=turn_text, entities=sorted(turn_words))
 
     def _assign_cluster_stub(self, prompt: str) -> ClusterAssignmentDecision:
         """Deterministic proxy: join the candidate cluster sharing the most

@@ -54,6 +54,9 @@ def serialize_state(sg, drop_raw: bool = False) -> Dict[str, Any]:
         turns[str(tid)] = {
             "turn_id": t.turn_id,
             "user_query": t.user_query,
+            "resolved_text": t.resolved_text,
+            "entities": t.entities,
+            "keyphrases": t.keyphrases,
             "user_query_embedding": _emb(t.user_query_embedding),
             "tool_calls": [vars(tc) for tc in t.tool_calls],
             "artifact_ids": t.artifact_ids,
@@ -122,6 +125,9 @@ def deserialize_state(cls, state, protocol, embedding_model, config, llm):
         turn = TurnNode(
             turn_id=d["turn_id"],
             user_query=d["user_query"],
+            resolved_text=d.get("resolved_text", ""),
+            entities=d.get("entities", []),
+            keyphrases=d.get("keyphrases", []),
             user_query_embedding=_arr(d.get("user_query_embedding")),
             tool_calls=[ToolCallRecord(**tc) for tc in d.get("tool_calls", [])],
             artifact_ids=d.get("artifact_ids", []),

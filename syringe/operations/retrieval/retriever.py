@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, List
 from ...schemas import Memory, MemoryItem
 from ...utils.similarity import cosine_similarity
 from ...utils.tracelog import log_step
-from .cluster_router import run_cluster_router
+from .cluster_assign_v4 import run_v4_router
 from .fragmenter import run_fragmenter
 from .turn_selector import run_turn_selector
 
@@ -50,12 +50,19 @@ class Retriever:
         # the BM25 side of the hybrid selector — so exact terms from recent context
         # (names, IDs) help lexical matching too. The LLM prompts still get the CLEAN
         # query so their reasoning isn't muddied.
-        enriched_query = self._enrich_query(query, recent_ids, syringe)
+        # Clustering v4 read-path: resolve the query + route over ALL cluster summaries
+        # (one LLM call, global view — no centroid shortlist). The router returns a
+        # self-contained resolved_query + query_entities; we embed the resolved query
+        # (enriched with recent turns) for the dense signals, and feed query_entities
+        # into the within-cluster NER-overlap ranking below.
+        route = run_v4_router(query, syringe)
+        resolved_query = getattr(route, "resolved_query", query) or query
+        query_entities = {e.lower() for e in getattr(route, "query_entities", [])}
+        enriched_query = self._enrich_query(resolved_query, recent_ids, syringe)
         q_emb = syringe.embedding_model.embed(enriched_query)
-        route = run_cluster_router(query, q_emb, syringe)
         mem.cascade_trace["cluster_router"] = route.reasoning
         log_step("cluster_router", cluster_ids=route.cluster_ids,
-                 reasoning=route.reasoning)
+                 resolved_query=resolved_query, reasoning=route.reasoning)
         if not route.cluster_ids:
             # The router declined every cluster. This is a RECALL HOLE: at higher
             # accumulation N the router sometimes rejects the correct (on-topic)
@@ -134,9 +141,7 @@ class Retriever:
             if t is None:
                 return -1.0
             emb = t.enriched_key_embedding if t.enriched_key_embedding is not None else t.user_query_embedding
-            if emb is None:
-                return 0.0
-            return float(cosine_similarity(q_emb, emb))
+            return self._v4_turn_score(t, q_emb, emb, query_entities, syringe)
 
         selected_ids = sorted(selected_ids, key=_turn_sim, reverse=True)
 
@@ -181,6 +186,27 @@ class Retriever:
                    if it.source_turn_id not in before and it.source_turn_id is not None]
         if new_ids:
             self._maybe_fragments(mem, query, new_ids, syringe)
+
+    @staticmethod
+    def _v4_turn_score(turn, q_emb, turn_emb, query_entities, syringe) -> float:
+        """Clustering v4 within-cluster turn score: length-normalized cosine + NER
+        overlap bonus. Short/elliptical turns (unreliable embeddings) are damped by a
+        sqrt length curve that saturates at length_norm_cap; turns naming the same
+        entities as the query get a bonus so entity-anchored evidence ranks first."""
+        import math
+        sim = 0.0
+        if q_emb is not None and turn_emb is not None:
+            sim = float(cosine_similarity(q_emb, turn_emb))
+        cap = getattr(syringe.config, "length_norm_cap", 40)
+        text = turn.resolved_text or turn.user_query or ""
+        tok = max(1, len(text.split()))
+        sim *= math.sqrt(min(tok, cap) / cap)
+        if query_entities:
+            overlap = query_entities & {e.lower() for e in turn.entities}
+            if overlap:
+                sim += getattr(syringe.config, "ner_overlap_weight", 0.25) * (
+                    len(overlap) / len(query_entities))
+        return sim
 
     def _nearest_clusters(self, q_emb, syringe, k: int) -> List[str]:
         """Embedding-nearest cluster ids (cosine to centroid), recall backstop for
@@ -228,7 +254,10 @@ class Retriever:
     def _turn_text(turn) -> str:
         tools = "; ".join(
             f"{tc.tool_name}({tc.result_summary or ''})" for tc in turn.tool_calls)
-        parts = [f"Turn {turn.turn_id}: {turn.user_query}"]
+        # v4: prefer the self-contained resolved_text (ellipsis/pronouns resolved) so
+        # CoN reads evidence without needing neighboring turns for context.
+        body = turn.resolved_text or turn.user_query
+        parts = [f"Turn {turn.turn_id}: {body}"]
         if tools:
             parts.append(f"tools: {tools}")
         if turn.agent_response:
