@@ -91,68 +91,142 @@ derived_from: List[str]                        # lineage edges
 
 ---
 
-## Cluster Assignment (`syringe/operations/retrieval/cluster_assign.py`)
+## Clustering v4 — LLM-Reasoned Self-Contained Clusters (CURRENT DESIGN)
 
-Three-band logic — avoids the 360→1 degeneracy caused by a purely join-biased LLM prompt:
+**Motivation.** v3's geometric criterion (cosine to a running-mean centroid) collapsed
+conversational data to 1–2 clusters. Three compounding failures: (1) regex NER emitted
+greeting noise ("Hey Mel", "Good") as entities, polluting every downstream signal;
+(2) the running-mean centroid drifts toward a generic "casual conversation" vector after
+~10 turns and stops discriminating; (3) the cluster summary fed to the assignment LLM
+becomes mega-broad ("Caroline and Melanie's supportive correspondence covering personal
+growth, family, and career"), so every new turn legitimately "joins" it.
 
-```python
-ceiling = cfg.cluster_assign_ceiling  # default 0.85
-floor   = cfg.cluster_assign_floor    # default 0.45
+The fix is to replace the **geometric** assignment criterion with a **semantic-reasoning**
+one. Embeddings are demoted to a minimal role (within-cluster turn ranking at retrieval,
+plus an optional scaling pre-filter). This is robust to the cases geometry can't handle:
+topic drift, elliptical turns ("do the same thing we did before"), and near-empty turns.
 
-if best_sim >= ceiling:
-    # clearly same topic → join nearest, skip LLM
-if best_sim < floor:
-    # clearly new topic → force new cluster, skip LLM
-# else: LLM with balanced prompt (neither join- nor spawn-biased)
+### Two paths, one shared primitive
+
+```
+new user message arrives
+   │
+   ├─► draw(query)  ──► assemble context ──► agent generates response   [READ, user waiting]
+   │
+   └─► (after the agent completes the full turn)
+         └─► inject_messages(turn) ──► Stage A + Stage B                 [WRITE, offline]
 ```
 
-Config knobs: `cluster_assign_ceiling=0.85`, `cluster_assign_floor=0.45`.
+`draw()` runs BEFORE the new turn is ingested: retrieval routes the incoming (not-yet-
+clustered) query against clusters built from prior turns. Both paths share one primitive:
+**resolve ellipsis using the previous k turns** (turn-resolution on write, query-resolution
+on read) and **route over all cluster summaries with global LLM view**.
 
-The balanced prompt (middle band) explicitly shows both options — "join X" vs "create new" — with equal weight. Old join-biased prompt caused all turns to merge; floor raised from 0.30 → 0.45 after skew observed at N6.
+### WRITE — Stage A: Assign + Resolve + NER (one LLM call / turn)
+
+Input:
+- All cluster summaries + per-cluster turn counts (scaling hook can pre-filter — see below)
+- Previous `k` turns (raw text) tagged with their cluster IDs  (`k=6`, i.e. ~3 exchanges)
+- The current turn `t_n`
+
+Output (structured `StageADecision`):
+```python
+{
+  "decision": "join <cluster_id>" | "new",
+  "reasoning": str,
+  "resolved_text": str,   # self-contained paraphrase: "do the same thing" →
+                          #   "re-ran the Q3 revenue SQL query"
+  "entities": [str],      # SOTA NER on the RESOLVED text — no greeting noise
+}
+```
+
+One call does assignment, elliptical-reference resolution, and entity extraction — each
+made accurate by the previous-k-turns context. `resolved_text` becomes the turn node's
+canonical text and what we embed; `entities` feed reference-link overlap + draw-time NER
+match. Hallucination guard: a `join <id>` to a non-existent cluster degrades to `new`.
+
+### WRITE — Stage B: Cluster resummarization (one LLM call, affected cluster only)
+
+- **Incremental** most turns: `old_summary + resolved_text → new_summary`.
+- **Periodic full re-read** every `N` turns or on crossing a size boundary (`N=8`;
+  boundaries at 15/30/50): re-read the cluster's turn nodes **compacted** (turn summaries,
+  not raw tool bodies) → rewrite the summary from scratch. This is the anti-drift correction
+  that keeps the summary from going mega-broad.
+
+### No merge / no split / no decomposition
+
+Stage A has **global cluster visibility at every step**, so clusters are self-contained by
+construction. The v3 merge loop, `_split_oversized_clusters`, and `_do_split` are removed.
+
+### Centroid — demoted
+
+The running-mean centroid is no longer used for assignment. It is retained only as the
+embed-target for the optional scaling pre-filter (below). Day-to-day clustering does not
+touch it.
+
+### Scaling hook (plumbed, OFF by default)
+
+When cluster count is small (LoCoMo scale, 2–10 clusters) Stage A and the draw router see
+**all** summaries. An embedding pre-filter — narrow to top-K clusters by summary/centroid
+similarity before the LLM call — is plumbed but disabled; enable only if measured necessary
+on large (500-turn) sessions.
+
+Config: `k_prev_turns=6`, `resummary_full_interval=8`, `cluster_scaling_prefilter=False`.
 
 ---
 
-## Re-Clustering Split (`syringe/core/graph.py`: `_split_oversized_clusters`, `_do_split`)
+## READ — `draw()` retrieval (mirrors the write path)
 
-Fires inside `_maintain_clusters` when `len(cluster.turn_ids) >= split_turn_limit` (default 30). Two phases:
+`draw(query)` fires when a new user turn arrives, BEFORE that turn is ingested. The query
+itself can be elliptical ("what about the other one?"), so retrieval reuses the resolution
+primitive.
 
-**P1 (deterministic, no LLM):** 2-means on turn embeddings (numpy, no sklearn). Produces 2–3 sub-groups with centroids and extractive summaries. Blends semantic, temporal (linked-list span), and entity signals.
+**Step 1 — Query resolution (lite LLM).** Incoming query + previous `k` turns →
+`resolved_query` + `query_entities`. Same trick as Stage A; "what about the other one?" is
+useless to embed or route raw.
 
-**P2 (one LLM call):** Pass parent cluster summary + sub-group summaries + other cluster labels. Decide for each sub-group: `keep_as_split_of_parent | merge_into_<existing> | form_new_cluster`. One call per split event, not O(k). Hallucination guard: only valid cluster ids accepted.
+**Step 2 — Cluster routing (LLM, global view).** LLM reads all cluster summaries +
+`resolved_query` → picks relevant cluster(s) with reasoning. Fallback: union of
+embedding-nearest clusters for recall if the router returns nothing.
 
-Split moves turn_ids in bulk and reuses `_merge_clusters` centroid math.
+**Step 3 — Within-cluster turn ranking.** For each routed cluster, score its turns by
+**top-k mean of length-normalized per-turn similarity** (`resolved_query` embedding vs.
+each turn's `resolved_text` embedding) **+ NER overlap** (`query_entities` vs. turn
+`entities`). Top-k-mean is drift-robust: one strongly-relevant turn surfaces the cluster,
+irrelevant turns don't dilute it. Length-normalization stops a 4-word elliptical turn from
+either dominating or tanking the score.
 
-Config: `split_turn_limit=30`, `split_max_subgroups=3`, `enable_cluster_split=True`.
+**Step 4 — Reference-link expansion.** Walk the reference graph from selected turns. This
+is what reaches turn 5 from turn 40 — the long-distance bridge Stage A never sees (it only
+reads the previous `k` turns at write time).
 
-**Why links make split safe:** even if split scatters related turns, the reference edge graph preserves cross-cluster reach. Split correctness is a ranking concern, not a recall cliff.
+**Step 5 — Assemble + CoN reading.** Existing budget assembly + Chain-of-Note layer,
+unchanged.
+
+The asymmetry between paths: ingestion has global cluster visibility and *decides
+membership*; retrieval has global cluster visibility and *selects* from existing membership
++ uses the reference graph for cross-cluster reach.
 
 ---
 
-## Metadata Extraction (`syringe/operations/metadata.py`)
+## Metadata Extraction (NER) — folded into Stage A (CURRENT)
 
-Pluggable interface:
+NER is **folded into the Stage A LLM call** (clustering v4). Since ingestion already makes
+an LLM call per turn for assignment + resolution, that same call emits `entities` extracted
+from the **resolved** text. This eliminates the regex-NER greeting noise ("Hey Mel", "Good")
+that polluted v3, and produces SOTA-quality entities with no extra model dependency and no
+extra call. Entities feed reference-link entity-overlap (write) + draw-time NER match (read).
+
+The pluggable `MetadataExtractor` interface (`RegexExtractor`, `GLiNERExtractor`) is retained
+for ablations and for the `extract_metadata=False` / no-LLM path, but the production default
+is now LLM-folded NER on resolved text.
 
 ```python
-class MetadataExtractor(ABC):
-    _override: Optional["MetadataExtractor"] = None
-
-    @classmethod
-    def override(cls, extractor): cls._override = extractor
-
-    @abstractmethod
-    def extract(self, text: str) -> Tuple[List[str], List[str]]: ...  # (entities, keyphrases)
-```
-
-**GLiNERExtractor** — default when `gliner` is installed. Zero-shot transformer NER, no per-turn LLM call, ~ms/turn on CPU. Schema-driven entity types per domain:
-```python
+# Retained for ablations / offline:
 ENTITY_TYPES_CONVERSATION   = ["person","organization","location","event","date","product"]
 ENTITY_TYPES_DATA_ANALYTICS = ["table","column","metric","variable","tool","file"]
 ENTITY_TYPES_APPWORLD       = ["app","task","user","object","action","setting"]
 ```
-
-**RegexExtractor** — fallback when `gliner` not installed. Capitalized-span heuristic. Logged warning, never crashes.
-
-Availability-gated: same pattern as baseline/embedding model plumbing.
 
 ---
 
@@ -169,7 +243,13 @@ At retrieval, `link_traversal_hops=1` expands selected turns along reference edg
 
 ---
 
-## Retrieval Cascade (`syringe/operations/retrieval/retriever.py`)
+## Retrieval Cascade (`syringe/operations/retrieval/retriever.py`) — v3, BEING SUPERSEDED
+
+> **Note:** The v4 read path (see "READ — `draw()` retrieval" above) replaces the
+> embedding-shortlist + hybrid-BM25 cascade below with LLM query-resolution → LLM global
+> routing → top-k-mean length-normalized within-cluster ranking → reference-link expansion.
+> The v3 cascade details below are retained for reference until the v4 read path lands in
+> `retriever.py`.
 
 **Layer 0 — recent seeding:** Always include last `always_include_recent_k=4` turns. No LLM gate (removed: it early-exited to recent turns when evidence was old → recall=0.00).
 

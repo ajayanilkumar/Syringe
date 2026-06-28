@@ -174,6 +174,35 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
+- **2026-06-28 (CLUSTERING v4 SPIKE — GREEN, the degeneracy is fixed at the root)** —
+  Scrapped the geometric (cosine-to-centroid) assignment and built an LLM-reasoned
+  self-contained clustering spike (`notebooks/experiments/clustering_v4_spike.py`).
+  Design in ENGINEERING.md → *Clustering v4*. Two LLM calls/turn on write:
+  Stage A (assign + resolve-ellipsis + NER, one structured call) and Stage B
+  (incremental summary + periodic full re-read). No merge / no split.
+  LIVE on the first 40 LoCoMo turns (conv-26), gemini-3.5-flash (assign) +
+  gemini-3.1-flash-lite (summary) + gemini-embedding-001:
+    v3 (old): 80 turns -> **2 clusters** (collapse; entities = "Hey Mel","Good","Those")
+    v4 (new): 40 turns -> **4 clusters**, cleanly separated:
+      c0 (24) personal-growth/counseling-career/self-care arc
+      c2 (10) ADOPTION agencies (single-parent goal)
+      c3 (5)  TRANSGENDER journey / school speaking event
+      c1 (1)  Melanie's camping aside (correctly isolated)
+  THREE WINS VISIBLE:
+  (1) NER fixed — real entities ("LGBTQ support group","adoption agencies",
+      "transgender journey","gender identity"), greeting noise gone (extracted from
+      RESOLVED text inside Stage A, no GLiNER/regex dependency).
+  (2) Ellipsis resolution works — e.g. turn 28 raw "that agency... what made you pick
+      it?" -> resolved "that ADOPTION agency... what made CAROLINE pick that adoption
+      agency?". Resolved text is now embeddable + routable (the whole point).
+  (3) Self-contained clusters held with NO merge/split logic running.
+  NUANCE: c0 still a bit broad at 24 turns (opening arc could be 2). It's a Stage-A
+  JUDGMENT call on intertwined turns, not geometric collapse — sharpen the "prefer
+  new when in doubt" prompt later. draw() read-path test (resolve query -> global LLM
+  route -> top-k-mean length-normalized + NER overlap) running next.
+  DECISION PENDING: port v4 into graph.py (replacing cluster_assign.py + merge/split)
+  vs. keep iterating in the spike first.
+
 - **2026-06-21 (THE 4 WINS WORKED — N3 collapse FIXED, full curve healthy)** — Live
   Gemini run with all 4 wins:
                 N1            N3            N6
