@@ -198,10 +198,22 @@ caching + caps + selective seeds. Fits $600 with margin.
   (3) Self-contained clusters held with NO merge/split logic running.
   NUANCE: c0 still a bit broad at 24 turns (opening arc could be 2). It's a Stage-A
   JUDGMENT call on intertwined turns, not geometric collapse — sharpen the "prefer
-  new when in doubt" prompt later. draw() read-path test (resolve query -> global LLM
-  route -> top-k-mean length-normalized + NER overlap) running next.
-  DECISION PENDING: port v4 into graph.py (replacing cluster_assign.py + merge/split)
-  vs. keep iterating in the spike first.
+  new when in doubt" prompt later.
+  draw() READ-PATH TEST (4 queries, same 40-turn state): ROUTING 4/4 correct.
+    Q "what about the adoption?" (bare elliptical) -> resolved to "status of Caroline's
+      plans to adopt as a single parent + LGBTQ-inclusive adoption agencies", routed c2,
+      top turns all on-topic. THE case v3/embeddings could never do. Standout win.
+    Q camping -> c1 (1-turn cluster) correct. Q career -> c0+c2 (entangled) ok.
+  WEAKNESS ISOLATED: within-cluster TURN ranking by raw embedding sim still hits the
+  "question embeds near the topic-echo, not the evidence statement" problem — e.g. the
+  LGBTQ-date query ranked generic "you've got guts" turns above the turn stating the
+  support-group visit. This is exactly what the CoN reading layer + reference-link
+  expansion (Step 4, STUBBED in the spike) exist to cover; real-system recall@k ~0.64
+  already runs WITH those layers. Spike isolates raw ranking and shows its ceiling.
+  DECISION: routing+resolution are the hard part and they WORK. Port v4 ingestion +
+  routing into graph.py; keep the existing CoN + link-traversal read layers (don't
+  rebuild them in the spike). Turn-ranking refinement (e.g. embed evidence-form, not
+  question-form) is a follow-up lever, not a blocker.
 
 - **2026-06-21 (THE 4 WINS WORKED — N3 collapse FIXED, full curve healthy)** — Live
   Gemini run with all 4 wins:
