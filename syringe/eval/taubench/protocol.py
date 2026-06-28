@@ -9,13 +9,19 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, Set
+from typing import Any, Dict, List, Optional, Set
 
 from ...core.types import ArtifactNode, ArtifactType, ToolCallRecord
 from ...protocols.base import Protocol
 
 _ID_RE = re.compile(r"\b[A-Z]?#?[A-Z0-9]{4,}\b")
 _KEYISH_RE = re.compile(r'"([a-z_]+)"\s*:', re.IGNORECASE)
+
+# Resource grounding: the business-entity id a tool call operates on — the stable,
+# task-unique working-context handle (order/reservation/user/payment/product). A
+# turn that re-touches the same id is re-entering that entity's thread. We ground on
+# *_id params (plus user_id) but deliberately NOT on the user_id alone path below.
+_ID_PARAM_RE = re.compile(r"(?:^|_)id$|_id$", re.IGNORECASE)
 
 
 class TauBenchProtocol(Protocol):
@@ -90,6 +96,37 @@ class TauBenchProtocol(Protocol):
             if "_" in ident:
                 ents.add(ident)
         return ents
+
+    def extract_resources(
+        self, text: str, tool_calls: "Optional[List[ToolCallRecord]]" = None,
+    ) -> List[str]:
+        """Resource grounding for the tau-bench agent: the **business-entity id** a
+        tool call operates on (``order_id``, ``reservation_id``, ``payment_method_id``,
+        ``product_id``). These are the stable working-context handles — a turn that
+        re-touches the same order after intervening user/product lookups is
+        RE-ENTERING that order's thread, so it rejoins its cluster across the gap.
+
+        We deliberately do NOT ground on ``user_id``. Within one tau task the user is
+        the session's single customer, touched by almost every step — so ``user_id`` is
+        not a *distinguishing* working context; grounding on it would merge the whole
+        task into one cluster (the same failure mode as grounding AppWorld on the shared
+        ``apis.supervisor`` scaffolding). ``user_id`` remains a per-turn ENTITY, which is
+        the right layer for it: entities inform ranking, resources define cluster identity.
+        """
+        out: List[str] = []
+        seen: Set[str] = set()
+        for tc in tool_calls or []:
+            for k, v in (getattr(tc, "parameters", None) or {}).items():
+                if k == "user_id" or not _ID_PARAM_RE.search(k):
+                    continue
+                if not isinstance(v, (str, int)):
+                    continue
+                kind = k[:-3] if k.endswith("_id") else k  # order_id -> order
+                res = f"{kind}:{str(v).lstrip('#').lower()}"
+                if res not in seen:
+                    seen.add(res)
+                    out.append(res)
+        return out
 
     def summarize_tool_call(self, tool_call: ToolCallRecord) -> str:
         params = ", ".join(f"{k}={v}" for k, v in list(tool_call.parameters.items())[:3])

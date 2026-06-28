@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, Set
+from typing import Any, Dict, List, Optional, Set
 
 from ...core.types import ArtifactNode, ArtifactType, ToolCallRecord
 from ...protocols.base import Protocol
 
 _API_CALL_RE = re.compile(r"apis\.([a-z_]+)\.([a-z_]+)\s*\(", re.IGNORECASE)
 _IDENT_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
+# Resource grounding: the task id — the stable, task-unique working-context handle
+# (tagged "[Task <id>]" on each turn of a task).
+_TASK_RE = re.compile(r"\bTask\s+([A-Za-z0-9_]+)", re.IGNORECASE)
 _KEYISH_RE = re.compile(r'"([a-z_]+)"\s*:', re.IGNORECASE)
 
 
@@ -122,6 +125,23 @@ class AppWorldProtocol(Protocol):
         for q in re.findall(r'"([^"]{2,40})"', text):
             ents.add(q.lower())
         return ents
+
+    def extract_resources(
+        self, text: str, tool_calls: "Optional[List[ToolCallRecord]]" = None,
+    ) -> List[str]:
+        """Resource grounding for the AppWorld agent: the **task id** — the stable,
+        task-unique working-context handle. A turn that resumes a task rejoins its
+        cluster across interleaving steps from other tasks. No task tag -> ``[]``.
+
+        Note: we deliberately do NOT ground on the api app namespace (``apis.spotify``).
+        AppWorld tasks lean on shared scaffolding apps (``apis.supervisor``,
+        ``apis.api_docs``) that EVERY task touches, so an ``api:<app>`` resource is not a
+        distinguishing working context — grounding on it merges boilerplate steps ACROSS
+        unrelated tasks (the inverse of the fragmentation we set out to fix). The api
+        namespace is still captured as a per-turn ENTITY (extract_entities), which is the
+        right layer for it: entities inform ranking, resources define cluster identity."""
+        m = _TASK_RE.search(text or "")
+        return [f"task:{m.group(1).lower()}"] if m else []
 
     def summarize_tool_call(self, tool_call: ToolCallRecord) -> str:
         code = tool_call.parameters.get("code", "")

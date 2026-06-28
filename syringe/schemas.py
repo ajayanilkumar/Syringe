@@ -146,6 +146,37 @@ class MemoryItem(BaseModel):
     reasoning: str = Field(default="", description="Why this piece is present.")
 
 
+class ScoredTurn(BaseModel):
+    """One ranked turn in the v4 read-path trace (production analogue of the
+    spike's draw() per-turn rows)."""
+
+    turn_id: int
+    cluster_id: Optional[str] = None
+    score: float = Field(default=0.0, description="v4 within-cluster turn score.")
+    text: str = Field(default="", description="resolved_text (or raw user_query).")
+
+
+class RouteTrace(BaseModel):
+    """Rich, structured trace of the Clustering-v4 READ path — the production
+    single-source-of-truth equivalent of the standalone spike's draw() dict.
+
+    Lets the inspector (and any debug surface) see exactly what the live cascade
+    did: how the query was resolved, which entities/clusters it routed to, and how
+    each candidate turn scored — without re-running a duplicate spike pipeline.
+    """
+
+    resolved_query: str = Field(default="")
+    query_entities: List[str] = Field(default_factory=list)
+    routed_clusters: List[str] = Field(default_factory=list)
+    routed_via: str = Field(
+        default="router",
+        description="'router' | 'embedding_fallback' | 'no_cluster'")
+    reasoning: str = Field(default="")
+    scored_turns: List[ScoredTurn] = Field(
+        default_factory=list,
+        description="Selected turns with their v4 scores, ranked best-first.")
+
+
 class Memory(BaseModel):
     """The final, reasoned, minimal context produced by the cascade.
 
@@ -158,6 +189,10 @@ class Memory(BaseModel):
     cascade_trace: Dict[str, str] = Field(
         default_factory=dict,
         description="Per-layer reasoning, for audit/debug (layer_name -> reasoning).")
+    route_trace: Optional["RouteTrace"] = Field(
+        default=None,
+        description="Structured v4 read-path trace (resolved query, routed "
+                    "clusters, per-turn scores) — uniform debug visibility.")
 
     def is_empty(self) -> bool:
         return not self.items

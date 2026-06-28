@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, List
 
-from ...schemas import Memory, MemoryItem
+from ...schemas import Memory, MemoryItem, RouteTrace, ScoredTurn
 from ...utils.similarity import cosine_similarity
 from ...utils.tracelog import log_step
 from .cluster_assign_v4 import run_v4_router
@@ -61,6 +61,15 @@ class Retriever:
         enriched_query = self._enrich_query(resolved_query, recent_ids, syringe)
         q_emb = syringe.embedding_model.embed(enriched_query)
         mem.cascade_trace["cluster_router"] = route.reasoning
+        # Uniform v4 read-path visibility: one structured trace, populated here (the
+        # single source of truth) — the production analogue of the spike's draw() dict.
+        mem.route_trace = RouteTrace(
+            resolved_query=resolved_query,
+            query_entities=list(getattr(route, "query_entities", [])),
+            routed_clusters=list(route.cluster_ids),
+            routed_via="router" if route.cluster_ids else "no_cluster",
+            reasoning=route.reasoning,
+        )
         log_step("cluster_router", cluster_ids=route.cluster_ids,
                  resolved_query=resolved_query, reasoning=route.reasoning)
         if not route.cluster_ids:
@@ -74,6 +83,8 @@ class Retriever:
                                                  k=syringe.config.cluster_router_fallback_k)
             if fb_clusters:
                 route.cluster_ids = fb_clusters
+                mem.route_trace.routed_clusters = list(fb_clusters)
+                mem.route_trace.routed_via = "embedding_fallback"
                 log_step("cluster_router_fallback", cluster_ids=fb_clusters,
                          reasoning="router returned []; embedding-nearest backstop")
             else:
@@ -144,6 +155,19 @@ class Retriever:
             return self._v4_turn_score(t, q_emb, emb, query_entities, syringe)
 
         selected_ids = sorted(selected_ids, key=_turn_sim, reverse=True)
+
+        # Record the ranked, scored turns into the read-path trace (best-first) —
+        # same per-turn rows the spike's draw() returned, now from the live cascade.
+        mem.route_trace.scored_turns = [
+            ScoredTurn(
+                turn_id=tid,
+                cluster_id=getattr(syringe.turns.get(tid), "cluster_id", None),
+                score=round(_turn_sim(tid), 4),
+                text=(syringe.turns[tid].resolved_text or syringe.turns[tid].user_query)
+                if tid in syringe.turns else "",
+            )
+            for tid in selected_ids
+        ]
 
         for tid in selected_ids:
             turn = syringe.turns.get(tid)

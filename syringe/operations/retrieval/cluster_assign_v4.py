@@ -24,7 +24,7 @@ by construction because Stage A reasons with global cluster visibility.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List
+from typing import TYPE_CHECKING, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -68,7 +68,7 @@ conversation/session. A new turn just arrived. Decide whether it JOINS one of th
 existing clusters or starts a NEW one, resolve any ellipsis/references in the turn, \
 and extract its salient entities.
 
-EXISTING CLUSTERS (summary + turn count):
+EXISTING CLUSTERS (summary + turn count; [res:...] = named resources it owns):
 {clusters}
 
 PREVIOUS {k} TURNS (most recent last; each tagged with the cluster it went to):
@@ -76,12 +76,18 @@ PREVIOUS {k} TURNS (most recent last; each tagged with the cluster it went to):
 
 CURRENT TURN:
 {turn}
+CURRENT TURN RESOURCES: {resources}
 
 Instructions:
 1. decision: return the EXACT cluster_id to join if this turn continues/extends that \
 cluster's thread, OR "new" if it introduces a meaningfully different subject. \
 Topic similarity alone is NOT enough — it must genuinely extend the thread. Prefer \
 "new" when in doubt. If there are no clusters, return "new".
+   RESOURCE CONTINUITY OVERRIDES TEMPORAL GAPS: if CURRENT TURN RESOURCES names a \
+database/table/api/file/task that an existing cluster already owns (shown as \
+[res:...]), the turn is RE-ENTERING that working context — JOIN that cluster even if \
+many unrelated turns intervened since it was last touched. Working on the same named \
+resource is the same thread; do not start a new cluster just because of the gap.
 2. resolved_text: rewrite the current turn as a SELF-CONTAINED statement. Resolve \
 pronouns, "the same thing", "that one", and elliptical references using the previous \
 turns. If the turn is already self-contained, return it largely unchanged. Never \
@@ -118,13 +124,29 @@ summary states the exact answer."""
 # Shared rendering helpers (operate on the production Syringe)
 # --------------------------------------------------------------------------- #
 
+def _cluster_resources(syringe: "Syringe", cluster) -> List[str]:
+    """Union of the named resources owned by a cluster's turns (order-preserving)."""
+    seen, out = set(), []
+    for tid in cluster.turn_ids:
+        t = syringe.turns.get(tid)
+        for r in (getattr(t, "resources", None) or []):
+            if r not in seen:
+                seen.add(r)
+                out.append(r)
+    return out
+
+
 def _render_clusters(syringe: "Syringe") -> str:
     if not syringe.clusters:
         return "(none yet)"
-    return "\n".join(
-        f"[{c.cluster_id}] (turns={len(c.turn_ids)}) {c.summary or '(no summary)'}"
-        for c in syringe.clusters.values()
-    )
+    lines = []
+    for c in syringe.clusters.values():
+        res = _cluster_resources(syringe, c)
+        res_tag = f" [res: {', '.join(res)}]" if res else ""
+        lines.append(
+            f"[{c.cluster_id}] (turns={len(c.turn_ids)}){res_tag} "
+            f"{c.summary or '(no summary)'}")
+    return "\n".join(lines)
 
 
 def _render_recent(syringe: "Syringe", k: int) -> str:
@@ -135,7 +157,9 @@ def _render_recent(syringe: "Syringe", k: int) -> str:
     for tid in ordered:
         t = syringe.turns[tid]
         text = t.resolved_text or t.user_query
-        out.append(f"  ({t.cluster_id}) {text}")
+        res = getattr(t, "resources", None) or []
+        res_tag = f" [res: {', '.join(res)}]" if res else ""
+        out.append(f"  ({t.cluster_id}){res_tag} {text}")
     return "\n".join(out)
 
 
@@ -143,14 +167,21 @@ def _render_recent(syringe: "Syringe", k: int) -> str:
 # WRITE: Stage A (assign + resolve + NER)
 # --------------------------------------------------------------------------- #
 
-def stage_a(raw_text: str, syringe: "Syringe") -> StageADecision:
+def stage_a(raw_text: str, syringe: "Syringe",
+            resources: "Optional[List[str]]" = None) -> StageADecision:
     """One structured LLM call: assignment + ellipsis-resolution + NER, all on the
     raw turn with global cluster visibility. Hallucination-guarded against unknown
-    cluster ids (forces 'new')."""
+    cluster ids (forces 'new').
+
+    ``resources`` are the named working-context handles the protocol extracted for
+    this turn (db/table/api/file/task); shown to the LLM so it can rejoin a cluster
+    that owns the same resource across an interleaving gap (resource continuity)."""
     k = getattr(syringe.config, "k_prev_turns", 6)
+    res_str = ", ".join(resources) if resources else "(none)"
     prompt = _STAGE_A_PROMPT.format(
         clusters=_render_clusters(syringe), k=k,
         recent=_render_recent(syringe, k), turn=raw_text,
+        resources=res_str,
     )
     # Stage A is reasoning-heavy ("prefer new when in doubt" discrimination) — the lite
     # summary tier collapses everything into one cluster. Use the reasoning tier (matches

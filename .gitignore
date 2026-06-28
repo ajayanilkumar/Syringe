@@ -228,4 +228,5 @@ data/
 # results/ (gitignored) — use .gitkeep to preserve dir structure
 .claude/settings.local.json
 results/
-experiments/outputs/   # AppWorld run/eval scratch outputs (regenerated)
+# AppWorld run/eval scratch outputs (regenerated)
+experiments/outputs/

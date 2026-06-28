@@ -93,6 +93,7 @@ class Syringe:
         dose.metadata["memory"] = memory
         dose.metadata["used_memory"] = memory.used_memory
         dose.metadata["cascade_trace"] = memory.cascade_trace
+        dose.metadata["route_trace"] = memory.route_trace
         if memory.is_empty():
             return dose  # nothing injected
 
@@ -223,7 +224,15 @@ class Syringe:
         # Clustering v4: Stage A — one LLM call does assignment + ellipsis-resolution
         # + NER on the raw turn with global cluster visibility. We embed the RESOLVED
         # text (self-contained) so short/elliptical turns stop polluting the geometry.
-        resolved_text, stage_a_entities, cluster_id = self._assign_cluster_v4(user_query)
+        # Resource grounding (cross-domain): named handles this turn works against
+        # (db/table/api/file/task). Lets Stage A rejoin a cluster when a turn re-enters
+        # a prior working context after an interleaving gap. Empty for conversation.
+        try:
+            resources = self.protocol.extract_resources(user_query, tool_calls) or []
+        except Exception:
+            resources = []
+        resolved_text, stage_a_entities, cluster_id = self._assign_cluster_v4(
+            user_query, resources)
         query_embedding = self.embedding_model.embed(resolved_text)
 
         artifact_ids = self._store_artifacts(turn_id, tool_calls, tool_outputs)
@@ -244,6 +253,7 @@ class Syringe:
             agent_response=agent_response,
             turn_summary=turn_summary,
             cluster_id=cluster_id,
+            resources=resources,
             token_count=count_tokens(user_query + agent_response),
         )
         turn.messages = messages  # source-of-truth exchange (None for legacy path)
@@ -459,7 +469,7 @@ class Syringe:
     # Clustering
     # ------------------------------------------------------------------ #
 
-    def _assign_cluster_v4(self, user_query: str):
+    def _assign_cluster_v4(self, user_query: str, resources: "Optional[list]" = None):
         """Clustering v4 write-path: Stage A (assign + resolve + NER) in one LLM call.
 
         Returns (resolved_text, entities, cluster_id). Robust to topic drift,
@@ -470,7 +480,7 @@ class Syringe:
         # Stage A so resolved_text/entities are populated for retrieval.
         if not self.config.use_clustering:
             from ..operations.retrieval.cluster_assign_v4 import stage_a
-            dec = stage_a(user_query, self)
+            dec = stage_a(user_query, self, resources=resources)
             if not self.clusters:
                 cid = self._create_new_cluster(user_query)
                 self.clusters[cid].label = "Session"
@@ -481,7 +491,7 @@ class Syringe:
         # v4 Stage A (the default). Cosine fallback only when LLM assignment is off.
         if self.config.llm_cluster_assignment:
             from ..operations.retrieval.cluster_assign_v4 import stage_a
-            dec = stage_a(user_query, self)
+            dec = stage_a(user_query, self, resources=resources)
             if dec.decision == "new":
                 cid = self._create_new_cluster(user_query)
             else:

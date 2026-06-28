@@ -873,3 +873,77 @@ or breaks v4 clustering quality.
 Full test suite: 138 passed (5 pre-existing failures unrelated — `syringe.eval.results`
 ModuleNotFound). Clustering/cascade/graph/appworld tests all green; `StubRetrievalLLM`
 extended to handle `StageADecision`/`_RouteDecision` so offline determinism holds.
+
+- **2026-06-28 (v4 SPIKE RETIRED — uniform read-path visibility in production)** —
+  Promoted the spike's rich `draw()` trace into the production cascade and **deleted
+  `notebooks/experiments/clustering_v4_spike.py`** to kill the duplicate logic that made
+  read-path debugging two-source. Added `RouteTrace`/`ScoredTurn` to `schemas.py`; the
+  retriever now populates `Memory.route_trace` (resolved_query, query_entities,
+  routed_clusters, routed_via, per-turn v4 scores) as the single source of truth, and
+  `graph.py` exposes it as `dose.metadata['route_trace']`. `clustering_inspector.ipynb`
+  now reads that trace off the production `sg_locomo.draw()` — no standalone `ClusteringV4`
+  re-ingest. 143 tests pass.
+
+- **2026-06-28 (v4 CLUSTERING — three-benchmark behavior characterized, live)** —
+  Ran the production v4 path through the inspector on all three benchmarks (gemini-3.5-flash
+  Stage A + 3.1-flash-lite Stage B + gemini-embedding-001). Findings:
+  - **LoCoMo, single conversation (limit=1, 40 turns):** turn 0 = `new`, turns 1–39 all
+    `cluster_0` → **1 cluster**. CORRECT: one coherent two-person life-update thread is one
+    topic. NOT a stuck classifier (see CoSQL).
+  - **LoCoMo, multi-conversation (3 convs × 25 turns, ingested contiguously):** **3 clusters,
+    exactly one per conversation** (Caroline/Melanie | Gina/Jon | Maria/John), zero
+    cross-contamination. Stage A discriminates cleanly ACROSS conversations.
+  - **AppWorld (3 Spotify tasks × 4 turns, contiguous):** **3 clusters, one per task**
+    (82e2fac_1/_2/_3). Clean. (Notebook cell was rewritten to the real `RemoteAppWorld`
+    context-manager API — the old `reset()`/`trajectory` calls were invented and errored.)
+  - **CoSQL (80 turns, 293 dev dialogues INTERLEAVED by db):** **26 clusters** —
+    OVER-FRAGMENTED. `Car_1` scattered across 9 clusters, `World_1` across 8, many
+    singletons. Contiguous same-db runs grouped fine (concert_singer=13, flight_2=6), but
+    when a db reappears LATER in the stream Stage A spawns a fresh cluster instead of
+    rejoining the existing one.
+
+  **Conclusion:** v4 clustering quality is **sensitive to arrival contiguity** and has no
+  domain-aware grouping key. When same-topic turns arrive together (LoCoMo convs, AppWorld
+  tasks) it's clean; when they interleave (CoSQL dbs) it shatters. The "prefer new" Stage A
+  prompt is right for conversation, wrong for interleaved keyed domains. Two candidate fixes
+  on the table (not yet applied): (a) strengthen Stage A rejoin across stream gaps, or
+  (b) protocol-supplied hard grouping key (CoSQL: database_id; AppWorld: task_id).
+
+- **2026-06-28 (RESOURCE GROUNDING — general fix for interleave fragmentation)** —
+  Generalized the CoSQL over-fragmentation fix into a cross-domain capability instead of
+  hardcoding the eval. Added `Protocol.extract_resources(text, tool_calls) -> List[str]`
+  (default `[]`): the named working-context handles a tool/data agent grounds itself in
+  (db ids, table names, api namespaces, file paths, task ids). Stored on `TurnNode.resources`,
+  surfaced to Stage A as `[res:...]` tags per cluster + per recent turn, with a new prompt
+  rule: **resource continuity overrides temporal gaps** — a turn re-entering a resource an
+  existing cluster owns rejoins it across any interleaving gap. `DataAnalyticsProtocol`
+  overrides it (parses `Database: <id>` marker + SQL FROM/JOIN tables, both domain-general,
+  not tied to CoSQL wording). Conversation protocols return `[]` → LoCoMo unchanged.
+  Verified offline: extraction yields `db:world_1` / `table:...`, prompt renders the tags.
+  143 tests pass. Live CoSQL re-measure pending (expect 26 → ~13 clusters, one per db).
+
+- **2026-06-28 (TAU-BENCH — resource grounding + clean clustering inspection)** —
+  Extended resource grounding to tau-bench (retail), the first time tau's clustering has
+  been characterized at all. Added `TauBenchProtocol.extract_resources`: grounds on the
+  **business-entity ids** a tool call operates on — `order_id` → `order:<id>`,
+  `reservation_id`, `payment_method_id`, `product_id` — pulled from `ToolCallRecord.parameters`.
+  Deliberately EXCLUDES `user_id`: within one tau task the user is the single session customer
+  touched by nearly every step, so it is not a *distinguishing* working context (grounding on
+  it would merge the whole task into one cluster — the same failure mode as AppWorld's shared
+  `apis.supervisor`). `user_id` stays a per-turn entity (ranking layer), not a resource
+  (identity layer). Verified offline: `[order:w1234567, payment_method:credit_card_99,
+  product:5566]` with `user_id` dropped.
+  Live run, retail tasks 0–2 (gemini-3.5-flash agent, gemini-3.5-flash reasoning /
+  gemini-3.1-flash-lite summary, live LLM user sim): task 0 → 1 clean cluster (4 turns, one
+  order-exchange thread, `order:w2378156` + two product ids); task 1 → 1 cluster; task 2 →
+  2 clusters, the split being a genuine topic shift ("I also need to…"), not fragmentation.
+  Resources populated correctly throughout; `user_id` never leaked into a resource.
+  **Characterization finding (not a bug):** at the production recency budget (4000 tok) these
+  short tasks (6–14 steps) NEVER overflow into Syringe, so clustering never runs — correct
+  behavior (don't compress what fits the window), but it means tau-bench rarely exercises the
+  cluster/memory path. To inspect clustering I forced overflow with `recent_token_budget=400`.
+  Because tau tasks are single-session (no cross-task interleaving in one graph), the
+  resource-continuity-over-gaps mechanism is populated but not stress-tested the way CoSQL's
+  interleaved databases were; it would fire if a long task re-touched an order after
+  intervening lookups. No tau-specific hardcoding — same `extract_resources` contract as
+  CoSQL/AppWorld.

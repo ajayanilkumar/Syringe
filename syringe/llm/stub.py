@@ -97,7 +97,9 @@ class StubRetrievalLLM(LLMInterface):
         clusters_blob = parts[0].split("PREVIOUS")[0]  # only the cluster summaries
         # The turn is the text after the marker, up to the trailing Instructions block.
         tail = (parts[1] if len(parts) > 1 else "")
-        turn_text = tail.split("Instructions:")[0].strip()
+        # strip the trailing Instructions block AND the CURRENT TURN RESOURCES line
+        turn_text = tail.split("Instructions:")[0]
+        turn_text = turn_text.split("CURRENT TURN RESOURCES:")[0].strip()
 
         def content_words(text):
             return {w for w in re.findall(r"[a-z]{3,}", text.lower())

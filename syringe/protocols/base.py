@@ -37,6 +37,26 @@ class Protocol(ABC):
     def summarize_tool_call(self, tool_call: ToolCallRecord) -> str:
         """Human-readable one-line summary of a tool execution."""
 
+    def extract_resources(
+        self, text: str, tool_calls: "Optional[List[ToolCallRecord]]" = None,
+    ) -> List[str]:
+        """Named working-context handles this turn operates on — the *resources*
+        a tool-calling / data agent grounds itself in: database ids, table names,
+        API namespaces (``apis.spotify``), file paths, task ids, etc.
+
+        This is the cross-domain signal that lets clustering recognise when a turn
+        RE-ENTERS a prior working context after an interleaving gap (the failure
+        mode where ``world_1`` queries scattered across many clusters because the
+        temporal gap looked like a topic break). A turn sharing a resource with an
+        existing cluster is *continuing that thread* regardless of intervening
+        turns — resource continuity overrides the gap.
+
+        Default: ``[]`` — pure-conversation domains (no named resources) are
+        unaffected and keep clustering on LLM topic reasoning alone. Tool/data
+        protocols override to surface their resource identifiers.
+        """
+        return []
+
     def detect_derivation(
         self, artifact: ArtifactNode, existing_artifacts: Dict[str, ArtifactNode],
     ) -> Optional[List[str]]:

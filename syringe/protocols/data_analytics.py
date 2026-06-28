@@ -9,6 +9,10 @@ from .base import Protocol
 
 _WORD_RE = re.compile(r"\b[a-z_][a-z0-9_]*\b")
 _QUOTED_RE = re.compile(r"""["']([^"']+)["']""")
+# Resource-grounding patterns (extract_resources): an explicit "Database: <id>"
+# schema-snippet marker, and FROM/JOIN table references in SQL.
+_DB_MARKER_RE = re.compile(r"\bDatabase:\s*([A-Za-z_][\w]*)", re.IGNORECASE)
+_SQL_TABLE_RE = re.compile(r"\b(?:FROM|JOIN)\s+([A-Za-z_][\w]*)", re.IGNORECASE)
 
 _DATA_KEYWORDS = {
     "revenue", "sales", "profit", "cost", "price", "quantity", "count",
@@ -136,6 +140,36 @@ class DataAnalyticsProtocol(Protocol):
         for q in _QUOTED_RE.findall(text):
             entities.add(q.lower())
         return entities
+
+    def extract_resources(
+        self, text: str, tool_calls: "Optional[List[ToolCallRecord]]" = None,
+    ) -> List[str]:
+        """Resource grounding for data agents: the database the turn works against
+        (primary, stable handle) plus the SQL tables it touches. A later turn hitting
+        the same database re-enters that working context and should rejoin its cluster
+        across any interleaving gap.
+
+        Domain-general (not tied to one eval's wording): we read a ``Database: <id>``
+        marker if a schema snippet provides one, and pull FROM/JOIN table names out of
+        any SQL in the turn / tool calls. No marker + no SQL → ``[]`` (no resource
+        signal, clustering falls back to topic reasoning)."""
+        res: List[str] = []
+        # Primary handle: an explicit database/schema id from a schema snippet.
+        m = _DB_MARKER_RE.search(text or "")
+        if m:
+            res.append(f"db:{m.group(1).lower()}")
+        # Secondary: SQL tables referenced (FROM/JOIN) in the turn text or tool calls.
+        sql_blobs = [text or ""]
+        for tc in (tool_calls or []):
+            q = tc.parameters.get("query") if isinstance(tc.parameters, dict) else None
+            if q:
+                sql_blobs.append(str(q))
+        for blob in sql_blobs:
+            for tbl in _SQL_TABLE_RE.findall(blob):
+                res.append(f"table:{tbl.lower()}")
+        # Dedupe, preserve order.
+        seen: Set[str] = set()
+        return [r for r in res if not (r in seen or seen.add(r))]
 
     def summarize_tool_call(self, tool_call: ToolCallRecord) -> str:
         if tool_call.tool_name in ("sql_executor", "sql_query"):
