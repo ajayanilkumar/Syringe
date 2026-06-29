@@ -45,11 +45,26 @@ class ConvContextManager:
     def reset(self) -> None:
         raise NotImplementedError
 
-    def record(self, role: str, content: str) -> None:
+    def record(self, role: str, content: str,
+               dia_id: "Optional[str]" = None, date: "Optional[str]" = None) -> None:
+        """Record one conversation turn.
+
+        ``dia_id`` is the gold evidence ref (e.g. "D1:3") and ``date`` the session's
+        absolute timestamp — optional structured metadata used for provenance-based
+        recall@k and temporal grounding. Baselines that don't need them ignore them
+        (verbatim stores recover provenance by content match); systems that paraphrase
+        (Syringe) carry them on the stored turn so recall is scored on real provenance,
+        not lossy substring matching."""
         raise NotImplementedError
 
     def context(self, query: str) -> str:
         raise NotImplementedError
+
+    def injected_provenance(self) -> "Optional[set]":
+        """dia_ids of the turns that appeared in the LAST ``context()`` call, when the
+        system can report it from its own structure (Syringe). ``None`` means 'no
+        structural provenance — score recall by content match' (verbatim baselines)."""
+        return None
 
 
 class LoggedConvContext(ConvContextManager):
@@ -66,11 +81,11 @@ class LoggedConvContext(ConvContextManager):
     def reset(self):
         self._inner.reset()
 
-    def record(self, role, content):
+    def record(self, role, content, dia_id=None, date=None):
         from ...utils.tracelog import log_method_io
         log_method_io("record", self.name, role=role,
                       content_chars=len((content or "")), content=(content or "")[:120])
-        return self._inner.record(role, content)
+        return self._inner.record(role, content, dia_id=dia_id, date=date)
 
     def context(self, query):
         from ...utils.tracelog import log_method_io
@@ -80,6 +95,9 @@ class LoggedConvContext(ConvContextManager):
                       retrieved_tokens=count_tokens(ctx or ""),
                       retrieved_preview=(ctx or "")[:200])
         return ctx
+
+    def injected_provenance(self):
+        return self._inner.injected_provenance()
 
 
 # --------------------------------------------------------------------------- #
@@ -96,7 +114,7 @@ class FullHistoryConvContext(ConvContextManager):
     def reset(self):
         self._turns: List[str] = []
 
-    def record(self, role, content):
+    def record(self, role, content, dia_id=None, date=None):
         self._turns.append(f"{role}: {content}")
 
     def context(self, query):
@@ -116,7 +134,7 @@ class RecentHistoryConvContext(ConvContextManager):
     def reset(self):
         self._turns: List[str] = []
 
-    def record(self, role, content):
+    def record(self, role, content, dia_id=None, date=None):
         self._turns.append(f"{role}: {content}")
 
     def context(self, query):
@@ -143,7 +161,7 @@ class LangMemConvContext(ConvContextManager):
         self._s = LangMemSummarizer(model_name=self._model_name, max_tokens=self._max_tokens)
         self._msgs: List[Dict[str, Any]] = []
 
-    def record(self, role, content):
+    def record(self, role, content, dia_id=None, date=None):
         self._msgs.append({"role": role, "content": content})
 
     def context(self, query):
@@ -165,7 +183,7 @@ class ReSumConvContext(ConvContextManager):
         self._turns: List[str] = []
         self._question = ""
 
-    def record(self, role, content):
+    def record(self, role, content, dia_id=None, date=None):
         self._turns.append(f"{role}: {content}")
 
     def context(self, query):
@@ -197,7 +215,7 @@ class LlamaIndexConvContext(ConvContextManager):
                                      token_limit=self._token_limit,
                                      block_mode=self._block_mode)
 
-    def record(self, role, content):
+    def record(self, role, content, dia_id=None, date=None):
         self._mem.add_turns([{"role": role, "content": content}])
 
     def context(self, query):
@@ -216,7 +234,7 @@ class Mem0ConvContext(ConvContextManager):
         from ..memory_baselines import Mem0Memory
         self._mem = Mem0Memory(llm_model=self._llm_model, top_k=self._top_k, query_mode=True)
 
-    def record(self, role, content):
+    def record(self, role, content, dia_id=None, date=None):
         self._mem.add_turns([{"role": role, "content": content}])
 
     def context(self, query):
@@ -236,7 +254,7 @@ class ZepConvContext(ConvContextManager):
         from ..memory_baselines import ZepGraphitiMemory
         self._mem = ZepGraphitiMemory(llm_model=self._llm_model, top_k=self._top_k)
 
-    def record(self, role, content):
+    def record(self, role, content, dia_id=None, date=None):
         self._mem.add_turns([{"role": role, "content": content}])
 
     def context(self, query):
@@ -259,7 +277,7 @@ class AMemConvContext(ConvContextManager):
         self._mem = AMemMemory(llm_backend=self._llm_backend,
                                llm_model=self._llm_model, top_k=self._top_k)
 
-    def record(self, role, content):
+    def record(self, role, content, dia_id=None, date=None):
         self._mem.add_turns([{"role": role, "content": content}])
 
     def context(self, query):
@@ -295,16 +313,43 @@ class SyringeConvContext(ConvContextManager):
                           embedding_model=self._embedding_model, config=cfg,
                           llm=self._llm, summary_llm=self._summary_llm,
                           reasoning_llm=self._reasoning_llm)
-    def record(self, role, content):
+        # turn_id -> dia_id, so recall@k reads REAL provenance (which evidence turns
+        # the cascade injected) instead of substring-matching paraphrased text.
+        self._turn_dia: Dict[int, str] = {}
+        self._last_provenance: Optional[set] = None
+
+    def record(self, role, content, dia_id=None, date=None):
         # Each dialogue line is its own single-message exchange. LoCoMo uses speaker
         # NAMES (Caroline/Melanie), not user/assistant pairs, so each utterance is a
         # standalone `user` message (the speaker is preserved in the content). This
         # is the message-schema path; the artifact tier stays dormant (no tool msgs).
+        # The session ``date`` rides as message metadata (event_date): the graph
+        # stores it on the TurnNode and re-renders it INLINE at draw time, so temporal
+        # answers stay grounded even after Stage A / summaries reword the turn. We do
+        # NOT bake it into ``content`` — that would pollute the embedded/summarized text.
         text = (content or "").strip()
         if not text:
             return
+        # The harness inline-stamps "[date] " on content for the verbatim baselines
+        # (no renderer). Syringe grounds via metadata + draw-time render instead, so
+        # strip the redundant prefix to keep embedded/summarized text clean.
+        if date and text.startswith(f"[{date}]"):
+            text = text[len(f"[{date}]"):].strip()
         from ...core.messages import Message
-        self.sg.inject_messages([Message(role="user", content=text)])
+        meta = {"event_date": date} if date else {}
+        turn = self.sg.inject_messages([Message(role="user", content=text, metadata=meta)])
+        if dia_id is not None and turn is not None:
+            self._turn_dia[turn.turn_id] = dia_id
 
     def context(self, query):
-        return self.sg.draw(query).to_string(view="compact")
+        dose = self.sg.draw(query)
+        # Record which gold-evidence turns this draw actually injected (real
+        # provenance), for provenance-based recall@k.
+        self._last_provenance = {
+            self._turn_dia[t] for t in getattr(dose, "referenced_turn_ids", [])
+            if t in self._turn_dia
+        }
+        return dose.to_string(view="compact")
+
+    def injected_provenance(self):
+        return self._last_provenance

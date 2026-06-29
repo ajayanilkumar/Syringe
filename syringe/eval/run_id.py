@@ -36,6 +36,37 @@ def resume_run_id(run_id: str) -> str:
     return run_id
 
 
+def latest_run_id(benchmark: str, *tags: str) -> "str | None":
+    """Return the most recent run ID whose checkpoint matches ``benchmark`` + ``tags``.
+
+    Scans ``results/<benchmark>/`` for checkpoint files ending in the same tag
+    suffix that ``ckpt_path`` would produce (dataset/mode/model), and returns the
+    newest leading timestamp, or None if no matching run exists. This lets a
+    notebook auto-resume the previous run instead of forking a fresh one and
+    orphaning earlier (e.g. baseline) results.
+    """
+    folder = os.path.join("results", benchmark)
+    if not os.path.isdir(folder):
+        return None
+    suffix = (("_" + "_".join(tags)) if tags else "") + ".jsonl"
+    ids = []
+    for fn in os.listdir(folder):
+        if fn.endswith(suffix):
+            run_id = fn[: -len(suffix)] if suffix else fn[: -len(".jsonl")]
+            if _is_timestamp_id(run_id):  # ignore stray/manual scratch checkpoints
+                ids.append(run_id)
+    return max(ids) if ids else None  # IDs are sortable UTC timestamps
+
+
+def _is_timestamp_id(run_id: str) -> bool:
+    """True iff ``run_id`` is a YYYYMMDD_HHMMSS stamp from ``new_run_id``."""
+    try:
+        datetime.strptime(run_id, "%Y%m%d_%H%M%S")
+        return True
+    except ValueError:
+        return False
+
+
 def ckpt_path(benchmark: str, run_id: str, *tags: str) -> str:
     """Return the checkpoint JSONL path for this run.
 

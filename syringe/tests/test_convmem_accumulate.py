@@ -29,11 +29,14 @@ class _RecordingCM:
     def reset(self):
         self.seen = []
 
-    def record(self, role, content):
+    def record(self, role, content, dia_id=None, date=None):
         self.seen.append(content)
 
     def context(self, query):
         return " | ".join(self.seen)
+
+    def injected_provenance(self):
+        return None
 
 
 class _FakeAgentLLM:
@@ -53,7 +56,7 @@ class _FakeJudge:
 
 def test_interleave_weaves_topics():
     a, b = _sample("A"), _sample("B")
-    woven = [c for (_r, c) in _interleave_turns([a, b])]
+    woven = [c for (_r, c, _d, _dt) in _interleave_turns([a, b])]
     # session 0 of A then session 0 of B then session 1 of A then session 1 of B
     assert woven == ["A-s0-t0", "A-s0-t1", "B-s0-t0", "B-s0-t1",
                      "A-s1-t0", "A-s1-t1", "B-s1-t0", "B-s1-t1"]
@@ -63,7 +66,7 @@ def test_interleave_weaves_topics():
 
 def test_stack_keeps_samples_contiguous():
     a, b = _sample("A"), _sample("B")
-    stacked = [c for (_r, c) in _stack_turns([a, b])]
+    stacked = [c for (_r, c, _d, _dt) in _stack_turns([a, b])]
     # all of A precedes all of B (no weaving)
     assert max(i for i, c in enumerate(stacked) if c.startswith("A")) < \
            min(i for i, c in enumerate(stacked) if c.startswith("B"))
@@ -72,7 +75,7 @@ def test_stack_keeps_samples_contiguous():
 def test_interleave_drops_empty_turns():
     s = _sample("A")
     s.sessions[0].turns.append({"role": "user", "content": "   "})
-    woven = [c for (_r, c) in _interleave_turns([s])]
+    woven = [c for (_r, c, _d, _dt) in _interleave_turns([s])]
     assert all(c.strip() for c in woven)
 
 
@@ -194,8 +197,12 @@ def test_session_date_is_stamped_into_content():
                         qa=[], source="test")
     for fn in (_interleave_turns, _stack_turns):
         turns = fn([sample])
-        assert turns and "[Session date: 8 May, 2023]" in turns[0][1]
+        # Date stamped inline on EVERY turn (selective retrieval may surface a
+        # later evidence turn without the session head) — and the dia_id/date
+        # travel alongside as the 3rd/4th tuple fields for provenance scoring.
+        assert turns and "[8 May, 2023]" in turns[0][1]
         assert "I went yesterday" in turns[0][1]
+        assert turns[0][3] == "8 May, 2023"
 
 
 def test_run_block_computes_recall_against_ingestible_evidence():
@@ -207,8 +214,10 @@ def test_run_block_computes_recall_against_ingestible_evidence():
     class FullCM:
         name = "full"
         def reset(self): self.seen = []
-        def record(self, role, content): self.seen.append(content)
+        def record(self, role, content, dia_id=None, date=None):
+            self.seen.append(content)
         def context(self, q): return " ".join(self.seen)
+        def injected_provenance(self): return None
 
     # two sessions, each with a dia_id; QA evidence points at session s1
     s0 = ConvSession(session_id="s0", timestamp="1 May 2023",

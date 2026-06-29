@@ -153,25 +153,25 @@ def run_sample(sample: ConvSample, agent_llm, judge_llm,
     from .score import score_qa, recall_at_k
 
     cm.reset()
-    # content -> dia_id, so we can tell which gold-evidence turns made it into the
-    # retrieved context (recall@k). Keyed on a distinctive content prefix.
+    # content -> dia_id substring map: the FALLBACK recall probe for verbatim baselines
+    # (they store text as-is). Systems that paraphrase (Syringe) report real provenance
+    # via injected_provenance(), bypassing this. Keyed on a distinctive content prefix.
     content_to_dia = {}
     for sess in sample.sessions:
-        # Stamp the session DATE onto its first turn: LoCoMo answers are temporal
-        # and computed from per-session timestamps; dropping them caps all conditions.
-        first = True
         date = getattr(sess, "timestamp", None)
         for turn in sess.turns:
             content = (turn.get("content") or "").strip()
             if not content:
                 continue  # never feed empty content (embedders reject it)
             dia = turn.get("dia_id")
+            # Date stamped INLINE on EVERY turn (not just the session head): LoCoMo
+            # answers are temporal and selective retrieval may surface a later evidence
+            # turn without the head, leaving "yesterday" unanchored otherwise.
+            stamped = f"[{date}] {content}" if date else content
             if dia:
-                content_to_dia[content[:60]] = dia
-            if first and date:
-                content = f"[Session date: {date}] {content}"
-            first = False
-            cm.record(turn.get("role", "user"), content)
+                content_to_dia[stamped[:60]] = dia
+            cm.record(turn.get("role", "user"), stamped,
+                      dia_id=dia, date=date)
 
     results: List[ConvQAResult] = []
     for qa in sample.qa:

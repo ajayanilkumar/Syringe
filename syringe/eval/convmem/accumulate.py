@@ -69,21 +69,28 @@ def _interleave_turns(samples: List[ConvSample]) -> List[tuple]:
 
 
 def _session_turns_with_date(sess) -> List[tuple]:
-    """(role, content) turns for a session, with the session DATE stamped onto its
-    first turn. LoCoMo answers are heavily TEMPORAL ("when did X happen?") and the
-    gold dates are computed from the per-session timestamp (e.g. turn says
-    "yesterday", session is "8 May 2023" -> answer "7 May 2023"). The session date
-    is structured metadata that the old record(role, content) path dropped, capping
-    EVERY condition. Stamping it into content lets the model actually answer "when".
+    """``(role, content, dia_id, date)`` turns for a session.
+
+    LoCoMo answers are heavily TEMPORAL ("when did X happen?") and the gold dates are
+    computed from the per-session timestamp (turn says "yesterday", session is
+    "8 May 2023" -> answer "7 May 2023"). Crucially the date must ride on EVERY turn,
+    not just the session's first: selective retrieval may surface a later evidence turn
+    WITHOUT the session head, so a head-only stamp leaves "yesterday" unanchored. We
+    therefore return the raw content plus the date as structured fields; the recorder
+    decides how to render it (Syringe stamps each retained turn; verbatim baselines
+    stamp inline). ``dia_id`` is the gold evidence ref, carried for provenance recall.
     """
     date = getattr(sess, "timestamp", None)
-    turns = [(t.get("role", "user"), (t.get("content") or "").strip())
-             for t in sess.turns]
-    turns = [(r, c) for (r, c) in turns if c]
-    if turns and date:
-        r0, c0 = turns[0]
-        turns[0] = (r0, f"[Session date: {date}] {c0}")
-    return turns
+    out = []
+    for t in sess.turns:
+        c = (t.get("content") or "").strip()
+        if not c:
+            continue
+        # Date stamped INLINE on every turn's content so it travels with the turn
+        # through any store/retrieve/summarize path uniformly across all conditions.
+        stamped = f"[{date}] {c}" if date else c
+        out.append((t.get("role", "user"), stamped, t.get("dia_id"), date))
+    return out
 
 
 def _truncate_sample(s: ConvSample, max_turns: int) -> ConvSample:
@@ -146,8 +153,8 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
         cap_samples = [_truncate_sample(s, max_turns) for s in samples]
     turns = (_interleave_turns(cap_samples) if mode == "interleave"
              else _stack_turns(cap_samples))
-    for role, content in turns:
-        cm.record(role, content)
+    for role, content, dia_id, date in turns:
+        cm.record(role, content, dia_id=dia_id, date=date)
 
     # content prefix -> evidence id (dia_id), so recall@k can tell which gold
     # evidence turns/sessions made it into the retrieved context. Built from the
@@ -194,7 +201,15 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
         # recall@k (Axis 2, memory quality): which gold-evidence turns/sessions'
         # content made it into the retrieved context? None when no gold evidence
         # (e.g. adversarial) so it doesn't dilute the average.
-        retrieved_dia = [dia for pref, dia in content_to_dia.items() if pref in ctx]
+        # recall@k provenance: prefer the system's OWN report of which evidence turns
+        # it injected (Syringe maps injected turn_ids -> dia_id). This is exact and
+        # paraphrase-proof. Verbatim baselines return None here, so we fall back to the
+        # content-substring probe (correct for them since they store text verbatim).
+        prov = cm.injected_provenance()
+        if prov is not None:
+            retrieved_dia = [d for d in prov if d]
+        else:
+            retrieved_dia = [dia for pref, dia in content_to_dia.items() if pref in ctx]
         # fair denominator: only evidence that survived truncation (was ingestible)
         gold_ev = getattr(qa, "evidence", None)
         gold_ingestible = [g for g in (gold_ev or []) if g in ingested_dia]

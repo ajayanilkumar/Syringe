@@ -97,6 +97,15 @@ class Syringe:
         if memory.is_empty():
             return dose  # nothing injected
 
+        def _dated(content: str, turn_id) -> str:
+            """Prefix the turn's narrative date (if known) so temporal answers stay
+            grounded — the renderer owns this anchor, not the paraphrasing summarizer."""
+            t = self.turns.get(turn_id) if turn_id is not None else None
+            d = getattr(t, "event_date", None) if t is not None else None
+            if d and not content.lstrip().startswith(f"[{d}]"):
+                return f"[{d}] {content}"
+            return content
+
         turn_lines, artifact_blocks, recent_lines = [], [], []
         for item in memory.items:
             if item.kind == "artifact_fragment":
@@ -106,11 +115,11 @@ class Syringe:
                 if item.source_turn_id is not None:
                     dose.referenced_artifact_ids.append(item.source_artifact_id)
             elif item.kind == "recent":
-                recent_lines.append(item.content)
+                recent_lines.append(_dated(item.content, item.source_turn_id))
                 if item.source_turn_id is not None:
                     dose.referenced_turn_ids.append(item.source_turn_id)
             else:  # "turn"
-                turn_lines.append(item.content)
+                turn_lines.append(_dated(item.content, item.source_turn_id))
                 if item.source_turn_id is not None:
                     dose.referenced_turn_ids.append(item.source_turn_id)
 
@@ -257,6 +266,16 @@ class Syringe:
             token_count=count_tokens(user_query + agent_response),
         )
         turn.messages = messages  # source-of-truth exchange (None for legacy path)
+        # Event/narrative date: read from the first message's metadata when supplied
+        # (e.g. LoCoMo session timestamp). Rendered inline at draw time so temporal
+        # questions stay grounded regardless of how Stage A / summaries reword the turn.
+        if messages:
+            for _m in messages:
+                _meta = getattr(_m, "metadata", None) or {}
+                _d = _meta.get("event_date")
+                if _d:
+                    turn.event_date = _d
+                    break
 
         # Per-turn metadata (Win 3): v4 folds NER into Stage A — entities come from the
         # LLM on RESOLVED text (no regex greeting noise like "Hey Mel"/"Good"). We still

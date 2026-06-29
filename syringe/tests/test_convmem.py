@@ -164,6 +164,54 @@ def test_syringe_conv_context_record_path_works():
     assert isinstance(ctx, str) and ctx.strip() != ""
 
 
+def test_syringe_conv_context_reports_provenance_by_dia_id():
+    """recall@k fix: SyringeConvContext rewrites turn text (Stage A / summaries), so
+    substring-matching gold content against the paraphrased context structurally
+    scores ~0. Instead it threads each turn's dia_id and reports, from the drawn
+    Dose's referenced_turn_ids, which gold-evidence turns were actually injected."""
+    from syringe.eval.convmem.agent import SyringeConvContext
+    from syringe.embeddings import HashingEmbeddingModel
+    from syringe.llm import StubRetrievalLLM
+    from syringe.core.config import SyringeConfig
+    cm = SyringeConvContext(HashingEmbeddingModel(dim=128),
+                            SyringeConfig(generate_summaries=False),
+                            summary_llm=StubRetrievalLLM(), reasoning_llm=StubRetrievalLLM())
+    cm.reset()
+    # before any draw, provenance is an empty set (not None — Syringe CAN report it)
+    cm.record("user", "Caroline went to a support group", dia_id="D1:3")
+    cm.record("user", "Melanie painted a sunrise", dia_id="D1:7")
+    cm.context("What did Caroline do?")
+    prov = cm.injected_provenance()
+    assert prov is not None                      # Syringe reports structural provenance
+    assert prov <= {"D1:3", "D1:7"}              # only ingested dia_ids ever surface
+    assert prov                                  # at least one evidence turn was injected
+
+
+def test_syringe_renders_event_date_inline_and_keeps_embedded_text_clean():
+    """Temporal grounding (structural fix): the session date rides as message
+    metadata, is stored on the TurnNode, and is re-rendered INLINE at draw time —
+    so 'yesterday' gets an absolute anchor even though Stage A / summaries never
+    see the date. The embedded/resolved text must stay clean (no [date] prefix),
+    or it would pollute the geometry the cascade retrieves on."""
+    from syringe.eval.convmem.agent import SyringeConvContext
+    from syringe.embeddings import HashingEmbeddingModel
+    from syringe.llm import StubRetrievalLLM
+    from syringe.core.config import SyringeConfig
+    cm = SyringeConvContext(HashingEmbeddingModel(dim=128),
+                            SyringeConfig(generate_summaries=False),
+                            summary_llm=StubRetrievalLLM(), reasoning_llm=StubRetrievalLLM())
+    cm.reset()
+    # harness inline-stamps "[date] " AND passes date= ; Syringe must dedupe.
+    cm.record("user", "[7 May 2023] Caroline went to a support group yesterday",
+              dia_id="D1:3", date="7 May 2023")
+    ctx = cm.context("When did Caroline go to the support group?")
+    assert "[7 May 2023]" in ctx                 # date rendered inline at draw time
+    turn = next(iter(cm.sg.turns.values()))
+    assert turn.event_date == "7 May 2023"       # stored on the TurnNode
+    # embedded/summarized surface is clean — the bracket was stripped before ingest
+    assert not turn.resolved_text.lstrip().startswith("[")
+
+
 # --- LoCoMo metric fixes: F1 partial-match, adversarial, recall@k, categories ---
 
 def test_locomo_category_names_and_adversarial():

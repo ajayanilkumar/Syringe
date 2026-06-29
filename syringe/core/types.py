@@ -121,6 +121,12 @@ class TurnNode:
     resources: List[str] = field(default_factory=list)
     enriched_key_embedding: Optional[np.ndarray] = None        # embed(turn + facts + entities)
     created_at: datetime = field(default_factory=datetime.now)
+    # Narrative/event date of the turn's CONTENT (e.g. the LoCoMo session date
+    # "8 May 2023"), distinct from created_at (ingest wall-clock). Supplied at
+    # ingest via the message metadata. Rendered inline at draw time so temporal
+    # answers stay grounded even when the summarizer paraphrases away relative
+    # references ("yesterday") — the renderer, not the LLM, owns this anchor.
+    event_date: Optional[str] = None
     token_count: int = 0
     # The source-of-truth exchange (list[Message]) when ingested via the message
     # path; None for the legacy positional inject(). The derived fields above
