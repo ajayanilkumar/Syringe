@@ -88,6 +88,29 @@ Question: Did Lisa visit Japan?
 [Note 1]: Lisa planned a future trip to Japan — not yet taken.
 [Note 2]: Saving money for the trip — still future.
 ANSWER: [abstain]
+
+Example F (temporal — GROUND a relative reference to the passage's [date] tag):
+Passage 1: "[7 May 2023] Caroline: I went to a support group yesterday."
+Question: When did Caroline go to the support group?
+[Note 1]: The turn is dated 7 May 2023. When the event is described relative to
+that turn ("yesterday"/"last week"), answer with the turn's own [date] as the
+absolute anchor. Give the absolute date; never answer "yesterday".
+ANSWER: 7 May 2023
+
+Example G (be TERSE — give only the asked-for fact, no restating the question):
+Passage 1: "Marcus said he adopted a rescue greyhound named Pixel in the spring."
+Question: What is the name of Marcus's dog?
+[Note 1]: The dog's name is Pixel.
+[Note 2]: (no other passage)
+ANSWER: Pixel
+
+Example H (aggregation — gather ALL matching items into a short list):
+Passage 1: "Nadia said she finished reading 'Dune' last month."
+Passage 2: "Nadia mentioned she's now halfway through 'Project Hail Mary'."
+Question: What books has Nadia read or been reading?
+[Note 1]: 'Dune' — finished.
+[Note 2]: 'Project Hail Mary' — in progress.
+ANSWER: "Dune", "Project Hail Mary"
 ---
 
 Notes and answer:"""
