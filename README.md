@@ -123,6 +123,46 @@ return a valid (possibly empty) `Dose` even if the retrieval cascade itself
 raises. See [ENGINEERING.md](ENGINEERING.md#observability--ids-syringeobservability)
 for the full design.
 
+## Persistence & scaling (`syringe.storage`)
+
+By default Syringe keeps a session entirely in one process's memory. For
+production — durable sessions, a shared store across app replicas, artifacts too
+big for RAM — `syringe.storage` provides pluggable, **async** persistence
+adapters that you scale on your own infra. Three interfaces, split by access
+pattern, each with an in-memory default and real backends:
+
+| Interface | What it stores | Backends |
+|---|---|---|
+| `GraphStore` | turns / artifacts / clusters / edges (keyed by `session_id`) | in-memory · **Postgres** (`asyncpg`) · **Redis** (hot cache w/ TTL) |
+| `VectorIndex` | turn / cluster embeddings for kNN | in-memory (brute-force cosine) · **pgvector** |
+| `BlobStore` | large artifact payloads (`raw_content` offload) | in-memory · local filesystem · **S3** (S3/MinIO/R2) |
+
+```python
+from syringe.storage import PostgresGraphStore, RedisGraphStore
+from syringe.storage.postgres import PgVectorIndex
+from syringe.storage.blob import S3BlobStore
+
+pg = PostgresGraphStore(dsn="postgresql://user:pass@host/db")
+await pg.ensure_schema()                       # idempotent DDL
+await pg.put_turn(turn_record)                 # durable, session-scoped
+
+idx = PgVectorIndex(dsn="postgresql://user:pass@host/db")
+await idx.ensure_schema(dim=3072)              # match your embedding model
+hits = await idx.query(session_id, query_vec, top_k=5)
+```
+
+Mix backends freely (Postgres for turns + pgvector for embeddings + S3 for
+blobs; or Redis fronting Postgres for the active session) — everything is keyed
+by `session_id`, the single tenant/partition key. Heavy backends are lazily
+imported, so `import syringe.storage` never requires `asyncpg`/`redis`/
+`aioboto3`/`pgvector` unless you use them.
+
+This layer is **standalone today** — it's not yet wired into `SessionGraph`
+(which still uses in-memory dicts); it's the foundation for that integration.
+See [ENGINEERING.md](ENGINEERING.md#storage-adapters-syringestorage) for the
+architecture, the record schema (which also fixes two silent gaps in the legacy
+serializer), and testing approach.
+
 ## Modularity & providers
 
 Providers are pluggable behind small interfaces. Gemini is first-class; OpenAI

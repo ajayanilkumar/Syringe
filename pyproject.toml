@@ -24,9 +24,27 @@ tokens = ["tiktoken>=0.5"]
 viz = ["networkx>=3.0"]
 local = ["sentence-transformers>=2.2"]
 eval = ["pandas>=2.0"]
+# Storage adapters (syringe.storage) — each backend is independently optional.
+postgres = ["asyncpg>=0.29", "pgvector>=0.3"]   # PostgresGraphStore + PgVectorIndex
+redis = ["redis>=5.0"]                             # RedisGraphStore
+s3 = ["aioboto3>=12.0"]                            # S3BlobStore
+storage = [                                        # all storage backends at once
+    "asyncpg>=0.29",
+    "pgvector>=0.3",
+    "redis>=5.0",
+    "aioboto3>=12.0",
+]
 dev = [
     "pytest>=7.0",
+    "pytest-asyncio>=0.23",
     "pandas>=2.0",
+    # storage integration tests: real Postgres/Redis via testcontainers, S3 via moto
+    "asyncpg>=0.29",
+    "pgvector>=0.3",
+    "redis>=5.0",
+    "aioboto3>=12.0",
+    "testcontainers>=4.0",
+    "moto[s3]>=5.0",
 ]
 all = [
     "google-genai>=0.3.0",
@@ -34,6 +52,10 @@ all = [
     "tiktoken>=0.5",
     "networkx>=3.0",
     "sentence-transformers>=2.2",
+    "asyncpg>=0.29",
+    "pgvector>=0.3",
+    "redis>=5.0",
+    "aioboto3>=12.0",
 ]
 
 [tool.setuptools.packages.find]

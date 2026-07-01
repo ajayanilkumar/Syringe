@@ -463,6 +463,77 @@ exception type/message) and the fallback is returned. Applied at:
 
 ---
 
+## Storage Adapters (`syringe/storage/`)
+
+A pluggable persistence layer for taking Syringe from "everything in one Python
+process's memory" to production infrastructure (Postgres/Redis/S3/pgvector).
+
+**Status: standalone, not yet wired into `SessionGraph`.** `SessionGraph` still
+keeps `turns`/`artifacts`/`clusters`/`edges` in plain in-memory dicts exactly as
+before — this module is a new, independently-usable capability sitting alongside
+the current engine, and the basis for wiring real persistence into `SessionGraph`
+in a later pass. Nothing in `core/` imports it today.
+
+**Three interfaces, split by access pattern** (not one monolithic "storage
+adapter"), mirroring the existing `EmbeddingModel`/`LLMInterface` convention —
+small async ABC, injected explicitly, offline in-memory default:
+
+| Interface | Responsibility | Backends |
+|---|---|---|
+| `GraphStore` | turns/artifacts/clusters/edges CRUD, keyed by `session_id` | `InMemoryGraphStore` (default) · `PostgresGraphStore` (durable) · `RedisGraphStore` (hot cache, TTL) |
+| `VectorIndex` | kNN over turn/cluster embeddings, keyed by `session_id` | `InMemoryVectorIndex` (brute-force cosine) · `PgVectorIndex` (pgvector) |
+| `BlobStore` | large/arbitrary artifact `raw_content` offload | `InMemoryBlobStore` · `LocalBlobStore` (filesystem) · `S3BlobStore` (S3/MinIO/R2) |
+
+They compose freely as long as everything is keyed by the same `session_id`
+(e.g. Postgres for turns + pgvector for embeddings + S3 for blobs; or Redis
+fronting Postgres for the active session). `session_id` (already on
+`SessionGraph` from the observability layer) is the sole tenant/partition key —
+every read/write filters by it; no adapter introduces a global namespace.
+
+**Async-first.** All methods are `async` (asyncpg / redis.asyncio / aioboto3),
+because production AI apps embedding Syringe are overwhelmingly async
+(FastAPI, etc.). Heavy backends are lazily imported via module `__getattr__`,
+so `import syringe.storage` never requires asyncpg/redis/aioboto3/pgvector to be
+installed — same convention as `syringe.llm`.
+
+**Records ≠ core dataclasses** (`syringe/storage/records.py`). The persisted
+shapes (`TurnRecord`, `ArtifactRecord`, `ClusterRecord`, `EdgeRecord`) are
+normalized, wire-safe versions of the in-memory dataclasses: embeddings as
+`List[float]`, foreign keys as plain str/int, no live numpy arrays or arbitrary
+objects. **This also fixes two real gaps in the legacy
+`syringe/utils/serialization.py` snapshot format**, which silently drops
+`TurnNode.enriched_key_embedding` (the embedding retrieval actually *prefers*)
+and `TurnNode.messages` (the source-of-truth exchange) — both are first-class
+fields on `TurnRecord`, so no adapter can reintroduce that loss. `ArtifactRecord`
+deliberately omits `raw_content`: it carries `blob_ref` (opaque BlobStore key) +
+the always-inline `compact_repr`, formalizing the hot/cold split already implicit
+in `ArtifactNode` (compact_repr read every draw; raw_content read rarely).
+
+**Backends of note:**
+- `PostgresGraphStore` — raw `asyncpg` (no ORM), one table per tier, JSONB for
+  list/dict fields, `DOUBLE PRECISION[]` for embeddings, upsert via
+  `ON CONFLICT`. `await ensure_schema()` applies `schema.sql` idempotently.
+- `PgVectorIndex` — cosine kNN via pgvector's `<=>` operator (reports
+  `1 - distance` as similarity), HNSW index when available. **Ordering
+  gotcha handled:** the `vector` type codec can only be registered *after*
+  `CREATE EXTENSION vector`, so the extension is created on a raw connection
+  before the codec-enabled pool is built. `ensure_schema(dim=...)` needs the
+  embedding dimension (pgvector columns are fixed-width; Syringe itself does not
+  pin a dimension, so match your `EmbeddingModel`).
+- `RedisGraphStore` — keys namespaced `syringe:{session_id}:...` so
+  `delete_session` is a single `SCAN`+`DEL` sweep; optional sliding `ttl_seconds`
+  so idle sessions expire on their own (intended as a hot cache in front of a
+  durable Postgres store; durability lives in Postgres, Redis is disposable).
+
+**Testing.** `syringe/tests/storage/` defines ONE shared `GraphStore` contract
+(`graph_store_contract.py`) run against every backend, so in-memory / Postgres /
+Redis are proven to implement the *same* semantics, not just their own. Real
+Postgres/Redis are exercised via `testcontainers` (spun up per session) and
+skipped — never mocked — when Docker is unavailable; S3 is tested against a real
+`moto` server. A green run therefore means real I/O was verified.
+
+---
+
 ## Config Reference (`syringe/core/config.py`, `SyringeConfig`)
 
 ```python
