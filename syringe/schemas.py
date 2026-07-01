@@ -9,7 +9,7 @@ Gemini structured-output helper builds its response schema from them.
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -196,3 +196,50 @@ class Memory(BaseModel):
 
     def is_empty(self) -> bool:
         return not self.items
+
+
+# --------------------------------------------------------------------------- #
+# draw() projections (spec: sub-methods that re-shape one retrieved Memory)
+#
+# All three start from the SAME cascade Memory (one retrieval) and differ only
+# in how they render it — a user-only history, a plain-text summary, or an
+# OpenAI-style role transcript. Pydantic output everywhere so downstream agents
+# get a typed surface.
+# --------------------------------------------------------------------------- #
+class UserQueryItem(BaseModel):
+    """One past user ask, resolved back to its source turn."""
+
+    turn_id: int
+    event_date: Optional[str] = None
+    text: str = Field(..., description="The user's utterance (verbatim, no assistant/tool).")
+
+
+class UserHistory(BaseModel):
+    """draw_user_history() output: purely past USER queries + an LLM-reconstructed
+    rephrase of what the user has been exploring. No assistant/tool content."""
+
+    queries: List[UserQueryItem] = Field(default_factory=list)
+    summary: str = Field(default="", description="Rephrased/condensed user-intent history.")
+
+
+class DrawSummary(BaseModel):
+    """draw_summary() output: one plain-text summary compressing all three layers
+    (user + assistant + tool). Thin wrapper keeps provenance alongside the prose."""
+
+    text: str = Field(default="", description="Plain-text summary of the drawn memory.")
+    covered_turn_ids: List[int] = Field(default_factory=list)
+
+
+class RoleMessage(BaseModel):
+    """One OpenAI-style message in a reconstructed transcript."""
+
+    role: Literal["user", "assistant", "tool"]
+    content: str
+    source_turn_id: Optional[int] = None
+
+
+class RoleTranscript(BaseModel):
+    """draw_roles() output: faithful OpenAI-role reconstruction of the drawn memory
+    (no condensation) — user asked / assistant output / tool output, in order."""
+
+    messages: List[RoleMessage] = Field(default_factory=list)

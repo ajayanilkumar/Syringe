@@ -83,8 +83,12 @@ class Syringe:
         v3: runs the hierarchical LLM retrieval cascade and renders the resulting
         ``Memory`` into a ``Dose``. A self-contained turn yields an empty Dose
         (zero injected memory)."""
-        memory = self.retriever.retrieve(user_query, self)
-        return self._memory_to_dose(memory)
+        return self._memory_to_dose(self._draw_memory(user_query))
+
+    def _draw_memory(self, user_query: str):
+        """Run the retrieval cascade once. Shared by draw() and every draw_*
+        projection so a single retrieval yields multiple renderings."""
+        return self.retriever.retrieve(user_query, self)
 
     def _memory_to_dose(self, memory) -> Dose:
         """Render a cascade Memory into the stable Dose surface."""
@@ -135,6 +139,138 @@ class Syringe:
         dose.referenced_turn_ids = list(dict.fromkeys(dose.referenced_turn_ids))
         dose.referenced_artifact_ids = list(dict.fromkeys(dose.referenced_artifact_ids))
         return dose
+
+    # ------------------------------------------------------------------ #
+    # draw() projections: one retrieved Memory, re-shaped three ways.
+    # ------------------------------------------------------------------ #
+    def _referenced_turn_ids(self, memory) -> List[int]:
+        """Ordered, de-duplicated source turn ids backing a Memory (turns first,
+        then recent), skipping artifact fragments and unknown ids."""
+        ids: List[int] = []
+        for item in memory.items:
+            if item.kind == "artifact_fragment":
+                continue
+            tid = item.source_turn_id
+            if tid is not None and tid in self.turns:
+                ids.append(tid)
+        return list(dict.fromkeys(ids))
+
+    def draw_user_history(self, user_query: str):
+        """Projection 1 — purely past USER queries, LLM-reconstructed.
+
+        Pulls the verbatim user utterance from each referenced turn (never any
+        assistant/tool text), then asks the LLM to reconstruct a condensed,
+        rephrased history of what the user has been exploring."""
+        from ..schemas import UserHistory, UserQueryItem
+
+        memory = self._draw_memory(user_query)
+        queries: List[UserQueryItem] = []
+        for tid in self._referenced_turn_ids(memory):
+            turn = self.turns.get(tid)
+            if turn is None:
+                continue
+            text = self._user_text(turn)
+            if not text:
+                continue
+            queries.append(UserQueryItem(
+                turn_id=tid, event_date=turn.event_date, text=text))
+
+        if not queries:
+            return UserHistory(queries=[], summary="")
+
+        joined = "\n".join(
+            f"- [{q.event_date}] {q.text}" if q.event_date else f"- {q.text}"
+            for q in queries)
+        prompt = (
+            "Below are a user's past questions/utterances, oldest first. Write a "
+            "concise reconstruction of what this user has been asking about and "
+            "exploring — a rephrased history of their intent. Do NOT invent facts "
+            "or mention any assistant answers; only the user's side.\n\n"
+            f"{joined}"
+        )
+        try:
+            result = self.llm.generate_structured(prompt, UserHistory, max_tokens=512)
+            # Trust the model's prose summary, but keep OUR grounded query list
+            # (the model must not drop/rewrite provenance).
+            result.queries = queries
+            return result
+        except Exception:
+            # Deterministic fallback so the method never fails hard offline.
+            return UserHistory(queries=queries,
+                               summary=" ".join(q.text for q in queries))
+
+    def draw_summary(self, user_query: str):
+        """Projection 2 — one plain-text summary compressing all three layers
+        (user + assistant + tool) of the drawn memory."""
+        from ..schemas import DrawSummary
+
+        memory = self._draw_memory(user_query)
+        dose = self._memory_to_dose(memory)
+        covered = list(dose.referenced_turn_ids)
+        body = dose.to_string(view="chat").strip()
+        if not body:
+            return DrawSummary(text="", covered_turn_ids=[])
+        prompt = (
+            "Summarize the following assembled memory into a single concise "
+            "plain-text paragraph. Cover the user's asks, the assistant's answers, "
+            "and any tool outputs — only what matters for continuity.\n\n"
+            f"{body}"
+        )
+        try:
+            text = self.llm.generate(prompt, max_tokens=384).strip()
+        except Exception:
+            text = body
+        return DrawSummary(text=text, covered_turn_ids=covered)
+
+    def draw_roles(self, user_query: str):
+        """Projection 3 — faithful OpenAI-role reconstruction (NO condensation).
+
+        Reconstructs the drawn memory as user/assistant/tool messages, preferring
+        the source-of-truth Message list on each turn and falling back to the
+        derived fields for legacy positional injects."""
+        from ..schemas import RoleMessage, RoleTranscript
+
+        memory = self._draw_memory(user_query)
+        msgs: List[RoleMessage] = []
+        for tid in self._referenced_turn_ids(memory):
+            turn = self.turns.get(tid)
+            if turn is None:
+                continue
+            if turn.messages:
+                for m in turn.messages:
+                    role = getattr(m, "role", "user")
+                    if role == "system":
+                        continue  # session metadata, not exchange content
+                    content = (getattr(m, "content", "") or "").strip()
+                    if not content:
+                        continue
+                    msgs.append(RoleMessage(role=role, content=content,
+                                            source_turn_id=tid))
+            else:
+                # Legacy positional inject(): rebuild from derived fields.
+                uq = (turn.user_query or "").strip()
+                if uq:
+                    msgs.append(RoleMessage(role="user", content=uq, source_turn_id=tid))
+                for tc in turn.tool_calls:
+                    out = (tc.result_summary or "").strip()
+                    if out:
+                        msgs.append(RoleMessage(role="tool", content=out, source_turn_id=tid))
+                resp = (turn.agent_response or "").strip()
+                if resp:
+                    msgs.append(RoleMessage(role="assistant", content=resp, source_turn_id=tid))
+        return RoleTranscript(messages=msgs)
+
+    @staticmethod
+    def _user_text(turn) -> str:
+        """The user's verbatim utterance for a turn (Message path preferred,
+        derived user_query as fallback). Never assistant/tool content."""
+        if turn.messages:
+            for m in turn.messages:
+                if getattr(m, "role", None) == "user":
+                    c = (getattr(m, "content", "") or "").strip()
+                    if c:
+                        return c
+        return (turn.user_query or "").strip()
 
     def inject(
         self,
