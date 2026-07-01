@@ -131,26 +131,31 @@ def run_appworld_checkpointed(checkpoint, conditions: dict, task_ids: List[str],
             if checkpoint.is_done(cond_name, tid):
                 done_count += 1
                 continue
-            try:
-                cm = factory()
-                tgc, trace = run_task(tid, llm, cm,
-                                      experiment_name=f"{experiment_name}_{cond_name}",
-                                      max_steps=max_steps, server_url=server_url)
-                toks = [s.prompt_tokens for s in trace.steps]
-                # did the agent SUBMIT an answer via complete_task(answer=)?
-                submitted = any("complete_task" in s.code and "answer" in s.code
-                                for s in trace.steps)
-                rec = CheckpointRecord(
-                    condition=cond_name, task_id=tid,
-                    metrics={"reward": tgc, "tgc": tgc, "steps": len(trace.steps),
-                             "answer_submitted": submitted,
-                             "avg_prompt_tokens": _mean(toks) if toks else float("nan")},
-                    error=trace.error,
-                )
-            except Exception as e:  # never lose the run on one bad task
-                rec = CheckpointRecord(condition=cond_name, task_id=tid,
-                                       metrics={"reward": 0.0, "tgc": 0.0, "steps": 0},
-                                       error=f"runner exception: {e}"[:200])
+            from ...observability import span
+            with span("eval.appworld.task", condition=cond_name, task_id=tid) as _sp:
+                try:
+                    cm = factory()
+                    tgc, trace = run_task(tid, llm, cm,
+                                          experiment_name=f"{experiment_name}_{cond_name}",
+                                          max_steps=max_steps, server_url=server_url)
+                    toks = [s.prompt_tokens for s in trace.steps]
+                    # did the agent SUBMIT an answer via complete_task(answer=)?
+                    submitted = any("complete_task" in s.code and "answer" in s.code
+                                    for s in trace.steps)
+                    rec = CheckpointRecord(
+                        condition=cond_name, task_id=tid,
+                        metrics={"reward": tgc, "tgc": tgc, "steps": len(trace.steps),
+                                 "answer_submitted": submitted,
+                                 "avg_prompt_tokens": _mean(toks) if toks else float("nan")},
+                        error=trace.error,
+                    )
+                    if trace.error:
+                        _sp.mark_degraded(RuntimeError(trace.error), task_id=tid)
+                except Exception as e:  # never lose the run on one bad task
+                    _sp.mark_degraded(e, task_id=tid)
+                    rec = CheckpointRecord(condition=cond_name, task_id=tid,
+                                           metrics={"reward": 0.0, "tgc": 0.0, "steps": 0},
+                                           error=f"runner exception: {e}"[:200])
             checkpoint.append(rec)
             done_count += 1
             if progress:

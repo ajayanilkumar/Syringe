@@ -54,10 +54,12 @@ def run_completeness_check(query: str, memory: "Memory", syringe: "Syringe") -> 
         it.content for it in memory.items)
     prompt = _PROMPT.format(query=query, included=sorted(included),
                             context=ctx[:4000], candidates=cand_lines)
-    try:
-        check = syringe.summary_llm.generate_structured(
-            prompt, CompletenessCheck, max_tokens=syringe.config.retrieval_max_tokens)
-    except Exception:
+    from ...observability import safe_call
+    check = safe_call(
+        syringe.summary_llm.generate_structured, prompt, CompletenessCheck,
+        max_tokens=syringe.config.retrieval_max_tokens, fallback=None,
+        name="completeness_check")
+    if check is None:
         return
 
     memory.cascade_trace["completeness_check"] = check.reasoning

@@ -59,11 +59,15 @@ def trace_enabled() -> bool:
 
 
 def log_step(step: str, payload: Optional[dict] = None, **fields: Any) -> None:
-    """Emit one trace line. No-op when logging is disabled (cheap guard first).
+    """Emit one trace line/span. Dual-emits to (a) the legacy file logger, only
+    when ``enable_trace_log()`` was called, and (b) the structured span tracer
+    (``syringe.observability``), whenever one is active via ``use_tracer``. This
+    lets every existing call site light up in the new tracer for free.
 
     ``step`` is a short tag (e.g. 'recency_gate', 'inject', 'draw_result').
     ``fields`` are inline key=val pairs; ``payload`` is an optional JSON blob for
     bigger structures (e.g. the assembled context preview)."""
+    _emit_span(step, payload, fields)
     if not _enabled:
         return
     log = logging.getLogger(_LOGGER_NAME)
@@ -75,6 +79,22 @@ def log_step(step: str, payload: Optional[dict] = None, **fields: Any) -> None:
         except Exception:
             msg += " | <unserializable payload>"
     log.debug(msg)
+
+
+def _emit_span(step: str, payload: Optional[dict], fields: dict) -> None:
+    """Record ``step`` as a leaf span under the currently-open span (if any),
+    when a Tracer is active. No-op (and side-effect free) otherwise — this is
+    what makes every existing log_step call site observability-aware without
+    modification."""
+    try:
+        from ..observability.trace import current_tracer, span
+    except Exception:
+        return
+    if current_tracer() is None:
+        return
+    with span(step, **fields) as sp:
+        if payload is not None:
+            sp.set(payload=payload)
 
 
 def _short(v: Any, n: int = 160) -> str:

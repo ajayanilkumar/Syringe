@@ -38,6 +38,7 @@ class Syringe:
         summary_llm: Optional[LLMInterface] = None,
         reasoning_llm: Optional[LLMInterface] = None,
         retrieval_llm: Optional[LLMInterface] = None,
+        session_id: Optional[str] = None,
     ):
         """Two-tier LLM routing (v3):
 
@@ -47,7 +48,13 @@ class Syringe:
 
         Back-compat: ``llm`` seeds both tiers if the specific ones aren't given;
         ``retrieval_llm`` is an alias that seeds both cascade tiers.
+
+        ``session_id`` identifies this graph instance across observability spans,
+        logs, and (optionally) caller-side correlation with an external session.
+        Auto-generated (``ses_...``) if not supplied.
         """
+        from ..observability import new_id
+        self.session_id = session_id or new_id("ses")
         self.protocol = protocol
         self.embedding_model = embedding_model
         self.config = config or SyringeConfig()
@@ -83,12 +90,34 @@ class Syringe:
         v3: runs the hierarchical LLM retrieval cascade and renders the resulting
         ``Memory`` into a ``Dose``. A self-contained turn yields an empty Dose
         (zero injected memory)."""
-        return self._memory_to_dose(self._draw_memory(user_query))
+        from ..observability import span
+        with span("draw", op_id=self._new_op_id(),
+                  query=user_query[:200], n_turns=len(self.turns)) as sp:
+            dose = self._memory_to_dose(self._draw_memory(user_query))
+            sp.set(injected_turns=len(dose.referenced_turn_ids),
+                  injected_artifacts=len(dose.referenced_artifact_ids),
+                  total_tokens=dose.total_tokens)
+            return dose
+
+    def _new_op_id(self) -> str:
+        """Fresh operation id for the current tracer (no-op-safe: works even with
+        no active tracer, since observability call sites guard on that)."""
+        from ..observability import current_tracer
+        t = current_tracer()
+        return t.new_op_id() if t is not None else None
 
     def _draw_memory(self, user_query: str):
         """Run the retrieval cascade once. Shared by draw() and every draw_*
-        projection so a single retrieval yields multiple renderings."""
-        return self.retriever.retrieve(user_query, self)
+        projection so a single retrieval yields multiple renderings.
+
+        Degrades to an empty Memory (rather than propagating) so a cascade bug
+        never takes down a caller's turn — draw() must always return SOME valid
+        Dose, even if it's empty."""
+        from ..observability import safe_call
+        from ..schemas import Memory
+        return safe_call(self.retriever.retrieve, user_query, self,
+                         fallback=Memory(items=[], used_memory=False),
+                         name="retriever.retrieve")
 
     def _memory_to_dose(self, memory) -> Dose:
         """Render a cascade Memory into the stable Dose surface."""
@@ -161,66 +190,74 @@ class Syringe:
         Pulls the verbatim user utterance from each referenced turn (never any
         assistant/tool text), then asks the LLM to reconstruct a condensed,
         rephrased history of what the user has been exploring."""
+        from ..observability import span, safe_call
         from ..schemas import UserHistory, UserQueryItem
 
-        memory = self._draw_memory(user_query)
-        queries: List[UserQueryItem] = []
-        for tid in self._referenced_turn_ids(memory):
-            turn = self.turns.get(tid)
-            if turn is None:
-                continue
-            text = self._user_text(turn)
-            if not text:
-                continue
-            queries.append(UserQueryItem(
-                turn_id=tid, event_date=turn.event_date, text=text))
+        with span("draw_user_history", op_id=self._new_op_id(),
+                  query=user_query[:200]) as sp:
+            memory = self._draw_memory(user_query)
+            queries: List[UserQueryItem] = []
+            for tid in self._referenced_turn_ids(memory):
+                turn = self.turns.get(tid)
+                if turn is None:
+                    continue
+                text = self._user_text(turn)
+                if not text:
+                    continue
+                queries.append(UserQueryItem(
+                    turn_id=tid, event_date=turn.event_date, text=text))
 
-        if not queries:
-            return UserHistory(queries=[], summary="")
+            if not queries:
+                sp.set(n_queries=0)
+                return UserHistory(queries=[], summary="")
 
-        joined = "\n".join(
-            f"- [{q.event_date}] {q.text}" if q.event_date else f"- {q.text}"
-            for q in queries)
-        prompt = (
-            "Below are a user's past questions/utterances, oldest first. Write a "
-            "concise reconstruction of what this user has been asking about and "
-            "exploring — a rephrased history of their intent. Do NOT invent facts "
-            "or mention any assistant answers; only the user's side.\n\n"
-            f"{joined}"
-        )
-        try:
-            result = self.llm.generate_structured(prompt, UserHistory, max_tokens=512)
+            joined = "\n".join(
+                f"- [{q.event_date}] {q.text}" if q.event_date else f"- {q.text}"
+                for q in queries)
+            prompt = (
+                "Below are a user's past questions/utterances, oldest first. Write a "
+                "concise reconstruction of what this user has been asking about and "
+                "exploring — a rephrased history of their intent. Do NOT invent facts "
+                "or mention any assistant answers; only the user's side.\n\n"
+                f"{joined}"
+            )
+            fallback = UserHistory(queries=queries,
+                                   summary=" ".join(q.text for q in queries))
+            result = safe_call(self.llm.generate_structured, prompt, UserHistory,
+                               max_tokens=512, fallback=fallback,
+                               name="draw_user_history.rephrase")
             # Trust the model's prose summary, but keep OUR grounded query list
             # (the model must not drop/rewrite provenance).
             result.queries = queries
+            sp.set(n_queries=len(queries))
             return result
-        except Exception:
-            # Deterministic fallback so the method never fails hard offline.
-            return UserHistory(queries=queries,
-                               summary=" ".join(q.text for q in queries))
 
     def draw_summary(self, user_query: str):
         """Projection 2 — one plain-text summary compressing all three layers
         (user + assistant + tool) of the drawn memory."""
+        from ..observability import span, safe_call
         from ..schemas import DrawSummary
 
-        memory = self._draw_memory(user_query)
-        dose = self._memory_to_dose(memory)
-        covered = list(dose.referenced_turn_ids)
-        body = dose.to_string(view="chat").strip()
-        if not body:
-            return DrawSummary(text="", covered_turn_ids=[])
-        prompt = (
-            "Summarize the following assembled memory into a single concise "
-            "plain-text paragraph. Cover the user's asks, the assistant's answers, "
-            "and any tool outputs — only what matters for continuity.\n\n"
-            f"{body}"
-        )
-        try:
-            text = self.llm.generate(prompt, max_tokens=384).strip()
-        except Exception:
-            text = body
-        return DrawSummary(text=text, covered_turn_ids=covered)
+        with span("draw_summary", op_id=self._new_op_id(),
+                  query=user_query[:200]) as sp:
+            memory = self._draw_memory(user_query)
+            dose = self._memory_to_dose(memory)
+            covered = list(dose.referenced_turn_ids)
+            body = dose.to_string(view="chat").strip()
+            if not body:
+                sp.set(covered_turns=0)
+                return DrawSummary(text="", covered_turn_ids=[])
+            prompt = (
+                "Summarize the following assembled memory into a single concise "
+                "plain-text paragraph. Cover the user's asks, the assistant's answers, "
+                "and any tool outputs — only what matters for continuity.\n\n"
+                f"{body}"
+            )
+            text = safe_call(self.llm.generate, prompt, max_tokens=384,
+                             fallback=body, name="draw_summary.generate")
+            text = text.strip() if isinstance(text, str) else body
+            sp.set(covered_turns=len(covered))
+            return DrawSummary(text=text, covered_turn_ids=covered)
 
     def draw_roles(self, user_query: str):
         """Projection 3 — faithful OpenAI-role reconstruction (NO condensation).
@@ -228,37 +265,41 @@ class Syringe:
         Reconstructs the drawn memory as user/assistant/tool messages, preferring
         the source-of-truth Message list on each turn and falling back to the
         derived fields for legacy positional injects."""
+        from ..observability import span
         from ..schemas import RoleMessage, RoleTranscript
 
-        memory = self._draw_memory(user_query)
-        msgs: List[RoleMessage] = []
-        for tid in self._referenced_turn_ids(memory):
-            turn = self.turns.get(tid)
-            if turn is None:
-                continue
-            if turn.messages:
-                for m in turn.messages:
-                    role = getattr(m, "role", "user")
-                    if role == "system":
-                        continue  # session metadata, not exchange content
-                    content = (getattr(m, "content", "") or "").strip()
-                    if not content:
-                        continue
-                    msgs.append(RoleMessage(role=role, content=content,
-                                            source_turn_id=tid))
-            else:
-                # Legacy positional inject(): rebuild from derived fields.
-                uq = (turn.user_query or "").strip()
-                if uq:
-                    msgs.append(RoleMessage(role="user", content=uq, source_turn_id=tid))
-                for tc in turn.tool_calls:
-                    out = (tc.result_summary or "").strip()
-                    if out:
-                        msgs.append(RoleMessage(role="tool", content=out, source_turn_id=tid))
-                resp = (turn.agent_response or "").strip()
-                if resp:
-                    msgs.append(RoleMessage(role="assistant", content=resp, source_turn_id=tid))
-        return RoleTranscript(messages=msgs)
+        with span("draw_roles", op_id=self._new_op_id(),
+                  query=user_query[:200]) as sp:
+            memory = self._draw_memory(user_query)
+            msgs: List[RoleMessage] = []
+            for tid in self._referenced_turn_ids(memory):
+                turn = self.turns.get(tid)
+                if turn is None:
+                    continue
+                if turn.messages:
+                    for m in turn.messages:
+                        role = getattr(m, "role", "user")
+                        if role == "system":
+                            continue  # session metadata, not exchange content
+                        content = (getattr(m, "content", "") or "").strip()
+                        if not content:
+                            continue
+                        msgs.append(RoleMessage(role=role, content=content,
+                                                source_turn_id=tid))
+                else:
+                    # Legacy positional inject(): rebuild from derived fields.
+                    uq = (turn.user_query or "").strip()
+                    if uq:
+                        msgs.append(RoleMessage(role="user", content=uq, source_turn_id=tid))
+                    for tc in turn.tool_calls:
+                        out = (tc.result_summary or "").strip()
+                        if out:
+                            msgs.append(RoleMessage(role="tool", content=out, source_turn_id=tid))
+                    resp = (turn.agent_response or "").strip()
+                    if resp:
+                        msgs.append(RoleMessage(role="assistant", content=resp, source_turn_id=tid))
+            sp.set(n_messages=len(msgs))
+            return RoleTranscript(messages=msgs)
 
     @staticmethod
     def _user_text(turn) -> str:
@@ -364,6 +405,23 @@ class Syringe:
     ) -> TurnNode:
         """Shared ingestion core for both inject() and inject_messages(). Identical
         behavior to the original inject() — this is the single source of truth."""
+        from ..observability import span, safe_call
+        with span("ingest", op_id=self._new_op_id(),
+                  query=user_query[:200]) as _ingest_sp:
+            return self._ingest_exchange_traced(
+                user_query, tool_calls, agent_response, tool_outputs, messages,
+                _ingest_sp)
+
+    def _ingest_exchange_traced(
+        self,
+        user_query: str,
+        tool_calls: List[ToolCallRecord],
+        agent_response: str,
+        tool_outputs: Optional[List[Any]],
+        messages: "Optional[list]",
+        _sp,
+    ) -> TurnNode:
+        from ..observability import safe_call
         turn_id = self._next_turn_id()
 
         # Clustering v4: Stage A — one LLM call does assignment + ellipsis-resolution
@@ -372,10 +430,8 @@ class Syringe:
         # Resource grounding (cross-domain): named handles this turn works against
         # (db/table/api/file/task). Lets Stage A rejoin a cluster when a turn re-enters
         # a prior working context after an interleaving gap. Empty for conversation.
-        try:
-            resources = self.protocol.extract_resources(user_query, tool_calls) or []
-        except Exception:
-            resources = []
+        resources = safe_call(self.protocol.extract_resources, user_query, tool_calls,
+                              fallback=[], name="protocol.extract_resources") or []
         resolved_text, stage_a_entities, cluster_id = self._assign_cluster_v4(
             user_query, resources)
         query_embedding = self.embedding_model.embed(resolved_text)
@@ -423,10 +479,9 @@ class Syringe:
             turn.entities = stage_a_entities or _ents   # prefer Stage A NER
             turn.keyphrases = kps
             key_text = build_enriched_key(resolved_text, turn.entities, kps)
-            try:
-                turn.enriched_key_embedding = self.embedding_model.embed(key_text)
-            except Exception:
-                turn.enriched_key_embedding = None
+            turn.enriched_key_embedding = safe_call(
+                self.embedding_model.embed, key_text, fallback=None,
+                name="embedding_model.embed(enriched_key)")
         # extract_metadata=False is the ablation "bare turn": no entities/keyphrases/
         # enriched key (Stage A entities are part of the metadata enrichment we ablate).
 
@@ -462,6 +517,7 @@ class Syringe:
         self._wire_edges(turn_id, cluster_id, artifact_ids)
         self._wire_reference_links(turn)
         # v4: no merge/split/decay maintenance pass — clusters are self-contained.
+        _sp.set(turn_id=turn_id, cluster_id=cluster_id, n_turns=len(self.turns))
         return turn
 
     def _wire_reference_links(self, turn: "TurnNode") -> None:

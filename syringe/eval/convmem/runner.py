@@ -230,31 +230,34 @@ def run_convmem_checkpointed(checkpoint, conditions: Dict[str, Callable[[], Conv
             if checkpoint.is_done(cond_name, tid):
                 done += 1
                 continue
-            try:
-                res = run_sample(s, agent_llm, judge_llm, factory())
-                accs = [r.correct for r in res]
-                f1s = [r.f1 for r in res if r.f1 is not None]
-                recs = [r.recall_at_k for r in res if r.recall_at_k is not None]
-                by_cat: Dict[str, List[float]] = {}
-                by_cat_f1: Dict[str, List[float]] = {}
-                for r in res:
-                    by_cat.setdefault(r.category or "all", []).append(r.correct)
-                    if r.f1 is not None:
-                        by_cat_f1.setdefault(r.category or "all", []).append(r.f1)
-                metrics = {
-                    "reward": mean(accs) if accs else 0.0,         # LLM-judge (back-compat)
-                    "f1": mean(f1s) if f1s else 0.0,               # paper metric
-                    "recall_at_k": mean(recs) if recs else None,   # retrieval recall
-                    "n_qa": len(res),
-                    "avg_prompt_tokens": mean([r.prompt_tokens for r in res]) if res else 0.0,
-                    "by_category": {k: mean(v) for k, v in by_cat.items()},
-                    "by_category_f1": {k: mean(v) for k, v in by_cat_f1.items()},
-                    "n_turns": s.n_turns,
-                }
-                checkpoint.append(CheckpointRecord(cond_name, tid, metrics=metrics))
-            except Exception as e:
-                checkpoint.append(CheckpointRecord(cond_name, tid, metrics={"reward": 0.0},
-                                                   error=str(e)[:300]))
+            from ...observability import span
+            with span("eval.convmem.sample", condition=cond_name, sample_id=tid) as _sp:
+                try:
+                    res = run_sample(s, agent_llm, judge_llm, factory())
+                    accs = [r.correct for r in res]
+                    f1s = [r.f1 for r in res if r.f1 is not None]
+                    recs = [r.recall_at_k for r in res if r.recall_at_k is not None]
+                    by_cat: Dict[str, List[float]] = {}
+                    by_cat_f1: Dict[str, List[float]] = {}
+                    for r in res:
+                        by_cat.setdefault(r.category or "all", []).append(r.correct)
+                        if r.f1 is not None:
+                            by_cat_f1.setdefault(r.category or "all", []).append(r.f1)
+                    metrics = {
+                        "reward": mean(accs) if accs else 0.0,         # LLM-judge (back-compat)
+                        "f1": mean(f1s) if f1s else 0.0,               # paper metric
+                        "recall_at_k": mean(recs) if recs else None,   # retrieval recall
+                        "n_qa": len(res),
+                        "avg_prompt_tokens": mean([r.prompt_tokens for r in res]) if res else 0.0,
+                        "by_category": {k: mean(v) for k, v in by_cat.items()},
+                        "by_category_f1": {k: mean(v) for k, v in by_cat_f1.items()},
+                        "n_turns": s.n_turns,
+                    }
+                    checkpoint.append(CheckpointRecord(cond_name, tid, metrics=metrics))
+                except Exception as e:
+                    _sp.mark_degraded(e, sample_id=tid)
+                    checkpoint.append(CheckpointRecord(cond_name, tid, metrics={"reward": 0.0},
+                                                       error=str(e)[:300]))
             done += 1
             if progress:
                 last = checkpoint.records()[-1]

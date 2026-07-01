@@ -89,12 +89,13 @@ def run_fragmenter(query: str, turn_ids: List[int],
         form = (frag.form or "full").lower()
         if not cfg.enable_fragmenting:
             form = "full"
-        try:
-            frag.rendered_fragment = syringe.protocol.fragment(
-                art, form=form, fragment_spec=frag.fragment_spec)
-        except Exception:
-            frag.rendered_fragment = syringe.protocol.render_artifact_for_context(
-                art, max_tokens=cfg.fragment_max_tokens)
+        from ...observability import safe_call
+        frag.rendered_fragment = safe_call(
+            syringe.protocol.fragment, art, form=form,
+            fragment_spec=frag.fragment_spec,
+            fallback=syringe.protocol.render_artifact_for_context(
+                art, max_tokens=cfg.fragment_max_tokens),
+            name="protocol.fragment")
         out.append(frag)
     decision.fragments = out
     return decision

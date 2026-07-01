@@ -1,22 +1,31 @@
 # Syringe
 
-Precision context injection for tool-augmented LLM agents. Syringe tracks your
-session's tools, artifacts, and topics in a three-tier graph, then **draws**
-exactly the context your next turn needs — within a fixed token budget.
+Hierarchical, graph-structured session memory for tool-augmented LLM agents.
+Syringe tracks a session's turns, tool artifacts, and topics in a three-tier
+graph, then **draws** exactly the context the next turn needs — within a fixed
+token budget, with full observability into why.
 
 ## Why
 
-Tool-using agents (SQL, pandas, code interpreters, retrievers) produce
-*structured artifacts* across long sessions. Sliding windows drop them,
-summarization loses the actual data, and keeping everything blows the context
-window. Syringe keeps full artifacts in storage, summaries as the default
-representation, and assembles the right slice on demand.
+Tool-using agents (SQL, pandas, code interpreters, retrievers, API callers)
+produce *structured artifacts* across long sessions. Sliding windows drop old
+turns, summarization loses the actual data, and keeping everything blows the
+context window. Syringe keeps full artifacts in storage, summaries as the
+default representation, and reconstructs the right slice on demand via an
+LLM-reasoned retrieval cascade — not a fixed heuristic.
 
 Three tiers:
 
-- **Tier 1 — Topic clusters:** semantic clusters of turns with rolling summaries (`TopicCluster`)
-- **Tier 2 — Turn nodes:** user query + tool calls + summary (`TurnNode`)
-- **Tier 3 — Artifact nodes:** raw tool outputs with schema + compact repr (`ArtifactNode`)
+- **Tier 1 — Topic clusters:** LLM-reasoned, self-contained semantic clusters of turns with rolling summaries (`TopicCluster`)
+- **Tier 2 — Turn nodes:** user query + tool calls + summary + entities/keyphrases (`TurnNode`)
+- **Tier 3 — Artifact nodes:** raw tool outputs with schema + compact repr, activated only when a turn actually produced one (`ArtifactNode`)
+
+Write and read are two ends of the same design: ingestion (`inject_messages`)
+assigns each turn to a cluster with global visibility; retrieval (`draw`) runs
+a multi-stage cascade (query resolution → cluster routing → within-cluster
+ranking → reference-link expansion → budgeted assembly) to reconstruct context,
+then a completeness pass double-checks nothing obviously relevant was missed.
+See [ENGINEERING.md](ENGINEERING.md) for the full design.
 
 ## Install
 
@@ -25,14 +34,17 @@ uv venv .venv
 VIRTUAL_ENV=.venv uv pip install -r requirements.txt -e .
 ```
 
-`requirements.txt` pulls in the Gemini provider (`google-genai`), `pandas`,
-`tiktoken`, and `pytest`. The core library only needs `numpy`; everything else
-is optional and imported lazily.
+`requirements.txt` pulls in the Gemini provider (`google-genai`), `pydantic`,
+`pandas`, `tiktoken`, and `pytest`. The core library only needs `numpy` +
+`pydantic`; everything else (Gemini, OpenAI, Anthropic, sentence-transformers)
+is optional and imported lazily — an offline `HashingEmbeddingModel` +
+`ExtractiveLLM` pair lets you run with **no API key at all** (this is what the
+test suite uses).
 
 ## Quick start (Gemini)
 
 ```python
-from syringe import Syringe, SyringeConfig, DataAnalyticsProtocol, ToolCallRecord
+from syringe import Syringe, SyringeConfig, DataAnalyticsProtocol
 from syringe.embeddings import GeminiEmbeddingModel
 from syringe.llm import GeminiLLM
 
@@ -47,78 +59,126 @@ sg = Syringe(
 dose = sg.draw(user_query="Compare churn with revenue from earlier")
 prompt = f"{dose.to_string()}\n\nUser: ...\nAssistant:"
 
-# AFTER a turn: inject the completed turn
-sg.inject(
-    user_query="Compare churn with revenue from earlier",
-    tool_calls=[ToolCallRecord("pandas_transform", {"operation": "merge"}, "merged 12 rows")],
-    agent_response="Here's the comparison...",
-    tool_outputs=[merged_dataframe],
-)
+# AFTER a turn: ingest it (OpenAI/Gemini/Anthropic message-list shape)
+sg.inject_messages([
+    {"role": "user", "content": "Compare churn with revenue from earlier"},
+    {"role": "assistant", "content": None,
+     "tool_calls": [{"id": "tc1", "function": {"name": "pandas_transform",
+                     "arguments": '{"operation": "merge"}'}}]},
+    {"role": "tool", "tool_call_id": "tc1", "content": "merged 12 rows"},
+    {"role": "assistant", "content": "Here's the comparison..."},
+])
 ```
 
-Set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) in your environment.
+Set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) in your environment (a `.env` file
+is picked up automatically if you `load_dotenv()`).
 
-The signature methods are **`draw()`** (assemble context → returns a `Dose`) and
-**`inject()`** (ingest a turn). `dose.to_string()` renders the prompt section.
+The signature methods are **`draw()`** (assemble context → `Dose`) and
+**`inject_messages()`** (ingest one exchange as a message list — the primary
+path; a legacy positional `inject(user_query, tool_calls, agent_response,
+tool_outputs)` and a streaming `observe()`/`flush()` pair also exist).
+`dose.to_string(view="chat" | "compact")` renders the prompt-ready text.
+
+## `draw()` projections
+
+Beyond the default `Dose`, three sibling methods reuse the same retrieval
+cascade (one retrieval, several shapes) and return typed pydantic models:
+
+```python
+sg.draw_user_history(query)  # -> UserHistory: ONLY past user queries, LLM-rephrased
+                              #    into a condensed intent summary. No assistant/tool text.
+sg.draw_summary(query)       # -> DrawSummary: one plain-text paragraph compressing
+                              #    user + assistant + tool content, with provenance.
+sg.draw_roles(query)         # -> RoleTranscript: faithful OpenAI-role reconstruction
+                              #    (user/assistant/tool messages) — no LLM, no condensation.
+```
+
+Use `draw_roles` when a downstream agent wants real chat-format messages instead
+of a flattened text blob; `draw_user_history` for intent-tracking/personalization
+surfaces that must never leak assistant output; `draw_summary` for a cheap
+plain-text digest (e.g. a session recap).
+
+## Observability & graceful degradation
+
+Every `SessionGraph` has a `session_id`; every `draw`/`inject`/projection call
+gets its own operation id, and the whole call tree is capturable as a span tree
+via an in-house tracer (`syringe.observability`) — off by default, zero
+overhead when not enabled:
+
+```python
+from syringe.observability import Tracer, JSONLSink, use_tracer
+
+tracer = Tracer(session_id=sg.session_id, sink=JSONLSink("trace.jsonl"))
+with use_tracer(tracer):
+    dose = sg.draw("compare that revenue from earlier")
+# trace.jsonl now has one JSON line per span: cascade stages, LLM calls,
+# timings, status (ok/degraded/error), and their reasoning.
+```
+
+Risky calls (LLM requests, embedding calls, protocol hooks) are wrapped so a
+local failure degrades to a valid, typed fallback instead of crashing the
+caller's turn — and that fallback is always visible on the trace as a
+`degraded` span, not a silently swallowed exception. `draw()` is guaranteed to
+return a valid (possibly empty) `Dose` even if the retrieval cascade itself
+raises. See [ENGINEERING.md](ENGINEERING.md#observability--ids-syringeobservability)
+for the full design.
 
 ## Modularity & providers
 
 Providers are pluggable behind small interfaces. Gemini is first-class; OpenAI
 and Anthropic ship too, and an offline `HashingEmbeddingModel` + `ExtractiveLLM`
-let you run with **no API key** (used by the test suite and the example fallback).
+let you run with **no API key**.
 
 | Role | Interface | Implementations |
 |------|-----------|-----------------|
 | Embeddings | `syringe.embeddings.EmbeddingModel` | `GeminiEmbeddingModel`, `OpenAIEmbeddingModel`, `SentenceTransformerEmbeddingModel` (local), `HashingEmbeddingModel` (offline) |
-| Summaries  | `syringe.llm.LLMInterface`       | `GeminiLLM`, `OpenAILLM`, `AnthropicLLM`, `ExtractiveLLM` |
+| LLM        | `syringe.llm.LLMInterface`       | `GeminiLLM`, `OpenAILLM`, `AnthropicLLM`, `ExtractiveLLM` (offline) |
 | Domain     | `syringe.Protocol`               | `DataAnalyticsProtocol`, `SoftwareEngineeringProtocol`, `ResearchProtocol` |
 
 Implement a `Protocol` to support a new domain — the graph, clustering,
-reference detection, and assembly are domain-agnostic.
+reference detection, and assembly are domain-agnostic. Syringe supports
+**two-tier LLM routing**: a light `summary_llm` for cheap cascade decisions
+(recency gate, cluster routing) and a heavier `reasoning_llm` for turn
+selection/artifact fragmenting; pass one `llm=` to use it for both tiers.
 
-## Run the example & tests
+## Tests
 
 ```bash
-.venv/bin/python examples/gemini_data_analytics.py   # falls back offline w/o a key
 .venv/bin/python -m pytest -q
 ```
 
-## Evaluation (ToolTurnBench)
+The suite runs fully offline by default (`HashingEmbeddingModel` +
+`ExtractiveLLM`/`StubRetrievalLLM`); a handful of tests additionally exercise
+real Gemini calls when a `.env`/environment `GEMINI_API_KEY` is present and are
+skipped otherwise.
 
-`syringe.eval` is a self-contained harness for the paper experiments: a
-benchmark schema with per-turn gold context annotations, a synthetic generator,
-baseline strategies, and context recall/precision metrics.
+## Evaluation harnesses
 
-```bash
-.venv/bin/python examples/run_eval.py
-```
+`syringe/eval/` holds checkpointed, resumable benchmark runners comparing
+Syringe against baselines (full-context, sliding-window, mem0, LangMem,
+LlamaIndex, Zep, ResuM) across four benchmarks:
 
-Sample run (8 sessions, 168 annotated turns, `gemini-embedding-001`):
+- **Convmem** (LoCoMo-style long-conversation QA) — LLM-judge + F1 + retrieval recall@k
+- **AppWorld** — task goal completion (TGC) in a sandboxed app environment
+- **CoSQL** — text-to-SQL execution accuracy over multi-turn dialogues
+- **τ-bench** — environment reward on tool-use dialogues
 
-| Strategy | Recall | Precision | Hard-ref recall | Tokens |
-|---|---|---|---|---|
-| Full context (oracle) | 1.000 | 0.104 | 1.000 | 323 |
-| Sliding window (k=5) | 0.150 | 0.044 | **0.000** | 112 |
-| Window + summary (k=5) | 0.575 | 0.086 | 0.500 | 181 |
-| **Syringe (ours)** | **1.000** | **0.188** | **1.000** | 1995 |
-
-Syringe matches full-context recall at ~2× the precision, and is the only
-budgeted method that recovers *hard* (10+ turns back) references — sliding
-window drops them entirely; summarization keeps the turn but loses the artifact.
-
-```python
-from syringe.eval import SyringeStrategy, SlidingWindowStrategy, evaluate
-from syringe.eval.generate import generate_benchmark
-
-sessions = generate_benchmark(n_sessions=8, target_turns=24)
-result = evaluate(SlidingWindowStrategy(k=5), sessions)
-print(result.metrics["context_recall"], result.metrics["recall_hard"])
-```
+Each has a driver notebook under `notebooks/evals/` (`convmem.ipynb`,
+`convmem_accumulation.ipynb`, `appworld.ipynb`, `cosql.ipynb`,
+`taubench.ipynb`) that resumes from checkpointed results, so a partial run
+never loses progress. See [ENGINEERING.md](ENGINEERING.md#eval-harnesses) for
+harness-specific setup (e.g. AppWorld's two-venv sandbox requirement).
 
 ## Public API
 
 - `Syringe.draw(user_query) -> Dose`
-- `Syringe.inject(user_query, tool_calls, agent_response, tool_outputs) -> TurnNode`
+- `Syringe.draw_user_history(user_query) -> UserHistory`
+- `Syringe.draw_summary(user_query) -> DrawSummary`
+- `Syringe.draw_roles(user_query) -> RoleTranscript`
+- `Syringe.inject_messages(messages) -> TurnNode` (primary ingestion path)
+- `Syringe.inject(user_query, tool_calls, agent_response, tool_outputs) -> TurnNode` (legacy)
+- `Syringe.observe(message) -> Optional[TurnNode]` / `Syringe.flush() -> Optional[TurnNode]` (streaming ingestion)
 - `get_session_overview()`, `get_turn(id)`, `get_artifact(id)`, `get_lineage(id)`
 - `export_graph()` — networkx-compatible nodes/edges
 - `serialize()` / `Syringe.deserialize(state, protocol, embedding_model)`
+- `session_id` — stable id for this graph instance, threaded through every observability span

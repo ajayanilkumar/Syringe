@@ -33,35 +33,40 @@ def run_cosql_checkpointed(checkpoint, conditions: dict,
             if checkpoint.is_done(cond_name, tid):
                 done += 1
                 continue
-            try:
-                trace = run_dialogue(d, llm, factory(), cosql_dir=cosql_dir)
-                cb = [t for t in trace.turns if t.is_callback]
-                acc = trace.accuracy
-                # An empty dialogue (no scorable turns) has undefined accuracy ->
-                # record as an error rather than a fake 0 (deterministic scoring).
-                err = trace.error
-                if acc != acc:  # nan
-                    acc, err = 0.0, (err or "no scorable turns (empty dialogue)")
-                metrics = {
-                    "reward": acc,                     # exec accuracy (all turns)
-                    "accuracy": acc,
-                    "n_turns": len(trace.turns),
-                    "avg_prompt_tokens": trace.avg_prompt_tokens,
-                    "db": d.database_id,
-                }
-                if cb:
-                    metrics["callback_accuracy"] = mean(1.0 if t.correct else 0.0 for t in cb)
-                    metrics["n_callbacks"] = len(cb)
-                    # per-callback (distance, correct) for by-distance analysis
-                    metrics["callbacks"] = [
-                        {"distance": t.callback_distance, "correct": bool(t.correct)}
-                        for t in cb
-                    ]
-                rec = CheckpointRecord(cond_name, tid, metrics, error=err)
-            except Exception as e:
-                rec = CheckpointRecord(cond_name, tid,
-                                       {"reward": 0.0, "accuracy": 0.0, "n_turns": 0},
-                                       error=f"runner exception: {e}"[:200])
+            from ...observability import span
+            with span("eval.cosql.dialogue", condition=cond_name, dialogue_id=tid) as _sp:
+                try:
+                    trace = run_dialogue(d, llm, factory(), cosql_dir=cosql_dir)
+                    cb = [t for t in trace.turns if t.is_callback]
+                    acc = trace.accuracy
+                    # An empty dialogue (no scorable turns) has undefined accuracy ->
+                    # record as an error rather than a fake 0 (deterministic scoring).
+                    err = trace.error
+                    if acc != acc:  # nan
+                        acc, err = 0.0, (err or "no scorable turns (empty dialogue)")
+                    metrics = {
+                        "reward": acc,                     # exec accuracy (all turns)
+                        "accuracy": acc,
+                        "n_turns": len(trace.turns),
+                        "avg_prompt_tokens": trace.avg_prompt_tokens,
+                        "db": d.database_id,
+                    }
+                    if cb:
+                        metrics["callback_accuracy"] = mean(1.0 if t.correct else 0.0 for t in cb)
+                        metrics["n_callbacks"] = len(cb)
+                        # per-callback (distance, correct) for by-distance analysis
+                        metrics["callbacks"] = [
+                            {"distance": t.callback_distance, "correct": bool(t.correct)}
+                            for t in cb
+                        ]
+                    rec = CheckpointRecord(cond_name, tid, metrics, error=err)
+                    if err:
+                        _sp.mark_degraded(RuntimeError(err), dialogue_id=tid)
+                except Exception as e:
+                    _sp.mark_degraded(e, dialogue_id=tid)
+                    rec = CheckpointRecord(cond_name, tid,
+                                           {"reward": 0.0, "accuracy": 0.0, "n_turns": 0},
+                                           error=f"runner exception: {e}"[:200])
             checkpoint.append(rec)
             done += 1
             if progress:

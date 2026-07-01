@@ -100,21 +100,26 @@ def run_tau_checkpointed(checkpoint, conditions: dict, env_name: str,
             if checkpoint.is_done(cond_name, ti):
                 done_count += 1
                 continue
-            try:
-                trace = run_one(env_name, ti, agent_model, agent_provider, factory,
-                                user_model=user_model, user_provider=user_provider,
-                                task_split=task_split, max_steps=max_steps,
-                                temperature=temperature)
-                rec = CheckpointRecord(
-                    condition=cond_name, task_id=ti,
-                    metrics={"reward": trace.reward, "steps": trace.steps,
-                             "avg_prompt_tokens": trace.avg_prompt_tokens},
-                    error=trace.error,
-                )
-            except Exception as e:  # never lose the run on one bad task
-                rec = CheckpointRecord(condition=cond_name, task_id=ti,
-                                       metrics={"reward": 0.0, "steps": 0},
-                                       error=f"runner exception: {e}"[:200])
+            from ...observability import span
+            with span("eval.taubench.task", condition=cond_name, task_id=ti) as _sp:
+                try:
+                    trace = run_one(env_name, ti, agent_model, agent_provider, factory,
+                                    user_model=user_model, user_provider=user_provider,
+                                    task_split=task_split, max_steps=max_steps,
+                                    temperature=temperature)
+                    rec = CheckpointRecord(
+                        condition=cond_name, task_id=ti,
+                        metrics={"reward": trace.reward, "steps": trace.steps,
+                                 "avg_prompt_tokens": trace.avg_prompt_tokens},
+                        error=trace.error,
+                    )
+                    if trace.error:
+                        _sp.mark_degraded(RuntimeError(trace.error), task_id=ti)
+                except Exception as e:  # never lose the run on one bad task
+                    _sp.mark_degraded(e, task_id=ti)
+                    rec = CheckpointRecord(condition=cond_name, task_id=ti,
+                                           metrics={"reward": 0.0, "steps": 0},
+                                           error=f"runner exception: {e}"[:200])
             checkpoint.append(rec)
             done_count += 1
             if progress:

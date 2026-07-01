@@ -219,6 +219,37 @@ membership*; retrieval has global cluster visibility and *selects* from existing
 
 ---
 
+## `draw()` Projections (`syringe/core/graph.py`, `syringe/schemas.py`)
+
+`draw()` runs the retrieval cascade once (`_draw_memory()`) and renders the resulting
+`Memory` into a `Dose`. Three sibling methods reuse that same cascade run (one retrieval,
+several shapes) to serve callers that want something other than the default `Dose` text
+blob. All outputs are pydantic models.
+
+- **`draw_user_history(query) -> UserHistory`** — purely past USER queries, never
+  assistant/tool content. Pulls the verbatim user utterance from each referenced turn's
+  `TurnNode.messages` (fallback: derived `user_query`), then makes ONE
+  `generate_structured(prompt, UserHistory)` call to produce a rephrased/condensed
+  `summary` of what the user has been asking about. The model's `queries` output is
+  discarded and replaced with the grounded list we built — the LLM may rephrase the prose
+  summary, never the provenance.
+- **`draw_summary(query) -> DrawSummary`** — one plain-text paragraph compressing all
+  three layers (user + assistant + tool) of the drawn memory, via one `generate()` call
+  over the rendered `Dose` text. Thin pydantic wrapper (`text`, `covered_turn_ids`) keeps
+  provenance next to the prose even though the payload itself is unstructured.
+- **`draw_roles(query) -> RoleTranscript`** — faithful OpenAI-role reconstruction
+  (`user`/`assistant`/`tool` messages), **no LLM, no condensation**. Reads
+  `TurnNode.messages` directly and maps roles 1:1 (drops `system`); falls back to the
+  derived `user_query`/`tool_calls`/`agent_response` fields for turns ingested via the
+  legacy positional `inject()`.
+
+All three are wrapped in observability spans (see below) and degrade gracefully: if the
+LLM call in `draw_user_history`/`draw_summary` fails, they fall back to a deterministic,
+still-valid result (grounded queries with no rephrase; the raw Dose text) rather than
+raising.
+
+---
+
 ## Metadata Extraction (NER) — folded into Stage A (CURRENT)
 
 NER is **folded into the Stage A LLM call** (clustering v4). Since ingestion already makes
@@ -356,6 +387,79 @@ Airline + retail customer-service. Multi-turn tool-agent-user dialogue. Passes f
 **CluStream (DEFERRED):** Replace hard cluster assignment with online micro-clusters + on-demand macro-clustering. Only build if P1 (metadata) + P2 (links) leave residual scatter after measurement.
 
 **A-Mem baseline (DEFERRED):** Needs OpenAI credits or ollama. If built, must run on LongMemEval+LoCoMo with same two-axis metrics to establish "what Syringe does that A-Mem doesn't."
+
+---
+
+## Observability & IDs (`syringe/observability/`)
+
+An in-house, self-contained tracing layer ("LangSmith for Syringe") — no external
+dependency, off by default, zero overhead when unused.
+
+**IDs.** Every `SessionGraph` gets a `session_id` (`ses_...`, auto-generated or
+caller-supplied via `Syringe(..., session_id=...)`). Every `draw()`/`inject()`/projection
+call mints a fresh `op_id` (`op_...`) at its root. Each traced step is a `Span` with its
+own `span_id`, nested under its operation's root via `parent_id`. Existing domain IDs
+(`TurnNode.turn_id`, `ArtifactNode.artifact_id`) are unchanged and thread through span
+fields (`turn_id=...`, `cluster_id=...`) for correlation.
+
+**Span tree.** `syringe.observability.span(name, **fields)` is a context manager:
+
+```python
+from syringe.observability import Tracer, MemorySink, JSONLSink, use_tracer
+
+tracer = Tracer(session_id=sg.session_id, sink=JSONLSink("trace.jsonl"))
+with use_tracer(tracer):
+    dose = sg.draw("compare that revenue from earlier")   # emits a 'draw' root span
+    hist = sg.draw_user_history("...")                    # its own op_id, own root span
+```
+
+With no `use_tracer(...)` active, `span()` returns a `_NullSpan` whose methods are all
+no-ops — this is the same zero-overhead contract the older `tracelog.log_step` already had,
+now generalized. `MemorySink` (default; bounded ring buffer, good for tests/notebooks) and
+`JSONLSink` (one JSON object per finished span, append-only) ship built in; both are
+best-effort (`emit()` never raises into traced code). Writing a new sink (OTEL exporter,
+LangSmith SDK, a DB) means implementing `Sink.emit(span)`.
+
+**Legacy bridge.** `syringe.utils.tracelog.log_step(...)` (used throughout the retrieval
+cascade and `graph.py`) now dual-emits: it still writes to the old file-logger when
+`enable_trace_log()` was called, AND records a child span under whatever span is currently
+open, whenever a `Tracer` is active. Every existing call site (cluster router, turn
+selector, completeness check, `inject`) is trace-aware for free — no cascade code changed.
+
+**Span status is three-valued:** `ok` (default) / `degraded` (caught an exception, returned
+a fallback — see below) / `error` (uncaught, span records it and re-raises). A degraded
+span is expected/handled; only `error` means something actually broke the call.
+
+## Graceful Degradation (`syringe/observability/degrade.py`)
+
+The single seam every risky call (LLM request, embedding call, protocol hook) should route
+through so a local failure degrades to a valid fallback instead of crashing the caller's
+turn — and so that fallback is always visible on the trace, not a silently swallowed
+`except Exception: pass`.
+
+```python
+from syringe.observability import safe_call, degrade
+
+# one call:
+result = safe_call(llm.generate_structured, prompt, Schema, fallback=Schema(), max_tokens=512)
+
+# whole method:
+@degrade(fallback_factory=lambda self, query: Memory(items=[]))
+def retrieve(self, query, graph): ...
+```
+
+Both open a `degrade.<name>` span; on exception the span is marked `degraded` (with the
+exception type/message) and the fallback is returned. Applied at:
+- **Read path:** `_draw_memory()` (retriever crash → empty `Memory`, so `draw()` ALWAYS
+  returns a valid `Dose`), `draw_user_history`/`draw_summary`'s LLM calls, the completeness
+  check, and artifact fragmenting (fragment failure → fall back to the whole-artifact
+  render rather than dropping the artifact).
+- **Write path:** `_ingest_exchange` resource extraction and the enriched-key embedding
+  call — a failure there no longer aborts ingestion of the turn.
+- **Eval harnesses:** the per-task/per-sample checkpoint loops (appworld, tau-bench,
+  cosql, convmem runners) already caught exceptions to avoid losing a whole run on one bad
+  task; those catches now also emit a `degraded` span (with `task_id`/`sample_id`) so a
+  flaky task shows up on the trace, not just in the checkpoint's `error` field.
 
 ---
 
