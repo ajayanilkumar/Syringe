@@ -32,6 +32,18 @@ class ConAnswer(BaseModel):
         default_factory=list,
         description="One short note per passage: the relevant fact it holds, or "
                     "'not relevant'. This is the chain-of-note reasoning.")
+    date_resolution: str = Field(
+        default="",
+        description="If the question is about WHEN something happened and the "
+                    "relevant passage describes it relative to the passage's own "
+                    "date tag (e.g. a passage dated [8 May 2023] says the event "
+                    "happened 'yesterday'), compute the ABSOLUTE date here by "
+                    "shifting from that tag: 'yesterday' = tag minus 1 day, "
+                    "'last week' = tag minus ~7 days, 'N years ago' = tag year "
+                    "minus N. State the arithmetic, e.g. 'tag 8 May 2023, "
+                    "yesterday -> 7 May 2023'. Leave empty for non-temporal "
+                    "questions. NEVER answer a date question with the tag date "
+                    "when the event was described as relative to it.")
     abstain: bool = Field(
         default=False,
         description="True iff the question asks about something that did NOT "
@@ -39,8 +51,10 @@ class ConAnswer(BaseModel):
     answer: str = Field(
         default="",
         description="The concise factual answer — a short phrase, name, date, or "
-                    "comma-separated list. NOT a full sentence. Empty if abstaining "
-                    "or if the passages don't contain the answer.")
+                    "comma-separated list. NOT a full sentence. For date "
+                    "questions, use the absolute date from date_resolution (not "
+                    "the raw passage tag). Empty if abstaining or if the passages "
+                    "don't contain the answer.")
 
 _ANSWER_PROMPT = """You are answering a question about a long conversation, using \
 the assembled memory below. Answer concisely and factually. If the memory does \

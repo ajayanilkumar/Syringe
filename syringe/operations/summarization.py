@@ -41,6 +41,11 @@ class Summarizer:
         prompt = (
             "Summarize this interaction in 1-2 concise sentences, capturing the key "
             "facts stated (who/what/when, names, numbers, IDs, table/column names). "
+            "PRESERVE any time expressions exactly as stated — both absolute dates "
+            "AND relative ones like 'yesterday', 'last week', 'two years ago', "
+            "'this morning'. Never drop or generalize a time reference (e.g. keep "
+            "'went yesterday', do not rewrite it as 'went'); downstream answers "
+            "resolve these against the turn's date. "
             "Write the summary directly; do not ask for more content.\n\n"
             f"{body}\n\nSummary:"
         )
