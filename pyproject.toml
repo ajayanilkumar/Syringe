@@ -16,9 +16,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# LLM providers (registry: syringe.llm). Each is independently optional and
+# lazily imported; the default provider is OpenAI.
 gemini = ["google-genai>=0.3.0"]
-openai = ["openai>=1.0"]
+openai = ["openai>=1.40"]                              # native structured .parse + gpt-5.x
 anthropic = ["anthropic>=0.20"]
+huggingface = ["huggingface-hub>=0.24"]               # remote Inference API / TGI/vLLM endpoints
+huggingface-local = ["transformers>=4.40"]            # self-hosted local models
 pandas = ["pandas>=2.0"]
 tokens = ["tiktoken>=0.5"]
 viz = ["networkx>=3.0"]
@@ -38,6 +42,7 @@ dev = [
     "pytest>=7.0",
     "pytest-asyncio>=0.23",
     "pandas>=2.0",
+    "openai>=1.40",                 # default provider (live registry/OpenAI tests)
     # storage integration tests: real Postgres/Redis via testcontainers, S3 via moto
     "asyncpg>=0.29",
     "pgvector>=0.3",
@@ -47,7 +52,10 @@ dev = [
     "moto[s3]>=5.0",
 ]
 all = [
+    "openai>=1.40",
     "google-genai>=0.3.0",
+    "anthropic>=0.20",
+    "huggingface-hub>=0.24",
     "pandas>=2.0",
     "tiktoken>=0.5",
     "networkx>=3.0",

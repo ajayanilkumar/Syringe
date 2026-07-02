@@ -23,7 +23,6 @@ if os.getenv("GOOGLE_API_KEY") and not os.getenv("GEMINI_API_KEY"):
 
 from syringe import SyringeConfig
 from syringe.embeddings import GeminiEmbeddingModel
-from syringe.llm import GeminiLLM
 from syringe.eval import JSONLCheckpoint
 from syringe.eval.cosql import load_dialogues, build_cosql_long
 from syringe.eval.cosql.agent import (FullHistoryCoSQLContext,
@@ -37,16 +36,17 @@ def main():
     ap.add_argument("--split", default="dev")
     ap.add_argument("--tasks", type=int, default=10)
     ap.add_argument("--budget", type=int, default=3000)
-    ap.add_argument("--model", default="gemini-3.5-flash")
+    ap.add_argument("--model", default=None,
+                    help="agent model override; default = provider's agent model")
     ap.add_argument("--cosql-dir", default=os.getenv("COSQL_DIR"))
     args = ap.parse_args()
 
     if not args.cosql_dir:
         raise SystemExit("Set COSQL_DIR or pass --cosql-dir to the cosql_dataset directory.")
-    if not os.getenv("GEMINI_API_KEY"):
-        raise SystemExit("Set GOOGLE_API_KEY / GEMINI_API_KEY.")
 
-    llm = GeminiLLM(model=args.model)
+    cfg_provider = SyringeConfig()
+    from syringe.llm import make_agent_llm
+    llm = make_agent_llm(cfg_provider, model=args.model)   # provider from config/env
     embed = GeminiEmbeddingModel()
     cfg = SyringeConfig(context_budget=args.budget, generate_summaries=False,
                         cluster_threshold=0.5)

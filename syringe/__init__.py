@@ -1,15 +1,18 @@
 """Syringe — hierarchical graph-structured session memory for tool-augmented LLM agents.
 
-Quick start (Gemini)::
+Quick start (OpenAI is the default cascade provider)::
 
     from syringe import Syringe, SyringeConfig, DataAnalyticsProtocol, ToolCallRecord
     from syringe.embeddings import GeminiEmbeddingModel
-    from syringe.llm import GeminiLLM
+    from syringe.llm import make_summary_llm, make_reasoning_llm
 
+    # Two-tier cascade: gpt-5.4-nano (summaries) + gpt-5.4-mini (reasoning) by
+    # default; override via SyringeConfig / SYRINGE_LLM_PROVIDER env.
     sg = Syringe(
         protocol=DataAnalyticsProtocol(),
         embedding_model=GeminiEmbeddingModel(),       # gemini-embedding-001
-        llm=GeminiLLM("gemini-2.5-flash"),
+        summary_llm=make_summary_llm(),
+        reasoning_llm=make_reasoning_llm(),
         config=SyringeConfig(context_budget=8000),
     )
 

@@ -28,7 +28,6 @@ if os.getenv("GOOGLE_API_KEY") and not os.getenv("GEMINI_API_KEY"):
 
 from syringe import SyringeConfig
 from syringe.embeddings import GeminiEmbeddingModel
-from syringe.llm import GeminiLLM
 from syringe.eval.taubench import FullHistoryTauContext, SyringeTauContext
 from syringe.eval.taubench.runner import run_tau_tasks
 
@@ -40,26 +39,27 @@ def main():
     ap.add_argument("--split", default="test")
     ap.add_argument("--max-steps", type=int, default=20)
     ap.add_argument("--budget", type=int, default=4000)
-    ap.add_argument("--agent-model", default="gemini-3.5-flash")
-    ap.add_argument("--user-model", default="gemini-2.5-flash",
+    ap.add_argument("--agent-model", default="gpt-5.4-mini")
+    ap.add_argument("--agent-provider", default="openai",
+                    help="litellm provider for the agent (openai|gemini|anthropic).")
+    ap.add_argument("--user-model", default="gpt-5.4-mini",
                     help="User simulator stays fixed (cheaper) so the agent "
                          "comparison is clean.")
+    ap.add_argument("--user-provider", default="openai")
     ap.add_argument("--conditions", default="full_history,syringe")
     args = ap.parse_args()
-
-    if not os.getenv("GEMINI_API_KEY"):
-        raise SystemExit("Set GOOGLE_API_KEY / GEMINI_API_KEY.")
 
     task_indices = list(range(args.tasks))
     print(f"tau-bench {args.env}/{args.split}: {len(task_indices)} tasks | "
           f"agent {args.agent_model} | user {args.user_model} | budget {args.budget}\n")
 
     embed = GeminiEmbeddingModel()
-    # v3 two-tier cascade LLMs (tau's agent runs on litellm, so pass explicitly).
-    summary_llm = GeminiLLM(model="gemini-3.1-flash-lite")
-    reasoning_llm = GeminiLLM(model="gemini-3.5-flash")
     syringe_config = SyringeConfig(context_budget=args.budget,
                                    generate_summaries=True, cluster_threshold=0.55)
+    # v3 two-tier cascade LLMs — provider from config/env (OpenAI by default:
+    # gpt-5.4-nano summaries / gpt-5.4-mini reasoning).
+    from syringe.llm import make_tier_llms
+    summary_llm, reasoning_llm = make_tier_llms(syringe_config)
     factories = {
         "full_history": lambda: FullHistoryTauContext(),
         "syringe": lambda: SyringeTauContext(embed, syringe_config,
@@ -77,9 +77,9 @@ def main():
         print(f"=== condition: {cond} ===")
         res = run_tau_tasks(
             args.env, task_indices,
-            agent_model=args.agent_model, agent_provider="gemini",
+            agent_model=args.agent_model, agent_provider=args.agent_provider,
             context_manager_factory=factories[cond],
-            user_model=args.user_model, user_provider="gemini",
+            user_model=args.user_model, user_provider=args.user_provider,
             task_split=args.split, max_steps=args.max_steps)
         results.append(res)
         print()

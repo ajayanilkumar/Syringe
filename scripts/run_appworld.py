@@ -25,7 +25,6 @@ except ModuleNotFoundError:
 
 from syringe import SyringeConfig
 from syringe.embeddings import GeminiEmbeddingModel
-from syringe.llm import GeminiLLM
 from syringe.eval.appworld import FullHistoryContext, SyringeContext
 from syringe.eval.appworld.runner import run_tasks
 
@@ -36,31 +35,28 @@ def main():
     ap.add_argument("--tasks", type=int, default=3)
     ap.add_argument("--max-steps", type=int, default=20)
     ap.add_argument("--budget", type=int, default=6000)
-    ap.add_argument("--model", default="gemini-3.5-flash")
+    ap.add_argument("--model", default=None,
+                    help="agent model override; default = provider's agent model")
     ap.add_argument("--conditions", default="full_history,syringe")
     ap.add_argument("--server-url", default="http://localhost:8123",
                     help="AppWorld environment server (run in the appworld venv: "
                          "appworld serve environment --port 8123)")
     args = ap.parse_args()
 
-    if not (os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")):
-        raise SystemExit("Set GOOGLE_API_KEY / GEMINI_API_KEY (AppWorld agent needs Gemini).")
-
     from syringe.eval.appworld.client import remote_task_ids
     task_ids = remote_task_ids(split=args.split)[: args.tasks]
-    print(f"AppWorld {args.split}: {len(task_ids)} tasks | model {args.model} "
-          f"| budget {args.budget}\n")
+    print(f"AppWorld {args.split}: {len(task_ids)} tasks | budget {args.budget}\n")
 
-    llm = GeminiLLM(model=args.model)               # code generation
     embed = GeminiEmbeddingModel()
-    # v3 two-tier cascade: light for summaries/gate/routing, heavier for
-    # selection/fragmenting. generate_summaries=True so the router routes on
-    # real summaries (recall-first).
-    summary_llm = GeminiLLM(model="gemini-3.1-flash-lite")
-    reasoning_llm = GeminiLLM(model="gemini-3.5-flash")
     syringe_config = SyringeConfig(context_budget=args.budget,
                                    generate_summaries=True,
                                    cluster_threshold=0.55)
+    # All LLMs via the provider registry — one knob (SYRINGE_LLM_PROVIDER /
+    # config.llm_provider, OpenAI by default) switches agent + cascade tiers.
+    # --model overrides just the agent model.
+    from syringe.llm import make_agent_llm, make_tier_llms
+    llm = make_agent_llm(syringe_config, model=args.model)   # code generation (agent side)
+    summary_llm, reasoning_llm = make_tier_llms(syringe_config)
 
     factories = {
         "full_history": lambda: FullHistoryContext(),

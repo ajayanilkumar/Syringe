@@ -42,13 +42,17 @@ class SyringeConfig:
 
     # Models (interpreted by the chosen provider)
     embedding_model: str = "gemini-embedding-001"
+    # Default LLM provider for the factory (syringe.llm.make_summary_llm /
+    # make_reasoning_llm). "openai" | "gemini". Overridable via SYRINGE_LLM_PROVIDER.
+    llm_provider: str = "openai"
     # Two-tier LLM routing (v3): a LIGHT model handles summaries + cheap "which
     # bucket / is-it-present" decisions (recency gate, cluster routing &
     # assignment); a REASONING model handles "what exactly to pick and why"
-    # (turn selection, artifact fragmenting). Names are documentation; the actual
-    # model objects are passed to Syringe(summary_llm=, reasoning_llm=).
-    summary_model: str = "gemini-3.1-flash-lite"     # light
-    reasoning_model: str = "gemini-3.5-flash"        # reasoning
+    # (turn selection, artifact fragmenting). These names feed the provider
+    # factory; the resulting model objects are passed to
+    # Syringe(summary_llm=, reasoning_llm=).
+    summary_model: str = "gpt-5.4-nano"      # light  (OpenAI default)
+    reasoning_model: str = "gpt-5.4-mini"    # reasoning (OpenAI default)
 
     # Artifact storage
     max_artifact_size_bytes: int = 50_000_000
