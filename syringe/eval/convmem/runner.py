@@ -7,13 +7,40 @@ SessionGraph win on long multi-session histories).
 """
 from __future__ import annotations
 
+import re
 from statistics import mean
 from typing import Callable, Dict, List, Optional
+
+from pydantic import BaseModel, Field
 
 from ...utils.tokens import count_tokens
 from .agent import ConvContextManager, ConvQAResult
 from .loader import ConvSample
 from .score import judge_answer
+
+
+class ConAnswer(BaseModel):
+    """Structured Chain-of-Note answer. Keeps the CoN reasoning benefit (the
+    model still annotates passages via ``notes``) but returns the final answer
+    in a TYPED field — no free-text parsing, so the [Note N] scratchpad can
+    never leak in as the answer.
+
+    ``abstain`` handles the adversarial 'never happened' case explicitly; when
+    True the scorer treats it as an abstention regardless of ``answer``."""
+
+    notes: List[str] = Field(
+        default_factory=list,
+        description="One short note per passage: the relevant fact it holds, or "
+                    "'not relevant'. This is the chain-of-note reasoning.")
+    abstain: bool = Field(
+        default=False,
+        description="True iff the question asks about something that did NOT "
+                    "happen / has no support in the passages.")
+    answer: str = Field(
+        default="",
+        description="The concise factual answer — a short phrase, name, date, or "
+                    "comma-separated list. NOT a full sentence. Empty if abstaining "
+                    "or if the passages don't contain the answer.")
 
 _ANSWER_PROMPT = """You are answering a question about a long conversation, using \
 the assembled memory below. Answer concisely and factually. If the memory does \
@@ -116,13 +143,44 @@ ANSWER: "Dune", "Project Hail Mary"
 Notes and answer:"""
 
 
-def _parse_con_answer(output: str) -> str:
-    """Extract just the ANSWER line from Chain-of-Note output."""
+# Matches an ANSWER marker anywhere on a line, tolerating markdown/format noise:
+# "ANSWER:", "**Answer:**", "Final answer -", "### ANSWER —", etc.
+_ANSWER_RE = re.compile(
+    r"(?:\*{0,2})\s*(?:final\s+)?answer\s*(?:\*{0,2})\s*[:\-—]\s*(.+)",
+    re.IGNORECASE)
+_NOTE_RE = re.compile(r"^\s*(?:\[?\s*note\s*\d+\s*\]?|\*|-)\s*[:.\)]?", re.IGNORECASE)
+
+
+def _parse_con_answer(output: str):
+    """Extract the final answer from Chain-of-Note output.
+
+    Robust to formatting drift (markdown bold, 'Final answer -', mid-line
+    markers) that gpt-5.x/other models introduce. Returns the answer string, or
+    ``None`` to signal the caller that no answer marker was found — the caller
+    must NOT fall back to raw output, since that leaks the [Note N] scratchpad
+    as the 'answer' (the parser-leak bug)."""
+    if not output:
+        return None
+    # Prefer the LAST answer marker (the synthesized answer comes after notes).
     for line in reversed(output.splitlines()):
-        line = line.strip()
-        if line.upper().startswith("ANSWER:"):
-            return line[len("ANSWER:"):].strip()
-    return None  # signal to caller that no ANSWER: line was found
+        m = _ANSWER_RE.search(line)
+        if m:
+            ans = m.group(1).strip().strip("*").strip()
+            if ans:
+                return ans
+    return None
+
+
+def _strip_notes(text: str) -> str:
+    """Drop [Note N]/bullet scratchpad lines, keeping only prose — a last-resort
+    cleanup when no ANSWER marker was produced, so we return the model's actual
+    content rather than its reasoning notes. If EVERYTHING is notes, returns ""
+    (the caller then defaults to "I don't know." rather than leaking notes)."""
+    if not text:
+        return ""
+    kept = [ln.strip() for ln in text.splitlines()
+            if ln.strip() and not _NOTE_RE.match(ln)]
+    return " ".join(kept).strip()
 
 
 _CON_RETRY_PROMPT = """Your previous response did not include an ANSWER: line. \
@@ -148,27 +206,50 @@ def answer_question(agent_llm, context: str, question: str,
     turn fell past the old cap of 12 and the reader answered "I don't know").
     Set an int only to deliberately stress a smaller reading window.
     """
-    if use_chain_of_note:
-        ctx = context or "(empty)"
-        if con_top_k is not None:
-            lines = [l for l in ctx.splitlines() if l.strip()]
-            if len(lines) > con_top_k:
-                ctx = "\n".join(lines[:con_top_k])
-        prompt = _CON_PROMPT.format(context=ctx, question=question)
-    else:
+    if not use_chain_of_note:
         prompt = _ANSWER_PROMPT.format(context=context or "(empty)", question=question)
+        try:
+            return agent_llm.generate(prompt, max_tokens=max_tokens).strip()
+        except Exception as e:
+            return f"[answer error: {e}]"
+
+    ctx = context or "(empty)"
+    if con_top_k is not None:
+        lines = [l for l in ctx.splitlines() if l.strip()]
+        if len(lines) > con_top_k:
+            ctx = "\n".join(lines[:con_top_k])
+    prompt = _CON_PROMPT.format(context=ctx, question=question)
+
+    # Structured path (preferred): the model returns a typed ConAnswer, so the
+    # answer arrives in a dedicated field — no free-text parsing, the [Note N]
+    # scratchpad can never leak in. generate_structured is native for
+    # OpenAI/Gemini and degrades to prompt-embedded-JSON for other providers.
+    try:
+        result = agent_llm.generate_structured(prompt, ConAnswer, max_tokens=max_tokens)
+        if isinstance(result, ConAnswer):
+            if result.abstain:
+                return "[abstain]"
+            ans = (result.answer or "").strip()
+            if ans:
+                return ans
+            # Empty answer without abstain -> the model found nothing usable.
+            return "I don't know."
+    except Exception:
+        pass  # fall through to the text path below
+
+    # Fallback: plain generate + robust text parse (for LLMs whose structured
+    # mode is unavailable/unreliable, e.g. the offline ExtractiveLLM).
     try:
         raw = agent_llm.generate(prompt, max_tokens=max_tokens).strip()
-        if use_chain_of_note:
-            answer = _parse_con_answer(raw)
+        answer = _parse_con_answer(raw)
+        if answer is None:
+            retry = agent_llm.generate(
+                prompt + "\n\n" + raw + "\n\n" + _CON_RETRY_PROMPT,
+                max_tokens=64).strip()
+            answer = _parse_con_answer(retry)
             if answer is None:
-                # No ANSWER: line — re-prompt once rather than leaking a note line.
-                retry = agent_llm.generate(
-                    prompt + "\n\n" + raw + "\n\n" + _CON_RETRY_PROMPT,
-                    max_tokens=64).strip()
-                answer = _parse_con_answer(retry) or retry.strip()
-            return answer
-        return raw
+                answer = _strip_notes(retry) or _strip_notes(raw) or "I don't know."
+        return answer
     except Exception as e:
         return f"[answer error: {e}]"
 
