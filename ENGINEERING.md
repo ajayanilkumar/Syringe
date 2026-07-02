@@ -53,6 +53,58 @@ ArtifactNode (Tier 3) activates **iff** an exchange contains a `tool` message. N
 
 ---
 
+## LLM Provider Registry (`syringe/llm/registry.py`)
+
+Every LLM in the system — the two cascade tiers *and* the benchmark agents —
+is constructed through one registry, so provider selection is a single knob and
+onboarding a provider is one call. This is the seam call sites use instead of
+hardcoding `GeminiLLM(...)` / `OpenAILLM(...)`.
+
+**Concepts.** A **provider** is a registered backend (`openai`, `gemini`,
+`anthropic`, `huggingface`, `huggingface-local`). A **role** is which tier a
+model serves: `summary` (light cascade decisions), `reasoning` (heavy
+selection/fragmenting), or `agent` (the benchmark agent's own model). Each
+provider declares a default model per role.
+
+**Entry points.**
+- `create_llm(role, provider=None, model=None, config=None, **kwargs)` — builds an
+  `LLMInterface` for a role from the active provider. `kwargs` pass through to the
+  builder (temperature, api_key, base_url, ...).
+- `resolve_provider(...)` / `resolve_model(...)` — resolve the provider/model
+  *names* WITHOUT constructing a client (no API key needed; used by tests + tooling).
+- `register_provider(name, builder, role_defaults)` — the extension point. Adding
+  a provider = write an `LLMInterface` subclass + one call with a builder and its
+  per-role default models (all of `summary`/`reasoning`/`agent` required).
+- `make_summary_llm` / `make_reasoning_llm` / `make_agent_llm` (in `factory.py`)
+  are thin role-specific wrappers over `create_llm`.
+
+**Resolution precedence** (provider, then model), highest first:
+1. explicit argument
+2. environment — `SYRINGE_LLM_PROVIDER`, and `SYRINGE_<ROLE>_MODEL`
+3. `SyringeConfig` — `llm_provider`, `summary_model` / `reasoning_model`.
+   *Config model names are provider-SPECIFIC*, so they apply **only when the
+   active provider equals `config.llm_provider`** — switching provider therefore
+   falls through to the target provider's role default rather than carrying, say,
+   an OpenAI model name into Gemini. This is the one non-obvious rule.
+4. the provider's built-in role default.
+
+**Default provider is OpenAI** — `gpt-5.4-nano` (summary) / `gpt-5.4-mini`
+(reasoning, agent). `OpenAILLM` uses `max_completion_tokens` (the gpt-5.x family
+rejects `max_tokens`), native structured output via
+`beta.chat.completions.parse` with a pydantic `response_format`, and
+retry-with-backoff. HuggingFace ships two backends: `HuggingFaceAPILLM` (remote
+Inference API, or any TGI/vLLM/OpenAI-compatible endpoint via `base_url`) and
+`HuggingFaceLocalLLM` (self-hosted in-process `transformers`).
+
+**Switching everything** (cascade + agents, scripts + notebooks) is one string:
+`export SYRINGE_LLM_PROVIDER=anthropic` (or set `config.llm_provider`). Each eval
+notebook has a single `SYRINGE_LLM_PROVIDER='openai'` cell at the top.
+
+Embeddings are a separate interface (`EmbeddingModel`) and are NOT governed by
+this registry — they default to `gemini-embedding-001` independently.
+
+---
+
 ## Core Data Structures
 
 **TopicCluster (Tier 1)** — `syringe/core/types.py`
@@ -583,12 +635,13 @@ use_lineage: bool = True
 
 ```python
 from syringe import Syringe
-from syringe.providers import GeminiLLM, GeminiEmbedding
+from syringe.embeddings import GeminiEmbeddingModel
+from syringe.llm import make_summary_llm, make_reasoning_llm  # registry (OpenAI by default)
 
 sg = Syringe(
-    summary_llm=GeminiLLM("gemini-3.1-flash-lite"),
-    reasoning_llm=GeminiLLM("gemini-3.5-flash"),
-    embedding_model=GeminiEmbedding("gemini-embedding-001"),
+    summary_llm=make_summary_llm(),        # default: gpt-5.4-nano
+    reasoning_llm=make_reasoning_llm(),    # default: gpt-5.4-mini
+    embedding_model=GeminiEmbeddingModel("gemini-embedding-001"),
 )
 
 # Turn without tool

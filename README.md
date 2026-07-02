@@ -34,24 +34,32 @@ uv venv .venv
 VIRTUAL_ENV=.venv uv pip install -r requirements.txt -e .
 ```
 
-`requirements.txt` pulls in the Gemini provider (`google-genai`), `pydantic`,
-`pandas`, `tiktoken`, and `pytest`. The core library only needs `numpy` +
-`pydantic`; everything else (Gemini, OpenAI, Anthropic, sentence-transformers)
-is optional and imported lazily — an offline `HashingEmbeddingModel` +
-`ExtractiveLLM` pair lets you run with **no API key at all** (this is what the
-test suite uses).
+Install a provider extra for whichever LLM you use (OpenAI is the default):
 
-## Quick start (Gemini)
+```bash
+uv pip install -e ".[openai]"     # or .[gemini] / .[anthropic] / .[huggingface]
+```
+
+The core library only needs `numpy` + `pydantic`; every provider (OpenAI,
+Gemini, Anthropic, HuggingFace, sentence-transformers) is optional and imported
+lazily — an offline `HashingEmbeddingModel` + `ExtractiveLLM` pair lets you run
+with **no API key at all** (this is what the test suite uses).
+
+## Quick start
 
 ```python
 from syringe import Syringe, SyringeConfig, DataAnalyticsProtocol
 from syringe.embeddings import GeminiEmbeddingModel
-from syringe.llm import GeminiLLM
+from syringe.llm import make_summary_llm, make_reasoning_llm
 
+# Two-tier cascade LLMs from the provider registry. Default provider is OpenAI
+# (gpt-5.4-nano summaries + gpt-5.4-mini reasoning); switch everything with one
+# env var: SYRINGE_LLM_PROVIDER=openai|gemini|anthropic|huggingface.
 sg = Syringe(
     protocol=DataAnalyticsProtocol(),
     embedding_model=GeminiEmbeddingModel(),        # gemini-embedding-001
-    llm=GeminiLLM("gemini-2.5-flash"),             # or gemini-2.5-pro
+    summary_llm=make_summary_llm(),
+    reasoning_llm=make_reasoning_llm(),
     config=SyringeConfig(context_budget=8000),
 )
 
@@ -70,8 +78,9 @@ sg.inject_messages([
 ])
 ```
 
-Set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) in your environment (a `.env` file
-is picked up automatically if you `load_dotenv()`).
+Set the active provider's key in your environment (`OPENAI_API_KEY` by default;
+`GEMINI_API_KEY`/`ANTHROPIC_API_KEY`/`HF_TOKEN` for the others). A `.env` file is
+picked up automatically if you `load_dotenv()`.
 
 The signature methods are **`draw()`** (assemble context → `Dose`) and
 **`inject_messages()`** (ingest one exchange as a message list — the primary
@@ -163,23 +172,67 @@ See [ENGINEERING.md](ENGINEERING.md#storage-adapters-syringestorage) for the
 architecture, the record schema (which also fixes two silent gaps in the legacy
 serializer), and testing approach.
 
-## Modularity & providers
+## LLM providers & the registry
 
-Providers are pluggable behind small interfaces. Gemini is first-class; OpenAI
-and Anthropic ship too, and an offline `HashingEmbeddingModel` + `ExtractiveLLM`
-let you run with **no API key**.
+Every LLM in Syringe — the two cascade tiers **and** any benchmark agent — is
+built through one **provider registry**, so switching providers is a single knob
+and onboarding a new provider is a one-liner.
+
+**Switch the whole system** with one env var (or `SyringeConfig.llm_provider`):
+
+```bash
+export SYRINGE_LLM_PROVIDER=openai        # default; or gemini | anthropic | huggingface | huggingface-local
+export SYRINGE_REASONING_MODEL=...        # optional per-role model override
+```
+
+**Build LLMs by role** — the registry resolves provider + model for you:
+
+```python
+from syringe.llm import make_summary_llm, make_reasoning_llm, make_agent_llm, create_llm
+
+summary   = make_summary_llm()             # light tier  (default: gpt-5.4-nano)
+reasoning = make_reasoning_llm()           # heavy tier  (default: gpt-5.4-mini)
+agent     = make_agent_llm()               # benchmark agent model
+custom    = create_llm(role="reasoning", provider="anthropic")   # override inline
+```
+
+Model resolution precedence: explicit arg → `SYRINGE_<ROLE>_MODEL` env → config
+(applied only when it matches the active provider) → the provider's role default.
+
+**Onboard a new provider** — subclass `LLMInterface`, then one call:
+
+```python
+from syringe.llm import register_provider
+
+register_provider("myprovider", lambda model, **kw: MyLLM(model, **kw),
+                  {"summary": "small", "reasoning": "big", "agent": "big"})
+# now SYRINGE_LLM_PROVIDER=myprovider switches everything to it
+```
+
+Built-in providers (all optional, lazily imported):
+
+| Provider | Class | Notes |
+|---|---|---|
+| `openai` (default) | `OpenAILLM` | native structured output, retry/backoff |
+| `gemini` | `GeminiLLM` | native JSON mode, thinking-budget control |
+| `anthropic` | `AnthropicLLM` | Claude models |
+| `huggingface` | `HuggingFaceAPILLM` | HF Inference API or any TGI/vLLM endpoint (`base_url=`) |
+| `huggingface-local` | `HuggingFaceLocalLLM` | self-hosted `transformers`, in-process |
+| — (offline) | `ExtractiveLLM` | no API key; used by the test suite |
+
+**Two-tier routing**: a light `summary_llm` handles cheap cascade decisions
+(recency gate, cluster routing) and a heavier `reasoning_llm` handles turn
+selection / artifact fragmenting; pass a single `llm=` to use one for both.
+
+**Embeddings & domains** are pluggable the same way:
 
 | Role | Interface | Implementations |
 |------|-----------|-----------------|
 | Embeddings | `syringe.embeddings.EmbeddingModel` | `GeminiEmbeddingModel`, `OpenAIEmbeddingModel`, `SentenceTransformerEmbeddingModel` (local), `HashingEmbeddingModel` (offline) |
-| LLM        | `syringe.llm.LLMInterface`       | `GeminiLLM`, `OpenAILLM`, `AnthropicLLM`, `ExtractiveLLM` (offline) |
 | Domain     | `syringe.Protocol`               | `DataAnalyticsProtocol`, `SoftwareEngineeringProtocol`, `ResearchProtocol` |
 
 Implement a `Protocol` to support a new domain — the graph, clustering,
-reference detection, and assembly are domain-agnostic. Syringe supports
-**two-tier LLM routing**: a light `summary_llm` for cheap cascade decisions
-(recency gate, cluster routing) and a heavier `reasoning_llm` for turn
-selection/artifact fragmenting; pass one `llm=` to use it for both tiers.
+reference detection, and assembly are domain-agnostic.
 
 ## Tests
 
