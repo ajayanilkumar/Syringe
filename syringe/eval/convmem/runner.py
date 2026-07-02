@@ -134,21 +134,26 @@ ANSWER: <your concise answer, or "I don't know" if the memory doesn't contain it
 def answer_question(agent_llm, context: str, question: str,
                     max_tokens: int = 512,
                     use_chain_of_note: bool = True,
-                    con_top_k: int = 12) -> str:
+                    con_top_k: Optional[int] = None) -> str:
     """Answer ``question`` from assembled ``context`` with the agent LLM.
 
     When ``use_chain_of_note=True`` (default), uses the Chain-of-Note reading
     strategy: annotate each passage → synthesize answer.
 
-    ``con_top_k``: cap the context to at most this many bullet/turn lines before
-    passing to CoN. Prevents context overload (28–35 turns → buried gold turn).
+    ``con_top_k``: OPTIONAL hard cap on the number of context lines the reader
+    sees. Default ``None`` (no cap): ``draw()`` already budget-selects the
+    relevant turns (``context_budget``), so an extra line-cap here just discards
+    evidence Syringe deliberately retrieved — the root cause of the
+    high-recall/low-answer gap in accumulation runs (many turns/draw → the gold
+    turn fell past the old cap of 12 and the reader answered "I don't know").
+    Set an int only to deliberately stress a smaller reading window.
     """
     if use_chain_of_note:
-        # Cap context lines to reduce noise before CoN reads them.
         ctx = context or "(empty)"
-        lines = [l for l in ctx.splitlines() if l.strip()]
-        if len(lines) > con_top_k:
-            ctx = "\n".join(lines[:con_top_k])
+        if con_top_k is not None:
+            lines = [l for l in ctx.splitlines() if l.strip()]
+            if len(lines) > con_top_k:
+                ctx = "\n".join(lines[:con_top_k])
         prompt = _CON_PROMPT.format(context=ctx, question=question)
     else:
         prompt = _ANSWER_PROMPT.format(context=context or "(empty)", question=question)
