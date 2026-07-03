@@ -187,11 +187,13 @@ def _ensure_builtins() -> None:
         "reasoning": "meta-llama/Llama-3.1-8B-Instruct",
         "agent": "meta-llama/Llama-3.1-8B-Instruct",
     })
-    # Local GGUF via llama.cpp (Metal). One quantized model serves all roles;
-    # the default is the Gemma 4 12B QAT-4bit file in the models/ cache.
-    _GEMMA4 = "gemma-4-12b-it-qat-q4_0.gguf"
+    # Local GGUF via llama.cpp (Metal). Two-tier for speed: the tiny edge model
+    # (E2B) handles the high-volume light tier (summaries, routing, recency);
+    # the mid edge model (E4B) does reasoning/answers. Overridable per-role via
+    # SYRINGE_<ROLE>_MODEL to e.g. the 12B for max quality. Files live in the
+    # models/ cache (scripts/download_local_models.py --model all).
     register_provider("gguf", _gguf, {
-        "summary": _GEMMA4,
-        "reasoning": _GEMMA4,
-        "agent": _GEMMA4,
+        "summary": "gemma-4-e2b-it-qat-q4_0.gguf",
+        "reasoning": "gemma-4-e4b-it-qat-q4_0.gguf",
+        "agent": "gemma-4-e4b-it-qat-q4_0.gguf",
     })
