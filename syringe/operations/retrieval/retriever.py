@@ -189,7 +189,9 @@ class Retriever:
             ))
 
         # --- Layer 3: artifact fragmenter ---
-        self._maybe_fragments(mem, query, selected_ids, syringe)
+        # Follow the rerank decision: only pull artifacts for turns that actually
+        # render, so a trimmed turn doesn't leave its tool output behind.
+        self._maybe_fragments(mem, query, render_ids, syringe)
 
         log_step("turn_selector", selected_ids=selected_ids,
                  n_selected=len(turn_dec.selections))
