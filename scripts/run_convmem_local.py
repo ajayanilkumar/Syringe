@@ -1,0 +1,101 @@
+"""Fully-local convmem accumulation run: syringe + full_context (+ mem0 later).
+
+Mirrors notebooks/evals/convmem_accumulation.ipynb but headless + resumable, so
+it runs unattended on the local stack (Gemma 4 gguf via llama.cpp/Metal +
+bge-large embedder). No API keys, no quota.
+
+Usage:
+    python scripts/run_convmem_local.py                 # defaults below
+    python scripts/run_convmem_local.py --max-qa 5 --n-grid 1   # quick smoke
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+# fully local BEFORE importing syringe LLM factory
+os.environ["SYRINGE_LLM_PROVIDER"] = "gguf"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dataset", default="locomo")
+    ap.add_argument("--n-grid", type=int, nargs="+", default=[1, 3, 6])
+    ap.add_argument("--max-qa", type=int, default=40)
+    ap.add_argument("--max-turns", type=int, default=60)
+    ap.add_argument("--budget", type=int, default=4000)
+    ap.add_argument("--conditions", default="syringe,full_history",
+                    help="comma list: syringe,full_history,mem0")
+    args = ap.parse_args()
+
+    from syringe import SyringeConfig
+    from syringe.embeddings import SentenceTransformerEmbeddingModel
+    from syringe.llm import make_summary_llm, make_reasoning_llm, make_agent_llm
+    from syringe.eval import JSONLCheckpoint
+    from syringe.eval.run_id import new_run_id, resume_run_id, latest_run_id, ckpt_path
+    from syringe.eval.convmem import (load_locomo, load_longmemeval, default_path,
+                                     FullHistoryConvContext, SyringeConvContext,
+                                     run_accumulation_checkpointed)
+
+    print("[setup] loading local models (Gemma gguf + bge-large)...", flush=True)
+    t0 = time.time()
+    embed = SentenceTransformerEmbeddingModel("models/bge-large-en-v1.5")
+    agent_llm = make_agent_llm()
+    judge_llm = make_agent_llm()
+    summary_llm = make_summary_llm()
+    reasoning_llm = make_reasoning_llm()
+    # warm the shared gguf instances (loads weights once)
+    summary_llm._get_llm(); reasoning_llm._get_llm()
+    print(f"[setup] ready in {time.time()-t0:.1f}s | "
+          f"summary={summary_llm.model} reasoning={reasoning_llm.model}", flush=True)
+
+    PATH = default_path(args.dataset)
+    assert PATH, f"{args.dataset} JSON not found under data/convmem/"
+    N_LOAD = max(args.n_grid)
+    if args.dataset == "locomo":
+        samples = load_locomo(PATH, limit=N_LOAD, skip_adversarial=False)
+    else:
+        samples = load_longmemeval(PATH, limit=N_LOAD)
+    print(f"[data] {args.dataset}: {len(samples)} samples", flush=True)
+
+    def _syringe():
+        return SyringeConvContext(
+            embed,
+            SyringeConfig(context_budget=args.budget, rerank=True,
+                          rerank_min_score=0.3, generate_summaries=True,
+                          always_include_recent_k=4, use_reference_links=True,
+                          reference_link_m=3, reference_link_threshold=0.5,
+                          link_traversal_hops=1, query_enrich_recent_k=2,
+                          extract_metadata=True),
+            summary_llm=summary_llm, reasoning_llm=reasoning_llm)
+
+    all_conditions = {
+        "syringe": _syringe,
+        "full_history": lambda: FullHistoryConvContext(),
+    }
+    want = [c.strip() for c in args.conditions.split(",")]
+    conditions = {k: all_conditions[k] for k in want if k in all_conditions}
+    print(f"[run] conditions={list(conditions)} n_grid={args.n_grid} "
+          f"max_qa={args.max_qa} max_turns={args.max_turns}", flush=True)
+
+    MODE = "interleave"
+    AGENT_MODEL = "gemma-4-local"
+    _prev = latest_run_id("convmem", args.dataset, MODE, AGENT_MODEL)
+    run_id = resume_run_id(_prev) if _prev else new_run_id()
+    ckpt = JSONLCheckpoint(ckpt_path("convmem", run_id, args.dataset, MODE, AGENT_MODEL))
+    print(f"[run] run_id={run_id} ckpt={ckpt.path}", flush=True)
+
+    run_accumulation_checkpointed(
+        ckpt, conditions, samples, agent_llm, judge_llm,
+        n_grid=args.n_grid, mode=MODE, n_probe_samples=1,
+        max_qa=args.max_qa, max_turns=args.max_turns, progress=True)
+    print("\n[done] resumable at the same run_id.", flush=True)
+
+
+if __name__ == "__main__":
+    main()
