@@ -230,3 +230,7 @@ data/
 results/
 # AppWorld run/eval scratch outputs (regenerated)
 experiments/outputs/
+
+# Local model weights (downloaded from HuggingFace, not versioned)
+models/*
+!models/README.md

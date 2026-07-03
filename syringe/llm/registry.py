@@ -152,6 +152,13 @@ def _ensure_builtins() -> None:
         from .huggingface import HuggingFaceLocalLLM
         return HuggingFaceLocalLLM(model=model, **kw)
 
+    def _gguf(model, **kw):
+        # ``model`` is a .gguf path or a bare filename resolved against the
+        # gitignored models/ cache. One local model serves every role.
+        from .gguf import GGUFLocalLLM
+        from ..utils.model_cache import resolve_gguf_path
+        return GGUFLocalLLM(model_path=resolve_gguf_path(model), model=model, **kw)
+
     register_provider("openai", _openai, {
         "summary": "gpt-5.4-nano",
         "reasoning": "gpt-5.4-mini",
@@ -179,4 +186,12 @@ def _ensure_builtins() -> None:
         "summary": "meta-llama/Llama-3.2-3B-Instruct",
         "reasoning": "meta-llama/Llama-3.1-8B-Instruct",
         "agent": "meta-llama/Llama-3.1-8B-Instruct",
+    })
+    # Local GGUF via llama.cpp (Metal). One quantized model serves all roles;
+    # the default is the Gemma 4 12B QAT-4bit file in the models/ cache.
+    _GEMMA4 = "gemma-4-12b-it-qat-q4_0.gguf"
+    register_provider("gguf", _gguf, {
+        "summary": _GEMMA4,
+        "reasoning": _GEMMA4,
+        "agent": _GEMMA4,
     })

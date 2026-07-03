@@ -16,7 +16,7 @@ __all__ = ["LLMInterface", "ExtractiveLLM", "StubRetrievalLLM",
            "resolve_provider", "resolve_model",
            "make_summary_llm", "make_reasoning_llm", "make_agent_llm", "make_tier_llms",
            "GeminiLLM", "GeminiBatchClient", "OpenAILLM", "AnthropicLLM",
-           "HuggingFaceAPILLM", "HuggingFaceLocalLLM"]
+           "HuggingFaceAPILLM", "HuggingFaceLocalLLM", "GGUFLocalLLM"]
 
 
 def __getattr__(name):
@@ -38,4 +38,7 @@ def __getattr__(name):
     if name == "HuggingFaceLocalLLM":
         from .huggingface import HuggingFaceLocalLLM
         return HuggingFaceLocalLLM
+    if name == "GGUFLocalLLM":
+        from .gguf import GGUFLocalLLM
+        return GGUFLocalLLM
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
