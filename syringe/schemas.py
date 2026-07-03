@@ -58,6 +58,26 @@ class TurnSelectionDecision(BaseModel):
     selections: List[TurnSelection] = Field(default_factory=list)
 
 
+class RerankedTurn(BaseModel):
+    """One turn scored by the Phase-2 precision reranker."""
+
+    turn_id: int
+    relevance: float = Field(
+        ..., description="0.0-1.0: how DIRECTLY this turn answers/addresses the "
+                         "current query (1.0 = contains the answer; 0.0 = on-topic "
+                         "but not actually needed).")
+
+
+class RerankDecision(BaseModel):
+    """Phase-2 precision rerank (spec: recall-then-rerank). Scores the recall
+    set (Phase-1 candidates) by direct relevance so the caller can keep only the
+    turns a reader actually needs — distinct from the recall-tuned Layer-2
+    selector, which is deliberately inclusive."""
+
+    ranked: List[RerankedTurn] = Field(default_factory=list)
+    reasoning: str = Field(default="", description="Brief overall rationale.")
+
+
 class ArtifactFragment(BaseModel):
     """Layer 3 — one artifact's fragment decision (recall-first)."""
 

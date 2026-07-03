@@ -85,6 +85,15 @@ class StubRetrievalLLM(LLMInterface):
         if schema.__name__ == "CompletenessCheck":
             # deterministic: assume the cascade's selection was complete
             return schema(complete=True, missing_turn_ids=[], reasoning="stub")
+        if schema.__name__ == "RerankDecision":
+            # Phase-2 rerank stub: score every listed turn 1.0 (keep-all) so the
+            # default stub path is a no-op trim. Tests needing selective trimming
+            # supply their own scoring LLM. The reranker renders '[turn N]'.
+            from ..schemas import RerankedTurn
+            ids = [int(x) for x in re.findall(r"\[turn (\d+)\]", prompt)]
+            return schema(  # type: ignore[return-value]
+                ranked=[RerankedTurn(turn_id=i, relevance=1.0) for i in ids],
+                reasoning="stub: keep all")
         # default: empty instance
         from .base import _empty_instance
         return _empty_instance(schema)

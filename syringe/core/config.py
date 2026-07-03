@@ -88,6 +88,16 @@ class SyringeConfig:
     llm_cluster_assignment: bool = True  # write-path: v4 Stage A LLM assignment (else cosine fallback)
     completeness_check: bool = True      # final recall-safety pass: back-fill missing turns
 
+    # Phase-2 precision rerank (recall-then-rerank): after the recall-maximizing
+    # cascade builds the candidate set, an OPTIONAL LLM pass scores each turn by
+    # DIRECT relevance so the Dose keeps only what a reader needs. OFF by default
+    # -> today's recall-first behavior, no extra LLM call. When on, adds one
+    # reasoning_llm call per draw.
+    rerank: bool = False                  # enable the Phase-2 precision reranker
+    rerank_min_score: float = 0.3         # keep candidates scoring >= this (0-1)
+    rerank_exempt_recent: bool = True     # recent-k turns bypass the rerank trim
+    rerank_min_keep: int = 1              # never trim below this many turns (safety floor)
+
     # Ablation toggles (all True = full system). Used for the ablation study.
     use_clustering: bool = True          # Tier 1: topical clustering
     use_artifacts: bool = True           # Tier 3: raw artifact storage/retrieval
