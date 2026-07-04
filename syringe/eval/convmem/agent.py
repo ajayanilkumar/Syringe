@@ -223,16 +223,23 @@ class LlamaIndexConvContext(ConvContextManager):
 
 
 class Mem0ConvContext(ConvContextManager):
-    """Mem0 fact-extraction store, query-ranked retrieval."""
+    """Mem0 fact-extraction store, query-ranked retrieval.
+
+    ``backend='local'`` runs mem0 fully offline (llama.cpp Gemma server +
+    local bge-large embedder) — use it in a fully-local run so mem0 doesn't
+    hit an API. Default 'gemini' preserves the original API behavior."""
     name = "mem0"
 
-    def __init__(self, llm_model: str = "gemini-2.5-flash", top_k: int = 20):
+    def __init__(self, llm_model: str = "gemini-2.5-flash", top_k: int = 20,
+                 backend: str = "gemini"):
         self._llm_model = llm_model
         self._top_k = top_k
+        self._backend = backend
 
     def reset(self):
         from ..memory_baselines import Mem0Memory
-        self._mem = Mem0Memory(llm_model=self._llm_model, top_k=self._top_k, query_mode=True)
+        self._mem = Mem0Memory(llm_model=self._llm_model, top_k=self._top_k,
+                               query_mode=True, backend=self._backend)
 
     def record(self, role, content, dia_id=None, date=None):
         self._mem.add_turns([{"role": role, "content": content}])

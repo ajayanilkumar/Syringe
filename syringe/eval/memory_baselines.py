@@ -390,7 +390,15 @@ class Mem0Memory:
     def __init__(self, llm_model: str = "gemini-3.5-flash",
                  embed_model: str = "models/gemini-embedding-001",
                  session_id: str = "syringe_baseline", top_k: int = 20,
-                 query_mode: bool = False):
+                 query_mode: bool = False, backend: str = "gemini",
+                 local_gguf: str = "models/gemma-4-e4b-it-qat-q4_0.gguf",
+                 local_embed: str = "models/bge-large-en-v1.5"):
+        """``backend``: 'gemini' (default, API) or 'local' (fully offline).
+
+        In 'local' mode mem0's fact-extraction LLM runs against a llama.cpp
+        OpenAI-compatible server serving ``local_gguf`` (Gemma), and its embedder
+        is the local ``local_embed`` SentenceTransformer (bge-large) — no API key,
+        no quota, consistent with a fully-local Syringe run."""
         from mem0 import Memory
         from qdrant_client import QdrantClient
 
@@ -405,16 +413,38 @@ class Mem0Memory:
         # query_mode=True  -> rank by the current query (search), Mem0's intended
         # retrieval; useful as a precision-leaning variant.
         self._query_mode = query_mode
-        cfg = {
-            "llm": {"provider": "gemini", "config": {"model": llm_model}},
-            "embedder": {"provider": "gemini",
-                         "config": {"model": embed_model,
-                                    "embedding_dims": self._EMBED_DIMS}},
-            "vector_store": {"provider": "qdrant",
-                             "config": {"client": self._qdrant_client,
-                                        "collection_name": self._session,
-                                        "embedding_model_dims": self._EMBED_DIMS}},
-        }
+
+        if backend == "local":
+            from ..utils.model_cache import resolve_gguf_path
+            from ..utils.llama_server import get_llama_server
+            from sentence_transformers import SentenceTransformer
+            srv = get_llama_server(resolve_gguf_path(local_gguf))
+            # embedding dim must match the local embedder (bge-large = 1024)
+            dims = SentenceTransformer(local_embed).get_sentence_embedding_dimension()
+            cfg = {
+                "llm": {"provider": "openai",
+                        "config": {"model": "gemma-local",
+                                   "openai_base_url": srv.base_url,
+                                   "api_key": "sk-local"}},
+                "embedder": {"provider": "huggingface",
+                             "config": {"model": local_embed,
+                                        "embedding_dims": dims}},
+                "vector_store": {"provider": "qdrant",
+                                 "config": {"client": self._qdrant_client,
+                                            "collection_name": self._session,
+                                            "embedding_model_dims": dims}},
+            }
+        else:
+            cfg = {
+                "llm": {"provider": "gemini", "config": {"model": llm_model}},
+                "embedder": {"provider": "gemini",
+                             "config": {"model": embed_model,
+                                        "embedding_dims": self._EMBED_DIMS}},
+                "vector_store": {"provider": "qdrant",
+                                 "config": {"client": self._qdrant_client,
+                                            "collection_name": self._session,
+                                            "embedding_model_dims": self._EMBED_DIMS}},
+            }
         self._mem = Memory.from_config(cfg)
 
     def add_turns(self, messages: List[Dict[str, Any]]) -> None:
