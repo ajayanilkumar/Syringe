@@ -31,6 +31,8 @@ def main():
     ap.add_argument("--budget", type=int, default=4000)
     ap.add_argument("--conditions", default="syringe,full_history",
                     help="comma list: syringe,full_history,mem0")
+    ap.add_argument("--fresh", action="store_true",
+                    help="start a new run_id instead of resuming the latest")
     args = ap.parse_args()
 
     from syringe import SyringeConfig
@@ -85,9 +87,15 @@ def main():
 
     MODE = "interleave"
     AGENT_MODEL = "gemma-4-local"
-    _prev = latest_run_id("convmem", args.dataset, MODE, AGENT_MODEL)
+    # Encode max_qa in the checkpoint tag: the probe set size is part of the
+    # experiment identity, so a 5-QA smoke and a 20-QA run never collide under
+    # one run_id (checkpoint is_done keys on (condition, N) only, so mixing
+    # max_qa in one file would silently skip/mismatch N points).
+    QATAG = f"qa{args.max_qa}"
+    tags = (args.dataset, MODE, AGENT_MODEL, QATAG)
+    _prev = None if args.fresh else latest_run_id("convmem", *tags)
     run_id = resume_run_id(_prev) if _prev else new_run_id()
-    ckpt = JSONLCheckpoint(ckpt_path("convmem", run_id, args.dataset, MODE, AGENT_MODEL))
+    ckpt = JSONLCheckpoint(ckpt_path("convmem", run_id, *tags))
     print(f"[run] run_id={run_id} ckpt={ckpt.path}", flush=True)
 
     run_accumulation_checkpointed(
