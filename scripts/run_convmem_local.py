@@ -2,7 +2,7 @@
 
 Mirrors notebooks/evals/convmem_accumulation.ipynb but headless + resumable, so
 it runs unattended on the local stack (Gemma 4 gguf via llama.cpp/Metal +
-bge-large embedder). No API keys, no quota.
+bge-base embedder). No API keys, no quota.
 
 Usage:
     python scripts/run_convmem_local.py                 # defaults below
@@ -44,9 +44,9 @@ def main():
                                      FullHistoryConvContext, SyringeConvContext,
                                      run_accumulation_checkpointed)
 
-    print("[setup] loading local models (Gemma gguf + bge-large)...", flush=True)
+    print("[setup] loading local models (Gemma E4B gguf + bge-base)...", flush=True)
     t0 = time.time()
-    embed = SentenceTransformerEmbeddingModel("models/bge-large-en-v1.5")
+    embed = SentenceTransformerEmbeddingModel("models/bge-base-en-v1.5")
     agent_llm = make_agent_llm()
     judge_llm = make_agent_llm()
     summary_llm = make_summary_llm()

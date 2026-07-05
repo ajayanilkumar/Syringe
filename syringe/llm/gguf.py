@@ -21,8 +21,9 @@ class GGUFLocalLLM(LLMInterface):
     """llama.cpp-backed local chat model.
 
     ``model_path``: path to a local .gguf file.
-    ``n_ctx``: context window (Gemma 4 supports large; 8192 is a safe default
-    that fits memory alongside the KV cache).
+    ``n_ctx``: context window. Default 4096 — the KV cache scales with n_ctx, so
+    a smaller window meaningfully cuts RAM; Syringe Doses are typically ~2-4K
+    tokens, so this is ample. Raise it for very long single prompts.
     ``n_gpu_layers``: -1 offloads all layers to Metal/GPU (fastest); 0 = CPU.
     Llama instances are cached per (path, n_ctx) so repeated construction in a
     run reuses the loaded weights.
@@ -31,7 +32,7 @@ class GGUFLocalLLM(LLMInterface):
     _INSTANCES: dict = {}
 
     def __init__(self, model_path: str, model: Optional[str] = None,
-                 n_ctx: int = 8192, n_gpu_layers: int = -1,
+                 n_ctx: int = 4096, n_gpu_layers: int = -1,
                  temperature: float = 0.0, chat_format: Optional[str] = None,
                  verbose: bool = False):
         self.model_path = model_path

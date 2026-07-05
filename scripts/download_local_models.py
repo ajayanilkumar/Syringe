@@ -27,9 +27,14 @@ GGUF_MODELS = {
     "e2b": ("google/gemma-4-E2B-it-qat-q4_0-gguf", "gemma-4-e2b-it-qat-q4_0.gguf"),
 }
 
-# Embedder repo (sentence-transformers layout).
-EMBED_REPO = "BAAI/bge-large-en-v1.5"
-EMBED_LOCAL_DIR = "bge-large-en-v1.5"
+# Embedder variants (sentence-transformers layout). base is the memory/quality
+# sweet spot (~440MB, 768-dim); small is tiniest (~130MB, 384-dim); large is
+# highest quality (~1.3GB, 1024-dim).
+EMBED_MODELS = {
+    "small": ("BAAI/bge-small-en-v1.5", "bge-small-en-v1.5"),
+    "base": ("BAAI/bge-base-en-v1.5", "bge-base-en-v1.5"),
+    "large": ("BAAI/bge-large-en-v1.5", "bge-large-en-v1.5"),
+}
 
 
 def _pick_gguf_file(repo: str) -> str:
@@ -67,22 +72,29 @@ def download_llm(which: str = "12b") -> Path:
     return target
 
 
-def download_embedder() -> Path:
+def download_embedder(which: str = "base") -> Path:
     from huggingface_hub import snapshot_download
-    dest = models_dir() / EMBED_LOCAL_DIR
-    print(f"[embed] downloading {EMBED_REPO} -> {dest}")
-    snapshot_download(repo_id=EMBED_REPO, local_dir=str(dest),
+    repo, local_dir = EMBED_MODELS[which]
+    dest = models_dir() / local_dir
+    if dest.exists() and any(dest.iterdir()):
+        print(f"[embed:{which}] already present: {dest}")
+        return dest
+    print(f"[embed:{which}] downloading {repo} -> {dest}")
+    snapshot_download(repo_id=repo, local_dir=str(dest),
                       ignore_patterns=["*.onnx", "*.h5", "*.msgpack",
                                        "onnx/*", "openvino/*"])
-    print(f"[embed] ready: {dest}")
+    print(f"[embed:{which}] ready: {dest}")
     return dest
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="12b",
+    ap.add_argument("--model", default="e4b",
                     choices=list(GGUF_MODELS) + ["all"],
-                    help="which GGUF LLM(s) to download (default: 12b)")
+                    help="which GGUF LLM(s) to download (default: e4b)")
+    ap.add_argument("--embed", default="base",
+                    choices=list(EMBED_MODELS) + ["all"],
+                    help="which embedder to download (default: base)")
     ap.add_argument("--llm", action="store_true", help="download only the GGUF LLM(s)")
     ap.add_argument("--embedder", action="store_true", help="download only the embedder")
     args = ap.parse_args()
@@ -92,9 +104,11 @@ def main():
         for w in which:
             download_llm(w)
     if args.embedder or both:
-        download_embedder()
+        which = list(EMBED_MODELS) if args.embed == "all" else [args.embed]
+        for w in which:
+            download_embedder(w)
     print("\nDone. Use provider 'gguf' (SYRINGE_LLM_PROVIDER=gguf) + "
-          "SentenceTransformerEmbeddingModel(models/bge-large-en-v1.5).")
+          "SentenceTransformerEmbeddingModel(models/bge-base-en-v1.5).")
 
 
 if __name__ == "__main__":

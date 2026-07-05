@@ -187,13 +187,15 @@ def _ensure_builtins() -> None:
         "reasoning": "meta-llama/Llama-3.1-8B-Instruct",
         "agent": "meta-llama/Llama-3.1-8B-Instruct",
     })
-    # Local GGUF via llama.cpp (Metal). Two-tier for speed: the tiny edge model
-    # (E2B) handles the high-volume light tier (summaries, routing, recency);
-    # the mid edge model (E4B) does reasoning/answers. Overridable per-role via
-    # SYRINGE_<ROLE>_MODEL to e.g. the 12B for max quality. Files live in the
-    # models/ cache (scripts/download_local_models.py --model all).
+    # Local GGUF via llama.cpp (Metal). ONE model (E4B) serves every role by
+    # default: because GGUFLocalLLM caches instances by (path, n_ctx), a single
+    # model file loads ONCE and is shared across summary/reasoning/agent — so the
+    # memory footprint is one model (~5GB), not the ~8.5GB of loading E2B+E4B
+    # separately. Override a role via SYRINGE_<ROLE>_MODEL (e.g. E2B for a faster
+    # light tier if you have RAM headroom, or the 12B for max-quality answers).
+    _E4B = "gemma-4-e4b-it-qat-q4_0.gguf"
     register_provider("gguf", _gguf, {
-        "summary": "gemma-4-e2b-it-qat-q4_0.gguf",
-        "reasoning": "gemma-4-e4b-it-qat-q4_0.gguf",
-        "agent": "gemma-4-e4b-it-qat-q4_0.gguf",
+        "summary": _E4B,
+        "reasoning": _E4B,
+        "agent": _E4B,
     })
