@@ -39,7 +39,15 @@ class HashingEmbeddingModel(EmbeddingModel):
 
 class SentenceTransformerEmbeddingModel(EmbeddingModel):
     def __init__(self, model: str = "all-MiniLM-L6-v2", device: Optional[str] = None):
+        import os
         from sentence_transformers import SentenceTransformer
+
+        # A relative path like "models/bge-base-en-v1.5" is otherwise mistaken for
+        # a HuggingFace repo id (-> 401) when the CWD isn't the repo root (e.g. a
+        # notebook). If it resolves to an existing local dir, pass the ABSOLUTE
+        # path so it always loads offline regardless of CWD.
+        if os.path.isdir(model):
+            model = os.path.abspath(model)
 
         self._model = SentenceTransformer(model, device=device)
 
