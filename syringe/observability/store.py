@@ -1,0 +1,266 @@
+"""Durable observability store (SQLite) — captures every Syringe run so it can
+be browsed after the process (and the UI/backend) shut down.
+
+The existing span tracer captures TRANSIENT per-operation call trees. This store
+captures the DURABLE session history the UI needs:
+
+  sessions   — one row per SessionGraph run (id, label, timestamps, counts)
+  turns      — one row per ingest (inject): the exchange, summary, cluster, meta
+  draws      — one row per draw(): query, resolved query, the assembled Dose,
+               the route trace (routed clusters + per-turn scores), cascade trace
+  snapshots  — the graph state (clusters + summaries, turn ids) captured AFTER
+               each turn, so the UI can scrub to any point in the session
+  spans      — the observability span tree (mirrors JSONLSink), keyed by session
+
+One local .db file (default ``.syringe/observability.db``) survives shutdown and
+is fast to query for the run-list + drill-down UI. Large/structured payloads
+(embeddings-free doses, traces, message lists) are stored as JSON text columns.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+def default_db_path() -> Path:
+    env = os.getenv("SYRINGE_OBSERVABILITY_DB")
+    if env:
+        return Path(env)
+    return Path(os.getenv("SYRINGE_HOME", ".syringe")) / "observability.db"
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id   TEXT PRIMARY KEY,
+    label        TEXT,
+    created_at   REAL NOT NULL,
+    updated_at   REAL NOT NULL,
+    n_turns      INTEGER NOT NULL DEFAULT 0,
+    n_draws      INTEGER NOT NULL DEFAULT 0,
+    metadata     TEXT
+);
+CREATE TABLE IF NOT EXISTS turns (
+    session_id   TEXT NOT NULL,
+    turn_id      INTEGER NOT NULL,
+    created_at   REAL NOT NULL,
+    user_query   TEXT,
+    resolved_text TEXT,
+    agent_response TEXT,
+    turn_summary TEXT,
+    cluster_id   TEXT,
+    event_date   TEXT,
+    entities     TEXT,
+    keyphrases   TEXT,
+    resources    TEXT,
+    tool_calls   TEXT,
+    messages     TEXT,
+    token_count  INTEGER,
+    PRIMARY KEY (session_id, turn_id)
+);
+CREATE INDEX IF NOT EXISTS ix_turns_session ON turns (session_id);
+CREATE TABLE IF NOT EXISTS draws (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id    TEXT NOT NULL,
+    seq           INTEGER NOT NULL,          -- draw order within the session
+    at_turn_count INTEGER NOT NULL,          -- how many turns existed when drawn
+    created_at    REAL NOT NULL,
+    query         TEXT,
+    resolved_query TEXT,
+    routed_via    TEXT,
+    routed_clusters TEXT,
+    query_entities TEXT,
+    reasoning     TEXT,
+    scored_turns  TEXT,                       -- [{turn_id,cluster_id,score,text}]
+    cascade_trace TEXT,                       -- {layer: reasoning}
+    referenced_turn_ids TEXT,
+    referenced_artifact_ids TEXT,
+    dose_sections TEXT,                       -- {section: text}
+    dose_text     TEXT,                       -- rendered dose (chat view)
+    total_tokens  INTEGER,
+    used_memory   INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_draws_session ON draws (session_id);
+CREATE TABLE IF NOT EXISTS snapshots (
+    session_id   TEXT NOT NULL,
+    turn_count   INTEGER NOT NULL,            -- state AFTER this many turns
+    created_at   REAL NOT NULL,
+    clusters     TEXT,                        -- [{cluster_id,label,summary,turn_ids,turn_count,importance}]
+    n_clusters   INTEGER,
+    n_turns      INTEGER,
+    n_edges      INTEGER,
+    PRIMARY KEY (session_id, turn_count)
+);
+CREATE INDEX IF NOT EXISTS ix_snap_session ON snapshots (session_id);
+CREATE TABLE IF NOT EXISTS spans (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   TEXT,
+    op_id        TEXT,
+    span_id      TEXT,
+    parent_id    TEXT,
+    name         TEXT,
+    status       TEXT,
+    start_ts     REAL,
+    end_ts       REAL,
+    duration_ms  REAL,
+    error        TEXT,
+    fields       TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_spans_session ON spans (session_id);
+CREATE INDEX IF NOT EXISTS ix_spans_op ON spans (op_id);
+"""
+
+
+def _j(obj: Any) -> Optional[str]:
+    if obj is None:
+        return None
+    try:
+        return json.dumps(obj, default=str)
+    except Exception:
+        return None
+
+
+class SQLiteObservabilityStore:
+    """Thread-safe SQLite writer/reader for durable run capture.
+
+    Uses a single connection guarded by a lock (SQLite is fine for this
+    write-light, browse-heavy workload) with WAL mode for concurrent reads
+    (the FastAPI server reads while a run writes)."""
+
+    def __init__(self, path: Optional[str] = None):
+        self.path = Path(path) if path else default_db_path()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.executescript(_SCHEMA)
+        self._conn.commit()
+
+    # ----- writes ------------------------------------------------------- #
+    def upsert_session(self, session_id: str, label: Optional[str] = None,
+                       metadata: Optional[dict] = None) -> None:
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO sessions (session_id,label,created_at,updated_at,metadata)
+                   VALUES (?,?,?,?,?)
+                   ON CONFLICT(session_id) DO UPDATE SET updated_at=?,
+                     label=COALESCE(?,label), metadata=COALESCE(?,metadata)""",
+                (session_id, label, now, now, _j(metadata), now, label, _j(metadata)))
+            self._conn.commit()
+
+    def record_turn(self, session_id: str, turn: Dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT OR REPLACE INTO turns (session_id,turn_id,created_at,
+                     user_query,resolved_text,agent_response,turn_summary,cluster_id,
+                     event_date,entities,keyphrases,resources,tool_calls,messages,token_count)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (session_id, turn["turn_id"], time.time(),
+                 turn.get("user_query"), turn.get("resolved_text"),
+                 turn.get("agent_response"), turn.get("turn_summary"),
+                 turn.get("cluster_id"), turn.get("event_date"),
+                 _j(turn.get("entities")), _j(turn.get("keyphrases")),
+                 _j(turn.get("resources")), _j(turn.get("tool_calls")),
+                 _j(turn.get("messages")), turn.get("token_count")))
+            self._conn.execute(
+                "UPDATE sessions SET n_turns=n_turns+1, updated_at=? WHERE session_id=?",
+                (time.time(), session_id))
+            self._conn.commit()
+
+    def record_draw(self, session_id: str, draw: Dict[str, Any]) -> None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(MAX(seq),-1)+1 AS s FROM draws WHERE session_id=?",
+                (session_id,)).fetchone()
+            seq = row["s"]
+            self._conn.execute(
+                """INSERT INTO draws (session_id,seq,at_turn_count,created_at,query,
+                     resolved_query,routed_via,routed_clusters,query_entities,reasoning,
+                     scored_turns,cascade_trace,referenced_turn_ids,referenced_artifact_ids,
+                     dose_sections,dose_text,total_tokens,used_memory)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (session_id, seq, draw.get("at_turn_count", 0), time.time(),
+                 draw.get("query"), draw.get("resolved_query"), draw.get("routed_via"),
+                 _j(draw.get("routed_clusters")), _j(draw.get("query_entities")),
+                 draw.get("reasoning"), _j(draw.get("scored_turns")),
+                 _j(draw.get("cascade_trace")), _j(draw.get("referenced_turn_ids")),
+                 _j(draw.get("referenced_artifact_ids")), _j(draw.get("dose_sections")),
+                 draw.get("dose_text"), draw.get("total_tokens"),
+                 1 if draw.get("used_memory") else 0))
+            self._conn.execute(
+                "UPDATE sessions SET n_draws=n_draws+1, updated_at=? WHERE session_id=?",
+                (time.time(), session_id))
+            self._conn.commit()
+
+    def record_snapshot(self, session_id: str, turn_count: int,
+                        clusters: List[dict], n_turns: int, n_edges: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT OR REPLACE INTO snapshots
+                     (session_id,turn_count,created_at,clusters,n_clusters,n_turns,n_edges)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (session_id, turn_count, time.time(), _j(clusters),
+                 len(clusters), n_turns, n_edges))
+            self._conn.commit()
+
+    def record_span(self, span: Dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO spans (session_id,op_id,span_id,parent_id,name,status,
+                     start_ts,end_ts,duration_ms,error,fields)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (span.get("session_id"), span.get("op_id"), span.get("span_id"),
+                 span.get("parent_id"), span.get("name"), span.get("status"),
+                 span.get("start_ts"), span.get("end_ts"), span.get("duration_ms"),
+                 span.get("error"), _j(span.get("fields"))))
+            self._conn.commit()
+
+    # ----- reads (for the API) ------------------------------------------- #
+    def _rows(self, sql: str, params=()) -> List[dict]:
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    def list_sessions(self) -> List[dict]:
+        return self._rows("SELECT * FROM sessions ORDER BY created_at DESC")
+
+    def get_session(self, session_id: str) -> Optional[dict]:
+        rows = self._rows("SELECT * FROM sessions WHERE session_id=?", (session_id,))
+        return rows[0] if rows else None
+
+    def get_turns(self, session_id: str) -> List[dict]:
+        return self._rows("SELECT * FROM turns WHERE session_id=? ORDER BY turn_id",
+                          (session_id,))
+
+    def get_draws(self, session_id: str) -> List[dict]:
+        return self._rows("SELECT * FROM draws WHERE session_id=? ORDER BY seq",
+                          (session_id,))
+
+    def get_snapshots(self, session_id: str) -> List[dict]:
+        return self._rows("SELECT * FROM snapshots WHERE session_id=? ORDER BY turn_count",
+                          (session_id,))
+
+    def get_snapshot_at(self, session_id: str, turn_count: int) -> Optional[dict]:
+        rows = self._rows(
+            "SELECT * FROM snapshots WHERE session_id=? AND turn_count<=? "
+            "ORDER BY turn_count DESC LIMIT 1", (session_id, turn_count))
+        return rows[0] if rows else None
+
+    def get_spans(self, session_id: str) -> List[dict]:
+        return self._rows("SELECT * FROM spans WHERE session_id=? ORDER BY start_ts",
+                          (session_id,))
+
+    def delete_session(self, session_id: str) -> None:
+        with self._lock:
+            for t in ("turns", "draws", "snapshots", "spans", "sessions"):
+                self._conn.execute(f"DELETE FROM {t} WHERE session_id=?", (session_id,))
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()

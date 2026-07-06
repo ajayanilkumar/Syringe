@@ -234,3 +234,6 @@ experiments/outputs/
 # Local model weights (downloaded from HuggingFace, not versioned)
 models/*
 !models/README.md
+
+# Local observability capture DB
+.syringe/
