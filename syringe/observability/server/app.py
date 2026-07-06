@@ -109,6 +109,14 @@ def create_app(db_path: Optional[str] = None):
         store.delete_session(session_id)
         return {"deleted": session_id}
 
+    # Serve the built UI (syringe/observability/ui/dist) if present, so the whole
+    # thing runs from one process: python -m syringe.observability.server.
+    from pathlib import Path
+    dist = Path(__file__).resolve().parents[1] / "ui" / "dist"
+    if dist.is_dir():
+        from fastapi.staticfiles import StaticFiles
+        app.mount("/", StaticFiles(directory=str(dist), html=True), name="ui")
+
     app.state.store = store
     return app
 

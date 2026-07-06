@@ -1,0 +1,78 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* --- Syringe clinical console theme --- */
+/* Tokens as R G B triplets (for Tailwind's <alpha-value>). Light is the base;
+   dark overrides via the media query AND the data-theme selectors, so the
+   toggle wins in both directions. */
+:root {
+  --ground: 247 249 250;   /* #f7f9fa  faint cyan-bias off-white */
+  --surface: 255 255 255;
+  --raised: 241 245 246;
+  --ink: 28 33 40;         /* near-black slate */
+  --muted: 96 110 120;     /* slate-grey, teal bias */
+  --line: 222 229 232;
+  --accent: 13 148 136;    /* #0d9488 clinical teal (darker for light bg contrast) */
+  --ok: 34 134 58;
+  --warn: 176 122 10;
+  --crit: 209 46 41;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: 13 17 23;     /* #0d1117 */
+    --surface: 22 27 34;    /* #161b22 */
+    --raised: 30 37 46;
+    --ink: 230 237 243;     /* #e6edf3 */
+    --muted: 125 133 144;   /* #7d8590 */
+    --line: 42 50 60;
+    --accent: 45 212 191;   /* #2dd4bf brighter teal on dark */
+    --ok: 63 185 80;
+    --warn: 210 153 34;
+    --crit: 248 81 73;
+  }
+}
+/* Explicit toggle overrides (must beat the media query both ways). */
+:root[data-theme='light'] {
+  --ground: 247 249 250; --surface: 255 255 255; --raised: 241 245 246;
+  --ink: 28 33 40; --muted: 96 110 120; --line: 222 229 232;
+  --accent: 13 148 136; --ok: 34 134 58; --warn: 176 122 10; --crit: 209 46 41;
+}
+:root[data-theme='dark'] {
+  --ground: 13 17 23; --surface: 22 27 34; --raised: 30 37 46;
+  --ink: 230 237 243; --muted: 125 133 144; --line: 42 50 60;
+  --accent: 45 212 191; --ok: 63 185 80; --warn: 210 153 34; --crit: 248 81 73;
+}
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: rgb(var(--ground));
+  color: rgb(var(--ink));
+  font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Uppercase micro-label (eyebrows: TIER 1 / INGEST / DOSE). */
+.eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: rgb(var(--muted));
+}
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+/* thin, subtle scrollbars for the console panes */
+*::-webkit-scrollbar { width: 9px; height: 9px; }
+*::-webkit-scrollbar-thumb {
+  background: rgb(var(--line)); border-radius: 6px;
+}
+*::-webkit-scrollbar-track { background: transparent; }
+
+:focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: 1px; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

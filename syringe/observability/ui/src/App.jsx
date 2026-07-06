@@ -1,0 +1,105 @@
+import React from 'react'
+import { api } from './api'
+import {
+  useTheme, ThemeToggle, Eyebrow, Id, Pill, KV, Panel, Score, Pre, Empty,
+} from './components'
+import { SessionView } from './SessionView'
+
+function timeAgo(ts) {
+  if (!ts) return ''
+  const s = Math.floor(Date.now() / 1000 - ts)
+  if (s < 60) return `${s}s ago`
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
+  return `${Math.floor(s / 86400)}d ago`
+}
+
+function SessionRow({ s, active, onClick }) {
+  return (
+    <button onClick={onClick}
+      className={`w-full text-left px-3 py-2.5 border-b border-line transition-colors
+        ${active ? 'bg-accent/10 border-l-2 border-l-accent' : 'hover:bg-raised border-l-2 border-l-transparent'}`}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[13px] font-medium text-ink truncate">
+          {s.label || 'Session'}
+        </span>
+        <span className="text-[10px] text-muted whitespace-nowrap">{timeAgo(s.created_at)}</span>
+      </div>
+      <div className="flex items-center gap-2 mt-1">
+        <Id dim>{s.session_id.slice(0, 16)}</Id>
+      </div>
+      <div className="flex items-center gap-3 mt-1.5 text-[10px] text-muted mono tabular-nums">
+        <span>{s.n_turns} turns</span>
+        <span>{s.n_draws} draws</span>
+      </div>
+    </button>
+  )
+}
+
+export default function App() {
+  const [theme, toggle] = useTheme()
+  const [sessions, setSessions] = React.useState(null)
+  const [selected, setSelected] = React.useState(null)
+  const [err, setErr] = React.useState(null)
+
+  const load = React.useCallback(() => {
+    api.sessions().then((s) => {
+      setSessions(s)
+      setSelected((cur) => cur || (s[0] && s[0].session_id))
+    }).catch((e) => setErr(String(e)))
+  }, [])
+
+  React.useEffect(() => { load() }, [load])
+
+  return (
+    <div className="h-full flex flex-col">
+      {/* top bar */}
+      <header className="flex items-center justify-between px-4 h-12 border-b border-line bg-surface shrink-0">
+        <div className="flex items-center gap-2.5">
+          <span className="text-accent text-lg" aria-hidden>⊹</span>
+          <span className="font-semibold text-ink tracking-tight">Syringe</span>
+          <Eyebrow className="mt-0.5">Observability</Eyebrow>
+        </div>
+        <div className="flex items-center gap-3">
+          <button onClick={load}
+            className="text-xs mono text-muted hover:text-ink border border-line rounded px-2 py-1">
+            ↻ refresh
+          </button>
+          <ThemeToggle theme={theme} onToggle={toggle} />
+        </div>
+      </header>
+
+      <div className="flex-1 flex min-h-0">
+        {/* sessions rail */}
+        <aside className="w-72 border-r border-line bg-surface flex flex-col shrink-0">
+          <div className="px-3 py-2 border-b border-line flex items-center justify-between">
+            <Eyebrow>Sessions</Eyebrow>
+            <span className="text-[10px] text-muted mono tabular-nums">
+              {sessions ? sessions.length : '·'}
+            </span>
+          </div>
+          <div className="overflow-y-auto flex-1">
+            {err && <Empty>Backend unreachable.<br /><span className="mono text-[11px]">{err}</span></Empty>}
+            {!err && sessions === null && <Empty>Loading…</Empty>}
+            {!err && sessions && sessions.length === 0 && (
+              <Empty>No runs captured yet.<br />
+                <span className="mono text-[11px]">Run with SYRINGE_OBSERVE=1</span></Empty>
+            )}
+            {sessions && sessions.map((s) => (
+              <SessionRow key={s.session_id} s={s}
+                active={s.session_id === selected}
+                onClick={() => setSelected(s.session_id)} />
+            ))}
+          </div>
+        </aside>
+
+        {/* session detail */}
+        <main className="flex-1 min-w-0 overflow-hidden">
+          {selected
+            ? <SessionView sessionId={selected} onDeleted={() => { setSelected(null); load() }} />
+            : <Empty>Select a session.</Empty>}
+        </main>
+      </div>
+    </div>
+  )
+}
