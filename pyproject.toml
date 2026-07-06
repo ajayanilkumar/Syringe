@@ -38,6 +38,8 @@ storage = [                                        # all storage backends at onc
     "redis>=5.0",
     "aioboto3>=12.0",
 ]
+# Observability UI backend (the store itself needs only stdlib sqlite3).
+observability = ["fastapi>=0.100", "uvicorn>=0.20"]
 dev = [
     "pytest>=7.0",
     "pytest-asyncio>=0.23",
@@ -50,6 +52,9 @@ dev = [
     "aioboto3>=12.0",
     "testcontainers>=4.0",
     "moto[s3]>=5.0",
+    "fastapi>=0.100",               # observability server tests
+    "uvicorn>=0.20",
+    "httpx>=0.24",                  # fastapi TestClient
 ]
 all = [
     "openai>=1.40",
