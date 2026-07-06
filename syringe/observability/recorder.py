@@ -76,6 +76,26 @@ def _clusters_snapshot(graph) -> List[dict]:
     return snap
 
 
+class _StoreSpanSink:
+    """A tracer Sink that persists finished spans into the observability store,
+    so the UI can show the full timing/decision tree per session."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def emit(self, span) -> None:
+        try:
+            self.store.record_span(span.to_dict())
+        except Exception:
+            pass
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
 class Recorder:
     """Bound to one SessionGraph; writes its history to the shared store."""
 
@@ -85,11 +105,27 @@ class Recorder:
         self.store = store or get_store()
         self.session_id = graph.session_id
         meta = {
-            "n_turns_config_budget": getattr(graph.config, "context_budget", None),
+            "context_budget": getattr(graph.config, "context_budget", None),
+            "rerank": getattr(graph.config, "rerank", None),
             "summary_llm": getattr(getattr(graph, "summary_llm", None), "model", None),
             "reasoning_llm": getattr(getattr(graph, "reasoning_llm", None), "model", None),
+            "embedding_model": type(getattr(graph, "embedding_model", None)).__name__,
         }
         self.store.upsert_session(self.session_id, label=label, metadata=meta)
+        # Attach a per-session tracer so spans (cascade decisions, timings) are
+        # captured too. Uses the ambient contextvar tracer if the caller already
+        # set one; otherwise installs ours for this graph's session.
+        self._install_tracer()
+
+    def _install_tracer(self):
+        try:
+            from .trace import Tracer, current_tracer, set_tracer
+            if current_tracer() is not None:
+                return  # respect a tracer the caller already scoped
+            set_tracer(Tracer(session_id=self.session_id,
+                              sink=_StoreSpanSink(self.store)))
+        except Exception:
+            pass
 
     def on_turn(self, turn) -> None:
         """After an ingest: record the turn + a fresh cluster snapshot."""

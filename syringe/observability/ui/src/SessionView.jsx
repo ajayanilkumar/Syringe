@@ -2,6 +2,7 @@ import React from 'react'
 import { api } from './api'
 import { Eyebrow, Id, Pill, KV, Panel, Score, Pre, Empty } from './components'
 import { ClusterSnapshot } from './ClusterSnapshot'
+import { TraceView } from './TraceView'
 
 // Merge turns + draws into one chronological timeline. Turns carry turn_id;
 // draws happen "at" a turn_count. We interleave: after turn N, any draws whose
@@ -172,9 +173,30 @@ function DrawDetail({ draw }) {
   )
 }
 
+function MetaBar({ session }) {
+  const m = session.metadata || {}
+  const items = [
+    ['summary_llm', m.summary_llm], ['reasoning_llm', m.reasoning_llm],
+    ['embedding', m.embedding_model], ['budget', m.context_budget],
+    ['rerank', m.rerank != null ? String(m.rerank) : null],
+  ].filter(([, v]) => v != null && v !== '')
+  if (!items.length) return null
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-1 px-4 py-1.5 border-b border-line bg-surface">
+      {items.map(([k, v]) => (
+        <span key={k} className="text-[10px] mono text-muted">
+          <span className="opacity-60">{k}</span> <span className="text-ink">{v}</span>
+        </span>
+      ))}
+    </div>
+  )
+}
+
 export function SessionView({ sessionId, onDeleted }) {
   const [bundle, setBundle] = React.useState(null)
   const [sel, setSel] = React.useState(null)
+  const [tab, setTab] = React.useState(
+    () => (window.location.hash === '#trace' ? 'trace' : 'timeline'))
 
   React.useEffect(() => {
     setBundle(null); setSel(null)
@@ -198,37 +220,61 @@ export function SessionView({ sessionId, onDeleted }) {
     ? (active.kind === 'turn' ? active.data.turn_id + 1 : active.data.at_turn_count)
     : bundle.session.n_turns
 
+  const TabBtn = ({ id, children }) => (
+    <button onClick={() => { setTab(id); window.location.hash = id === 'trace' ? 'trace' : '' }}
+      className={`text-xs px-2.5 py-1 rounded mono transition-colors
+        ${tab === id ? 'bg-accent/15 text-accent' : 'text-muted hover:text-ink'}`}>
+      {children}
+    </button>
+  )
+
   return (
-    <div className="h-full flex min-w-0">
-      {/* timeline column */}
-      <div className="w-80 border-r border-line flex flex-col shrink-0 bg-ground">
-        <div className="px-3 py-2 border-b border-line flex items-center justify-between">
-          <div>
-            <Eyebrow>{bundle.session.label || 'Session'}</Eyebrow>
-            <div className="mt-0.5"><Id dim>{sessionId}</Id></div>
-          </div>
+    <div className="h-full flex flex-col min-w-0">
+      {/* session header: label, id, tabs, delete */}
+      <div className="px-4 py-2 border-b border-line flex items-center justify-between bg-surface shrink-0">
+        <div className="min-w-0">
+          <Eyebrow>{bundle.session.label || 'Session'}</Eyebrow>
+          <div className="mt-0.5"><Id dim>{sessionId}</Id></div>
+        </div>
+        <div className="flex items-center gap-2">
+          <TabBtn id="timeline">timeline</TabBtn>
+          <TabBtn id="trace">trace</TabBtn>
           <button onClick={() => { if (confirm('Delete this run?')) api.del(sessionId).then(onDeleted) }}
-            className="text-[10px] text-muted hover:text-crit mono">delete</button>
-        </div>
-        <div className="overflow-y-auto flex-1 p-2 space-y-1.5">
-          {timeline.length === 0 && <Empty>No events.</Empty>}
-          {timeline.map((ev) => (
-            <TimelineItem key={ev.key} ev={ev} active={ev.key === sel} onClick={() => setSel(ev.key)} />
-          ))}
+            className="text-[10px] text-muted hover:text-crit mono ml-2">delete</button>
         </div>
       </div>
+      <MetaBar session={bundle.session} />
 
-      {/* detail column */}
-      <div className="flex-1 min-w-0 overflow-y-auto p-4">
-        {active
-          ? (active.kind === 'turn' ? <TurnDetail turn={active.data} /> : <DrawDetail draw={active.data} />)
-          : <Empty>Select an event.</Empty>}
-      </div>
+      {tab === 'trace' ? (
+        <div className="flex-1 overflow-y-auto p-4">
+          <TraceView spans={bundle.spans} />
+        </div>
+      ) : (
+        <div className="flex-1 flex min-h-0">
+          {/* timeline column */}
+          <div className="w-80 border-r border-line flex flex-col shrink-0 bg-ground">
+            <div className="px-3 py-2 border-b border-line"><Eyebrow>Events</Eyebrow></div>
+            <div className="overflow-y-auto flex-1 p-2 space-y-1.5">
+              {timeline.length === 0 && <Empty>No events.</Empty>}
+              {timeline.map((ev) => (
+                <TimelineItem key={ev.key} ev={ev} active={ev.key === sel} onClick={() => setSel(ev.key)} />
+              ))}
+            </div>
+          </div>
 
-      {/* cluster snapshot column — state AT this point in the session */}
-      <div className="w-80 border-l border-line shrink-0 overflow-y-auto bg-ground">
-        <ClusterSnapshot sessionId={sessionId} turnCount={atTurnCount} />
-      </div>
+          {/* detail column */}
+          <div className="flex-1 min-w-0 overflow-y-auto p-4">
+            {active
+              ? (active.kind === 'turn' ? <TurnDetail turn={active.data} /> : <DrawDetail draw={active.data} />)
+              : <Empty>Select an event.</Empty>}
+          </div>
+
+          {/* cluster snapshot column — state AT this point in the session */}
+          <div className="w-80 border-l border-line shrink-0 overflow-y-auto bg-ground">
+            <ClusterSnapshot sessionId={sessionId} turnCount={atTurnCount} />
+          </div>
+        </div>
+      )}
     </div>
   )
 }
