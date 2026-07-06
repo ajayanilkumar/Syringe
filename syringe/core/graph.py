@@ -39,6 +39,8 @@ class Syringe:
         reasoning_llm: Optional[LLMInterface] = None,
         retrieval_llm: Optional[LLMInterface] = None,
         session_id: Optional[str] = None,
+        observe: Optional[bool] = None,
+        observe_label: Optional[str] = None,
     ):
         """Two-tier LLM routing (v3):
 
@@ -80,6 +82,18 @@ class Syringe:
         # Summaries use the light tier.
         self.summarizer = Summarizer(self.summary_llm, self.config)
 
+        # Opt-in durable run capture (off by default; SYRINGE_OBSERVE=1 or
+        # observe=True). Writes turns/draws/cluster-snapshots to the local
+        # SQLite store for the observability UI. Never breaks a run on error.
+        self._recorder = None
+        from ..observability.recorder import observe_enabled
+        if observe_enabled(observe):
+            try:
+                from ..observability.recorder import Recorder
+                self._recorder = Recorder(self, label=observe_label)
+            except Exception:
+                self._recorder = None
+
     # ------------------------------------------------------------------ #
     # Public API
     # ------------------------------------------------------------------ #
@@ -97,6 +111,8 @@ class Syringe:
             sp.set(injected_turns=len(dose.referenced_turn_ids),
                   injected_artifacts=len(dose.referenced_artifact_ids),
                   total_tokens=dose.total_tokens)
+            if self._recorder is not None:
+                self._recorder.on_draw(user_query, dose)
             return dose
 
     def _new_op_id(self) -> str:
@@ -518,6 +534,8 @@ class Syringe:
         self._wire_reference_links(turn)
         # v4: no merge/split/decay maintenance pass — clusters are self-contained.
         _sp.set(turn_id=turn_id, cluster_id=cluster_id, n_turns=len(self.turns))
+        if self._recorder is not None:
+            self._recorder.on_turn(turn)
         return turn
 
     def _wire_reference_links(self, turn: "TurnNode") -> None:

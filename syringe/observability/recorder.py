@@ -1,0 +1,158 @@
+"""Opt-in run recorder — captures a SessionGraph's history into the durable
+SQLite store so the observability UI can browse it after shutdown.
+
+Off by default (zero overhead). Enable per-run via ``Syringe(observe=True)`` or
+globally via ``SYRINGE_OBSERVE=1``. When on, the SessionGraph calls this
+recorder after each ingest and each draw; the recorder extracts the wire-safe
+detail (NO embeddings — they're large and not UI-useful) and writes:
+  - the turn (exchange, summary, cluster, entities, messages),
+  - a cluster snapshot (clusters + summaries + membership after this turn),
+  - the draw (query, resolved query, route trace, cascade trace, the Dose).
+"""
+from __future__ import annotations
+
+import os
+from typing import Any, Dict, List, Optional
+
+from .store import SQLiteObservabilityStore
+
+# One shared store process-wide (all recorded sessions land in the same .db).
+_STORE: Optional[SQLiteObservabilityStore] = None
+
+
+def observe_enabled(flag: Optional[bool] = None) -> bool:
+    """Resolve whether capture is on: explicit flag wins, else SYRINGE_OBSERVE env."""
+    if flag is not None:
+        return flag
+    return os.getenv("SYRINGE_OBSERVE", "").lower() in ("1", "true", "yes", "on")
+
+
+def get_store() -> SQLiteObservabilityStore:
+    global _STORE
+    if _STORE is None:
+        _STORE = SQLiteObservabilityStore()
+    return _STORE
+
+
+def set_store(store: Optional[SQLiteObservabilityStore]) -> None:
+    """Override the shared store (tests point this at a temp db)."""
+    global _STORE
+    _STORE = store
+
+
+def _tool_calls(turn) -> List[dict]:
+    out = []
+    for tc in getattr(turn, "tool_calls", []) or []:
+        out.append({"tool_name": getattr(tc, "tool_name", ""),
+                    "parameters": getattr(tc, "parameters", {}),
+                    "result_summary": getattr(tc, "result_summary", ""),
+                    "artifact_id": getattr(tc, "artifact_id", None)})
+    return out
+
+
+def _messages(turn) -> Optional[List[dict]]:
+    msgs = getattr(turn, "messages", None)
+    if not msgs:
+        return None
+    out = []
+    for m in msgs:
+        out.append({"role": getattr(m, "role", "user"),
+                    "content": getattr(m, "content", "") or "",
+                    "metadata": getattr(m, "metadata", {}) or {}})
+    return out
+
+
+def _clusters_snapshot(graph) -> List[dict]:
+    snap = []
+    for cid, c in graph.clusters.items():
+        snap.append({
+            "cluster_id": cid,
+            "label": getattr(c, "label", ""),
+            "summary": getattr(c, "summary", ""),
+            "turn_ids": list(getattr(c, "turn_ids", [])),
+            "turn_count": getattr(c, "turn_count", 0),
+            "importance": getattr(c, "importance_score", 1.0),
+        })
+    return snap
+
+
+class Recorder:
+    """Bound to one SessionGraph; writes its history to the shared store."""
+
+    def __init__(self, graph, store: Optional[SQLiteObservabilityStore] = None,
+                 label: Optional[str] = None):
+        self.graph = graph
+        self.store = store or get_store()
+        self.session_id = graph.session_id
+        meta = {
+            "n_turns_config_budget": getattr(graph.config, "context_budget", None),
+            "summary_llm": getattr(getattr(graph, "summary_llm", None), "model", None),
+            "reasoning_llm": getattr(getattr(graph, "reasoning_llm", None), "model", None),
+        }
+        self.store.upsert_session(self.session_id, label=label, metadata=meta)
+
+    def on_turn(self, turn) -> None:
+        """After an ingest: record the turn + a fresh cluster snapshot."""
+        try:
+            self.store.record_turn(self.session_id, {
+                "turn_id": turn.turn_id,
+                "user_query": getattr(turn, "user_query", ""),
+                "resolved_text": getattr(turn, "resolved_text", ""),
+                "agent_response": getattr(turn, "agent_response", ""),
+                "turn_summary": getattr(turn, "turn_summary", ""),
+                "cluster_id": getattr(turn, "cluster_id", None),
+                "event_date": getattr(turn, "event_date", None),
+                "entities": list(getattr(turn, "entities", []) or []),
+                "keyphrases": list(getattr(turn, "keyphrases", []) or []),
+                "resources": list(getattr(turn, "resources", []) or []),
+                "tool_calls": _tool_calls(turn),
+                "messages": _messages(turn),
+                "token_count": getattr(turn, "token_count", 0),
+            })
+            self.store.record_snapshot(
+                self.session_id, turn_count=len(self.graph.turns),
+                clusters=_clusters_snapshot(self.graph),
+                n_turns=len(self.graph.turns), n_edges=len(self.graph.edges))
+        except Exception:
+            pass  # capture must never break a run
+
+    def on_draw(self, query: str, dose) -> None:
+        """After a draw: record the query, route/cascade trace, and the Dose."""
+        try:
+            meta = dose.metadata or {}
+            rt = meta.get("route_trace")
+            scored = []
+            routed_clusters, resolved_query, routed_via, query_entities, reasoning = \
+                [], query, None, [], None
+            if rt is not None:
+                resolved_query = getattr(rt, "resolved_query", query) or query
+                routed_via = getattr(rt, "routed_via", None)
+                routed_clusters = list(getattr(rt, "routed_clusters", []) or [])
+                query_entities = list(getattr(rt, "query_entities", []) or [])
+                reasoning = getattr(rt, "reasoning", None)
+                for st in getattr(rt, "scored_turns", []) or []:
+                    scored.append({"turn_id": st.turn_id, "cluster_id": st.cluster_id,
+                                   "score": st.score, "text": st.text})
+            try:
+                dose_text = dose.to_string(view="chat")
+            except Exception:
+                dose_text = ""
+            self.store.record_draw(self.session_id, {
+                "at_turn_count": len(self.graph.turns),
+                "query": query,
+                "resolved_query": resolved_query,
+                "routed_via": routed_via,
+                "routed_clusters": routed_clusters,
+                "query_entities": query_entities,
+                "reasoning": reasoning,
+                "scored_turns": scored,
+                "cascade_trace": meta.get("cascade_trace") or {},
+                "referenced_turn_ids": list(dose.referenced_turn_ids),
+                "referenced_artifact_ids": list(dose.referenced_artifact_ids),
+                "dose_sections": dict(dose.sections),
+                "dose_text": dose_text,
+                "total_tokens": dose.total_tokens,
+                "used_memory": meta.get("used_memory", False),
+            })
+        except Exception:
+            pass
