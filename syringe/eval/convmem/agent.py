@@ -301,7 +301,7 @@ class SyringeConvContext(ConvContextManager):
                  llm: Optional[LLMInterface] = None,
                  summary_llm: Optional[LLMInterface] = None,
                  reasoning_llm: Optional[LLMInterface] = None,
-                 cluster: bool = True):
+                 cluster: bool = True, observe_label: Optional[str] = None):
         self._embedding_model = embedding_model
         self._config = config or SyringeConfig(context_budget=4000, generate_summaries=True)
         self._llm = llm
@@ -309,6 +309,7 @@ class SyringeConvContext(ConvContextManager):
         self._reasoning_llm = reasoning_llm or llm
         # cluster=False -> ablation: no Tier-1 topic clustering (flat turns).
         self._cluster = cluster
+        self._observe_label = observe_label
         self.name = "syringe" if cluster else "syringe_no_cluster"
 
     def reset(self):
@@ -319,7 +320,8 @@ class SyringeConvContext(ConvContextManager):
         self.sg = Syringe(protocol=ResearchProtocol(),
                           embedding_model=self._embedding_model, config=cfg,
                           llm=self._llm, summary_llm=self._summary_llm,
-                          reasoning_llm=self._reasoning_llm)
+                          reasoning_llm=self._reasoning_llm,
+                          observe_label=self._observe_label)
         # turn_id -> dia_id, so recall@k reads REAL provenance (which evidence turns
         # the cascade injected) instead of substring-matching paraphrased text.
         self._turn_dia: Dict[int, str] = {}

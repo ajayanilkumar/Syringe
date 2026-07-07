@@ -18,8 +18,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# fully local BEFORE importing syringe LLM factory
-os.environ["SYRINGE_LLM_PROVIDER"] = "gguf"
+try:
+    from dotenv import load_dotenv, find_dotenv
+    load_dotenv(find_dotenv(usecwd=True))
+except Exception:
+    pass
 
 
 def main():
@@ -31,9 +34,18 @@ def main():
     ap.add_argument("--budget", type=int, default=4000)
     ap.add_argument("--conditions", default="syringe,full_history",
                     help="comma list: syringe,full_history,mem0")
+    ap.add_argument("--provider", default="gguf",
+                    help="LLM provider: gguf (local) | openai | gemini | anthropic")
+    ap.add_argument("--observe", action="store_true",
+                    help="capture the run into the observability store (.syringe/)")
     ap.add_argument("--fresh", action="store_true",
                     help="start a new run_id instead of resuming the latest")
     args = ap.parse_args()
+
+    # provider must be set BEFORE the LLM factory resolves models
+    os.environ["SYRINGE_LLM_PROVIDER"] = args.provider
+    if args.observe:
+        os.environ["SYRINGE_OBSERVE"] = "1"
 
     from syringe import SyringeConfig
     from syringe.embeddings import SentenceTransformerEmbeddingModel
@@ -44,15 +56,25 @@ def main():
                                      FullHistoryConvContext, SyringeConvContext,
                                      run_accumulation_checkpointed)
 
-    print("[setup] loading local models (Gemma E4B gguf + bge-base)...", flush=True)
+    print(f"[setup] provider={args.provider} observe={args.observe} ...", flush=True)
     t0 = time.time()
-    embed = SentenceTransformerEmbeddingModel("models/bge-base-en-v1.5")
+    # Embedder: local bge-base for gguf; OpenAI embeddings otherwise (avoids the
+    # Gemini free-tier wall and matches the OpenAI run).
+    if args.provider == "gguf":
+        embed = SentenceTransformerEmbeddingModel("models/bge-base-en-v1.5")
+    elif args.provider == "openai":
+        from syringe.embeddings import OpenAIEmbeddingModel
+        embed = OpenAIEmbeddingModel()
+    else:
+        from syringe.embeddings import GeminiEmbeddingModel
+        embed = GeminiEmbeddingModel()
     agent_llm = make_agent_llm()
     judge_llm = make_agent_llm()
     summary_llm = make_summary_llm()
     reasoning_llm = make_reasoning_llm()
-    # warm the shared gguf instances (loads weights once)
-    summary_llm._get_llm(); reasoning_llm._get_llm()
+    # warm local gguf instances once (no-op for API providers)
+    if args.provider == "gguf":
+        summary_llm._get_llm(); reasoning_llm._get_llm()
     print(f"[setup] ready in {time.time()-t0:.1f}s | "
           f"summary={summary_llm.model} reasoning={reasoning_llm.model}", flush=True)
 
@@ -74,7 +96,8 @@ def main():
                           reference_link_m=3, reference_link_threshold=0.5,
                           link_traversal_hops=1, query_enrich_recent_k=2,
                           extract_metadata=True),
-            summary_llm=summary_llm, reasoning_llm=reasoning_llm)
+            summary_llm=summary_llm, reasoning_llm=reasoning_llm,
+            observe_label=f"convmem syringe · {args.provider}")
 
     all_conditions = {
         "syringe": _syringe,
@@ -86,7 +109,7 @@ def main():
           f"max_qa={args.max_qa} max_turns={args.max_turns}", flush=True)
 
     MODE = "interleave"
-    AGENT_MODEL = "gemma-4-local"
+    AGENT_MODEL = agent_llm.model.replace("/", "-") if args.provider != "gguf" else "gemma-4-local"
     # Encode max_qa in the checkpoint tag: the probe set size is part of the
     # experiment identity, so a 5-QA smoke and a 20-QA run never collide under
     # one run_id (checkpoint is_done keys on (condition, N) only, so mixing
