@@ -197,6 +197,7 @@ export function SessionView({ sessionId, onDeleted }) {
   const [sel, setSel] = React.useState(null)
   const [tab, setTab] = React.useState(
     () => (window.location.hash === '#trace' ? 'trace' : 'timeline'))
+  const [filter, setFilter] = React.useState('all')  // all | turn | draw
 
   React.useEffect(() => {
     setBundle(null); setSel(null)
@@ -219,6 +220,10 @@ export function SessionView({ sessionId, onDeleted }) {
   const atTurnCount = active
     ? (active.kind === 'turn' ? active.data.turn_id + 1 : active.data.at_turn_count)
     : bundle.session.n_turns
+
+  const nTurns = timeline.filter((e) => e.kind === 'turn').length
+  const nDraws = timeline.filter((e) => e.kind === 'draw').length
+  const shown = filter === 'all' ? timeline : timeline.filter((e) => e.kind === filter)
 
   const TabBtn = ({ id, children }) => (
     <button onClick={() => { setTab(id); window.location.hash = id === 'trace' ? 'trace' : '' }}
@@ -253,10 +258,25 @@ export function SessionView({ sessionId, onDeleted }) {
         <div className="flex-1 flex min-h-0">
           {/* timeline column */}
           <div className="w-80 border-r border-line flex flex-col shrink-0 bg-ground">
-            <div className="px-3 py-2 border-b border-line"><Eyebrow>Events</Eyebrow></div>
+            <div className="px-3 py-2 border-b border-line flex items-center justify-between gap-2">
+              <Eyebrow>Events</Eyebrow>
+              <div className="flex items-center gap-1">
+                {[
+                  ['all', 'all', timeline.length],
+                  ['turn', 'ingests', nTurns],
+                  ['draw', 'draws', nDraws],
+                ].map(([id, label, count]) => (
+                  <button key={id} onClick={() => setFilter(id)}
+                    className={`text-[10px] mono px-1.5 py-0.5 rounded transition-colors
+                      ${filter === id ? 'bg-accent/15 text-accent' : 'text-muted hover:text-ink'}`}>
+                    {label} <span className="tabular-nums opacity-70">{count}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="overflow-y-auto flex-1 p-2 space-y-1.5">
-              {timeline.length === 0 && <Empty>No events.</Empty>}
-              {timeline.map((ev) => (
+              {shown.length === 0 && <Empty>No {filter === 'all' ? '' : filter + ' '}events.</Empty>}
+              {shown.map((ev) => (
                 <TimelineItem key={ev.key} ev={ev} active={ev.key === sel} onClick={() => setSel(ev.key)} />
               ))}
             </div>
