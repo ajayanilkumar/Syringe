@@ -55,9 +55,13 @@ class GeminiLLM(LLMInterface):
                 self._thinking_unsupported = True
         return self._types.GenerateContentConfig(**kwargs)
 
-    def _call_with_retry(self, fn, attempts: int = 4):
+    def _call_with_retry(self, fn, attempts: int = 6):
         """Retry transient API errors (503/429/500/UNAVAILABLE/overloaded) with
-        backoff so a momentary hiccup doesn't crash a whole eval task."""
+        backoff so a momentary hiccup doesn't crash a whole eval task. For 429
+        rate-limits the server tells us how long to wait (``retryDelay``/``retry
+        in Ns``); honor that instead of a too-short fixed backoff, otherwise a
+        long multi-turn ingest dies on the first quota bump."""
+        import re
         import time
         for i in range(attempts):
             try:
@@ -67,10 +71,14 @@ class GeminiLLM(LLMInterface):
                 transient = any(k in msg for k in (
                     "503", "429", "500", "unavailable", "overloaded",
                     "rate limit", "deadline", "timeout"))
-                if transient and i < attempts - 1:
-                    time.sleep(2 ** i)
-                    continue
-                raise
+                if not (transient and i < attempts - 1):
+                    raise
+                # Prefer the server-advised delay when present (e.g. "retry in
+                # 31.4s" or "retrydelay': '31s'"), padded slightly; else expo.
+                m = re.search(r"retry(?:\s*in|delay['\": ]+)\s*(\d+(?:\.\d+)?)",
+                              msg)
+                wait = min(float(m.group(1)) + 1.0, 65.0) if m else 2 ** i
+                time.sleep(wait)
 
     def generate(self, prompt: str, max_tokens: int = 512) -> str:
         def _call():
