@@ -1,14 +1,14 @@
-"""Evaluate Syringe on CoSQL (conversational text-to-SQL) with Gemini.
+"""Evaluate Syringe on CoSQL (conversational text-to-SQL).
 
 Native CoSQL (short) and/or CoSQL-Long (augmented, long sessions), scored by
 execution accuracy against CoSQL's SQLite DBs.
 
-Setup:
-    export COSQL_DIR=/path/to/cosql_dataset
-    export GOOGLE_API_KEY=...        (or .env)
+    python scripts/run_cosql.py --provider openai --observe --tasks 5
+    python scripts/run_cosql.py --provider gguf --mode long --tasks 10
 
-    python examples/run_cosql.py --mode native --tasks 10
-    python examples/run_cosql.py --mode long   --tasks 10
+--provider picks the LLM (openai default) + matched embedder; --observe captures
+the run into the observability store so you can inspect Syringe's SQL-session
+internals (incl. the artifact tier) in the UI.
 """
 import argparse
 import os
@@ -38,23 +38,46 @@ def main():
     ap.add_argument("--budget", type=int, default=3000)
     ap.add_argument("--model", default=None,
                     help="agent model override; default = provider's agent model")
-    ap.add_argument("--cosql-dir", default=os.getenv("COSQL_DIR"))
+    ap.add_argument("--provider", default="openai",
+                    help="LLM provider: openai | gemini | anthropic | gguf")
+    ap.add_argument("--observe", action="store_true",
+                    help="capture the run into the observability store (.syringe/)")
+    ap.add_argument("--conditions", default="syringe",
+                    help="comma list: syringe,full_history,sliding_window_k3")
+    ap.add_argument("--cosql-dir", default=os.getenv("COSQL_DIR", "data/cosql_dataset"))
     args = ap.parse_args()
 
-    if not args.cosql_dir:
-        raise SystemExit("Set COSQL_DIR or pass --cosql-dir to the cosql_dataset directory.")
+    if not args.cosql_dir or not os.path.isdir(args.cosql_dir):
+        raise SystemExit(f"CoSQL dataset not found at {args.cosql_dir!r}; "
+                         "set --cosql-dir or COSQL_DIR.")
 
-    cfg_provider = SyringeConfig()
-    from syringe.llm import make_agent_llm
-    llm = make_agent_llm(cfg_provider, model=args.model)   # provider from config/env
-    embed = GeminiEmbeddingModel()
-    cfg = SyringeConfig(context_budget=args.budget, generate_summaries=False,
-                        cluster_threshold=0.5)
-    conditions = {
+    os.environ["SYRINGE_LLM_PROVIDER"] = args.provider
+    if args.observe:
+        os.environ["SYRINGE_OBSERVE"] = "1"
+
+    from syringe.llm import make_agent_llm, make_summary_llm, make_reasoning_llm
+    llm = make_agent_llm(model=args.model)
+    # provider-matched embedder (avoid the Gemini free-tier wall on OpenAI runs)
+    if args.provider == "openai":
+        from syringe.embeddings import OpenAIEmbeddingModel
+        embed = OpenAIEmbeddingModel()
+    elif args.provider == "gguf":
+        from syringe.embeddings import SentenceTransformerEmbeddingModel
+        embed = SentenceTransformerEmbeddingModel("models/bge-base-en-v1.5")
+    else:
+        embed = GeminiEmbeddingModel()
+    cfg = SyringeConfig(context_budget=args.budget, generate_summaries=True,
+                        cluster_threshold=0.5, rerank=True)
+    label = f"cosql {args.mode} · {args.provider}" if args.observe else None
+    all_conditions = {
         "full_history": lambda: FullHistoryCoSQLContext(),
         "sliding_window_k3": lambda: SlidingWindowCoSQLContext(k=3),
-        "syringe": lambda: SyringeCoSQLContext(embed, cfg, llm),
+        "syringe": lambda: SyringeCoSQLContext(
+            embed, cfg, llm, summary_llm=make_summary_llm(),
+            reasoning_llm=make_reasoning_llm(), observe_label=label),
     }
+    want = [c.strip() for c in args.conditions.split(",")]
+    conditions = {k: all_conditions[k] for k in want if k in all_conditions}
 
     if args.mode == "native":
         dialogues = load_dialogues(args.split, cosql=args.cosql_dir, limit=args.tasks)
