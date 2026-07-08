@@ -469,8 +469,10 @@ class SyringeTauContext(TauContextManager):
                  recent_token_budget: Optional[int] = None,
                  retrieval_llm: Optional[LLMInterface] = None,
                  summary_llm: Optional[LLMInterface] = None,
-                 reasoning_llm: Optional[LLMInterface] = None):
+                 reasoning_llm: Optional[LLMInterface] = None,
+                 observe_label: Optional[str] = None):
         self._embedding_model = embedding_model
+        self._observe_label = observe_label
         # Summaries on so the cluster router routes on real (light) summaries.
         self._config = config or SyringeConfig(context_budget=4000,
                                                generate_summaries=True)
@@ -501,7 +503,8 @@ class SyringeTauContext(TauContextManager):
                           embedding_model=self._embedding_model,
                           config=self._config, llm=self._llm,
                           summary_llm=self._summary_llm,
-                          reasoning_llm=self._reasoning_llm)
+                          reasoning_llm=self._reasoning_llm,
+                          observe_label=self._observe_label)
         self._last_user = first_user_obs
         # Raw threaded message list (after the system msg), kept for fidelity.
         self._history: List[Dict[str, Any]] = [

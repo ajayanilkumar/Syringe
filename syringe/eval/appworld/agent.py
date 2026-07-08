@@ -390,7 +390,8 @@ class SyringeContext(ContextManager):
                  llm: Optional[LLMInterface] = None,
                  retrieval_llm: Optional[LLMInterface] = None,
                  summary_llm: Optional[LLMInterface] = None,
-                 reasoning_llm: Optional[LLMInterface] = None):
+                 reasoning_llm: Optional[LLMInterface] = None,
+                 observe_label: Optional[str] = None):
         self._embedding_model = embedding_model
         # Summaries on so the cluster router routes on real (light) summaries.
         self._config = config or SyringeConfig(context_budget=6000,
@@ -398,13 +399,15 @@ class SyringeContext(ContextManager):
         self._llm = llm
         self._summary_llm = summary_llm or retrieval_llm or llm
         self._reasoning_llm = reasoning_llm or retrieval_llm or llm
+        self._observe_label = observe_label
 
     def reset(self, task_prompt: str):
         self.sg = Syringe(protocol=AppWorldProtocol(),
                           embedding_model=self._embedding_model,
                           config=self._config, llm=self._llm,
                           summary_llm=self._summary_llm,
-                          reasoning_llm=self._reasoning_llm)
+                          reasoning_llm=self._reasoning_llm,
+                          observe_label=self._observe_label)
         self._task_prompt = task_prompt
         # Verbatim recent-step window (code, output) pairs. Recall-first lesson
         # from tau-bench: a REPL agent's RECENT outputs (tokens, ids, records it

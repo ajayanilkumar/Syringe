@@ -312,7 +312,8 @@ class SyringeCoSQLContext(CoSQLContext):
                  llm: Optional[LLMInterface] = None,
                  retrieval_llm: Optional[LLMInterface] = None,
                  summary_llm: Optional[LLMInterface] = None,
-                 reasoning_llm: Optional[LLMInterface] = None):
+                 reasoning_llm: Optional[LLMInterface] = None,
+                 observe_label: Optional[str] = None):
         self._embedding_model = embedding_model
         # generate_summaries=True: the cluster ROUTER reads cluster summaries to
         # route, so good (light-model) summaries matter for correct retrieval.
@@ -323,13 +324,16 @@ class SyringeCoSQLContext(CoSQLContext):
         # Two-tier cascade LLMs. Back-compat: retrieval_llm or llm seeds both.
         self._summary_llm = summary_llm or retrieval_llm or llm
         self._reasoning_llm = reasoning_llm or retrieval_llm or llm
+        self._observe_label = observe_label
 
     def reset(self, database_id, cosql_dir):
         self.sg = Syringe(protocol=CoSQLProtocol(),
                           embedding_model=self._embedding_model,
                           config=self._config, llm=self._llm,
                           summary_llm=self._summary_llm,
-                          reasoning_llm=self._reasoning_llm)
+                          reasoning_llm=self._reasoning_llm,
+                          observe_label=(f"{self._observe_label} · {database_id}"
+                                         if self._observe_label else None))
 
     def context(self, question):
         # Compact view: lean prior-queries/result-shape block, no chat-prose
