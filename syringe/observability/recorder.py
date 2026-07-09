@@ -62,6 +62,30 @@ def _messages(turn) -> Optional[List[dict]]:
     return out
 
 
+def _artifact_record(art) -> dict:
+    """Wire-safe artifact incl. FULL raw_content (the actual data, e.g. SQL
+    rows). raw_content may be an arbitrary object (DataFrame, dict, tuples) —
+    JSON-serialize best-effort, falling back to str() so nothing is lost."""
+    raw = getattr(art, "raw_content", None)
+    try:
+        import json as _json
+        _json.dumps(raw, default=str)   # probe serializability
+        raw_json = raw
+    except Exception:
+        raw_json = str(raw)
+    at = getattr(art, "artifact_type", None)
+    return {
+        "artifact_id": getattr(art, "artifact_id", ""),
+        "turn_id": getattr(art, "turn_id", None),
+        "tool_name": getattr(art, "tool_name", None),
+        "artifact_type": getattr(at, "value", at),
+        "compact_repr": getattr(art, "compact_repr", ""),
+        "schema": getattr(art, "schema", None),
+        "row_count": getattr(art, "row_count", None),
+        "raw_content": raw_json,
+    }
+
+
 def _clusters_snapshot(graph) -> List[dict]:
     snap = []
     for cid, c in graph.clusters.items():
@@ -145,6 +169,12 @@ class Recorder:
                 "messages": _messages(turn),
                 "token_count": getattr(turn, "token_count", 0),
             })
+            # Tier 3: persist this turn's artifacts with their FULL data (rows),
+            # so the UI shows real results, not just the row-count shape.
+            for aid in getattr(turn, "artifact_ids", []) or []:
+                art = self.graph.artifacts.get(aid)
+                if art is not None:
+                    self.store.record_artifact(self.session_id, _artifact_record(art))
             self.store.record_snapshot(
                 self.session_id, turn_count=len(self.graph.turns),
                 clusters=_clusters_snapshot(self.graph),

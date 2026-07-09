@@ -22,6 +22,7 @@ _JSON_COLS = {
     "draws": {"routed_clusters", "query_entities", "scored_turns", "cascade_trace",
               "referenced_turn_ids", "referenced_artifact_ids", "dose_sections"},
     "snapshots": {"clusters"},
+    "artifacts": {"schema", "raw_content"},
     "spans": {"fields"},
 }
 
@@ -86,6 +87,10 @@ def create_app(db_path: Optional[str] = None):
             raise HTTPException(404, "no snapshot")
         return _decode(s, "snapshots")
 
+    @app.get("/api/sessions/{session_id}/artifacts")
+    def artifacts(session_id: str):
+        return [_decode(a, "artifacts") for a in store.get_artifacts(session_id)]
+
     @app.get("/api/sessions/{session_id}/spans")
     def spans(session_id: str):
         return [_decode(s, "spans") for s in store.get_spans(session_id)]
@@ -101,6 +106,7 @@ def create_app(db_path: Optional[str] = None):
             "turns": [_decode(t, "turns") for t in store.get_turns(session_id)],
             "draws": [_decode(d, "draws") for d in store.get_draws(session_id)],
             "snapshots": [_decode(sn, "snapshots") for sn in store.get_snapshots(session_id)],
+            "artifacts": [_decode(a, "artifacts") for a in store.get_artifacts(session_id)],
             "spans": [_decode(sp, "spans") for sp in store.get_spans(session_id)],
         }
 

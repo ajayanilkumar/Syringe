@@ -41,7 +41,50 @@ function TimelineItem({ ev, active, onClick }) {
 }
 
 // ---- detail: an INGEST turn ----
-function TurnDetail({ turn }) {
+function ArtifactData({ art }) {
+  // raw_content is {sql, rows} for SQL, or an arbitrary object/string otherwise.
+  const raw = art.raw_content
+  const rows = raw && typeof raw === 'object' ? raw.rows : null
+  const isTable = Array.isArray(rows) && rows.length > 0
+  return (
+    <div className="border border-line rounded-md overflow-hidden">
+      <div className="px-2.5 py-1.5 border-b border-line flex items-center justify-between gap-2 bg-raised">
+        <div className="flex items-center gap-2 min-w-0">
+          <Id>{art.tool_name || 'artifact'}</Id>
+          <span className="text-[10px] text-muted mono">{art.artifact_type}</span>
+        </div>
+        <span className="text-[10px] text-muted mono tabular-nums shrink-0">
+          {art.row_count != null ? `${art.row_count} rows` : ''}
+        </span>
+      </div>
+      {isTable ? (
+        <div className="overflow-x-auto max-h-72 overflow-y-auto">
+          <table className="text-[11px] mono w-full">
+            <tbody>
+              {rows.slice(0, 200).map((r, i) => (
+                <tr key={i} className="border-b border-line/60">
+                  {(Array.isArray(r) ? r : [r]).map((cell, j) => (
+                    <td key={j} className="px-2 py-1 text-ink whitespace-nowrap tabular-nums">
+                      {cell === null ? <span className="text-muted">null</span> : String(cell)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {rows.length > 200 && (
+            <div className="text-[10px] text-muted px-2 py-1">+{rows.length - 200} more rows</div>
+          )}
+        </div>
+      ) : (
+        <Pre>{typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2)}</Pre>
+      )}
+    </div>
+  )
+}
+
+function TurnDetail({ turn, artifacts }) {
+  const turnArtifacts = (artifacts || []).filter((a) => a.turn_id === turn.turn_id)
   return (
     <div className="space-y-3">
       <Panel eyebrow="Tier 2 · TurnNode" title={`Turn ${turn.turn_id}`}
@@ -81,6 +124,14 @@ function TurnDetail({ turn }) {
                 {tc.result_summary && <div className="text-[12px] text-muted mt-1 mono">{tc.result_summary}</div>}
               </div>
             ))}
+          </div>
+        </Panel>
+      ) : null}
+
+      {turnArtifacts.length ? (
+        <Panel eyebrow="Tier 3 · Artifacts" title="Tool output data">
+          <div className="space-y-2">
+            {turnArtifacts.map((a) => <ArtifactData key={a.artifact_id} art={a} />)}
           </div>
         </Panel>
       ) : null}
@@ -285,7 +336,9 @@ export function SessionView({ sessionId, onDeleted }) {
           {/* detail column */}
           <div className="flex-1 min-w-0 overflow-y-auto p-4">
             {active
-              ? (active.kind === 'turn' ? <TurnDetail turn={active.data} /> : <DrawDetail draw={active.data} />)
+              ? (active.kind === 'turn'
+                  ? <TurnDetail turn={active.data} artifacts={bundle.artifacts} />
+                  : <DrawDetail draw={active.data} />)
               : <Empty>Select an event.</Empty>}
           </div>
 

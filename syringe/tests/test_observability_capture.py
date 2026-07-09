@@ -64,6 +64,32 @@ def test_capture_records_turns_draws_snapshots(temp_store):
     assert snaps[-1]["n_clusters"] >= 1
 
 
+def test_captures_artifacts_with_full_rows(temp_store):
+    """Tier-3 artifacts must store the ACTUAL data (rows), not just a shape."""
+    import json
+    from syringe.eval.cosql.protocol import CoSQLProtocol
+    from syringe.core.messages import Message
+    sg = Syringe(protocol=CoSQLProtocol(), embedding_model=HashingEmbeddingModel(dim=64),
+                 config=SyringeConfig(generate_summaries=False, cluster_threshold=0.3),
+                 retrieval_llm=StubRetrievalLLM(), observe=True)
+    sql = "SELECT Model, COUNT(*) FROM cars GROUP BY Model"
+    rows = [("Civic", 12), ("Accord", 8)]
+    sg.inject_messages([
+        Message("user", "count by model"),
+        Message("assistant", sql, tool_calls=[{"name": "sql_executor",
+                "arguments": json.dumps({"sql": sql})}]),
+        Message("tool", str(rows), name="sql_executor", metadata={"raw_output": rows}),
+    ])
+    arts = temp_store.get_artifacts(sg.session_id)
+    assert len(arts) == 1
+    a = arts[0]
+    assert a["row_count"] == 2
+    raw = json.loads(a["raw_content"])
+    # the REAL rows are stored, not just the "(2,)"-style shape
+    assert raw["rows"] == [["Civic", 12], ["Accord", 8]]
+    assert a["tool_name"] == "sql_executor"
+
+
 def test_env_flag_enables_capture(temp_store, monkeypatch):
     monkeypatch.setenv("SYRINGE_OBSERVE", "1")
     sg = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=64),

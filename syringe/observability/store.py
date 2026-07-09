@@ -96,6 +96,21 @@ CREATE TABLE IF NOT EXISTS snapshots (
     PRIMARY KEY (session_id, turn_count)
 );
 CREATE INDEX IF NOT EXISTS ix_snap_session ON snapshots (session_id);
+CREATE TABLE IF NOT EXISTS artifacts (
+    session_id    TEXT NOT NULL,
+    artifact_id   TEXT NOT NULL,
+    turn_id       INTEGER,
+    created_at    REAL NOT NULL,
+    tool_name     TEXT,
+    artifact_type TEXT,
+    compact_repr  TEXT,                        -- lean repr used in the prompt
+    schema        TEXT,                        -- {row_count, entities, ...}
+    row_count     INTEGER,
+    raw_content   TEXT,                        -- full data as JSON (the actual rows)
+    PRIMARY KEY (session_id, artifact_id)
+);
+CREATE INDEX IF NOT EXISTS ix_art_session ON artifacts (session_id);
+CREATE INDEX IF NOT EXISTS ix_art_turn ON artifacts (session_id, turn_id);
 CREATE TABLE IF NOT EXISTS spans (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id   TEXT,
@@ -209,6 +224,22 @@ class SQLiteObservabilityStore:
                  len(clusters), n_turns, n_edges))
             self._conn.commit()
 
+    def record_artifact(self, session_id: str, artifact: Dict[str, Any]) -> None:
+        """Persist a Tier-3 artifact incl. its FULL raw_content (the actual data,
+        e.g. SQL result rows) as JSON — so the UI shows the real data, not just
+        the row-count shape the lean prompt repr keeps."""
+        with self._lock:
+            self._conn.execute(
+                """INSERT OR REPLACE INTO artifacts
+                     (session_id,artifact_id,turn_id,created_at,tool_name,
+                      artifact_type,compact_repr,schema,row_count,raw_content)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (session_id, artifact["artifact_id"], artifact.get("turn_id"),
+                 time.time(), artifact.get("tool_name"), artifact.get("artifact_type"),
+                 artifact.get("compact_repr"), _j(artifact.get("schema")),
+                 artifact.get("row_count"), _j(artifact.get("raw_content"))))
+            self._conn.commit()
+
     def record_span(self, span: Dict[str, Any]) -> None:
         with self._lock:
             self._conn.execute(
@@ -251,13 +282,17 @@ class SQLiteObservabilityStore:
             "ORDER BY turn_count DESC LIMIT 1", (session_id, turn_count))
         return rows[0] if rows else None
 
+    def get_artifacts(self, session_id: str) -> List[dict]:
+        return self._rows("SELECT * FROM artifacts WHERE session_id=? ORDER BY turn_id, artifact_id",
+                          (session_id,))
+
     def get_spans(self, session_id: str) -> List[dict]:
         return self._rows("SELECT * FROM spans WHERE session_id=? ORDER BY start_ts",
                           (session_id,))
 
     def delete_session(self, session_id: str) -> None:
         with self._lock:
-            for t in ("turns", "draws", "snapshots", "spans", "sessions"):
+            for t in ("turns", "draws", "snapshots", "artifacts", "spans", "sessions"):
                 self._conn.execute(f"DELETE FROM {t} WHERE session_id=?", (session_id,))
             self._conn.commit()
 
