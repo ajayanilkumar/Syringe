@@ -89,6 +89,56 @@ here, step 4 = Phase 2, step 5 = Phase 3).
 
 ## 2. Findings (newest first)
 
+### F14 — Offline analysis: `mobile`'s anchor is NOT the top fact-match — the fact-cosine field is too compressed to separate it. F11 is a signal problem, not a selection-algorithm problem.
+**Date:** 2026-07-10 · **Severity:** high (redefines what "fixing F11" requires) · **Method:** offline, zero API — re-analyzed the captured bridge-fact-similarity ranking
+
+**Observation.** Using the already-captured full ranked list of the bridge turn's best
+fact-cosine to every prior turn (no new API calls), filtered to the turns that actually
+existed when the bridge was ingested (0-33, since edges form against priors only):
+
+| rank | turn | fact_sim | anchor? |
+|---|---|---|---|
+| #1 | 17 | 0.617 | no |
+| #2 | **3** | **0.604** | **ANCHOR** |
+| #3 | 12 | 0.597 | no |
+| #4 | 24 | 0.595 | no |
+| #5 | 9 | 0.593 | no |
+| #7 | **1** | 0.590 | **ANCHOR** |
+| #10 | **0** | 0.580 | **ANCHOR** |
+| #11 | **2** | 0.577 | **ANCHOR** |
+
+Two structural facts fall out:
+1. **The anchor is not even the bridge's top fact-match** — a non-anchor turn (17, 0.617)
+   outscores the best anchor (3, 0.604). So no "pick the single best match" rule (mutual
+   nearest-neighbour, argmax) would reliably surface the anchor.
+2. **The whole field is crushed into 0.577-0.617.** The 4 anchor turns sit at ranks
+   #2, #7, #10, #11 — interleaved with non-anchor turns, not separated from them. The best
+   anchor (#2) is within `fact_link_m=3`, so its edge *can* form — but the margin (0.604 vs
+   the #3 non-anchor 0.597) is smaller than the run-to-run extraction noise (F13), which is
+   exactly why the measured facts_link run missed while a diagnostic run had it at #2. To
+   catch even the 2nd anchor you'd need `fact_link_m≥7`; to catch all four, `≥11` — which
+   would flood every bridge with ~10 mostly-noise edges (precision collapse) and be blatant
+   overfitting to this one convo.
+
+**Why it matters.** This reframes F11. The problem is **not** that the selection budget is
+too small or the threshold is mistuned — it's that **cosine over short, same-domain facts
+does not carry enough discriminating signal** to rank "the specific dependency the query
+needs" above "other facts from the same dense domain." No selection-algorithm tweak
+(threshold, mutual-NN, bigger `fact_link_m`) can extract a distinction the embedding
+geometry doesn't contain. The lever that *could* matter is making the facts themselves more
+discriminative (sharper extraction — concrete identifiers/consequences), or replacing cosine
+with a relational signal (LLM judging "does fact B depend on fact A"), which is far more
+expensive. Whether sharper extraction is enough is an open empirical question — the domain
+vocabulary may just be inherently uniform.
+
+**What it changes.** "Attack F11" is not a knob-turn; it's a signal-quality problem. Any
+attempt (a) should target extraction discriminativeness, not the linking algorithm, and
+(b) cannot be validated until the Gemini quota clears (F12) AND the multi-run measurement
+methodology exists (F13) — a single post-fix run would be uninterpretable. Recorded so the
+next attempt starts from "improve the signal," not "tune the selection."
+
+---
+
 ### F13 — The apparent `ml` "edge win" was run-to-run NOISE, not the fact edge; retrieval is stochastic and single-run comparisons are invalid
 **Date:** 2026-07-10 · **Severity:** high (retracts a near-headline false positive; changes required methodology) · **Supersedes the optimistic read of:** the first `ml` result
 
