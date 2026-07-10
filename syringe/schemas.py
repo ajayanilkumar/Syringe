@@ -152,6 +152,17 @@ class CompletenessCheck(BaseModel):
     reasoning: str = Field(..., description="What is missing and why (or why complete).")
 
 
+class FactExtraction(BaseModel):
+    """Sub-turn fact nodes (opt-in, ``extract_facts_llm``): atomic, self-contained
+    claims pulled out of one turn so a buried claim can be indexed/linked on its
+    own, independent of the turn's dominant topic."""
+
+    facts: List[str] = Field(
+        default_factory=list,
+        description="0-N atomic, self-contained factual claims stated in the turn. "
+                    "Empty if the turn states no durable fact worth remembering.")
+
+
 # --------------------------------------------------------------------------- #
 # Final injected memory
 # --------------------------------------------------------------------------- #

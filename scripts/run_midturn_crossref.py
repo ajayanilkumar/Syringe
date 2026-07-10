@@ -48,13 +48,19 @@ DATA_DIR = Path(__file__).resolve().parent / "data" / "midturn"
 RESULTS_DIR = DATA_DIR / "results"
 
 # Config overrides per run. Keys not present on SyringeConfig => run is "pending-fix".
+# facts_nolink/facts_link force completeness_check=False (strict) — mandatory per
+# FINDINGS F7: the completeness back-fill can carry a "hit" with anchor_rank=None
+# regardless of whether the fact edge did anything, which would make a real
+# fact-edge win invisible. baseline/baseline_strict stay as the two diagnostic
+# conditions (with/without the safety net) for comparison.
 RUNS: Dict[str, dict] = {
     "baseline": {},
     # strict = no recall safety-net back-fill, so a hit means the cross-reference
     # ROUTING/LINKING surfaced the anchor, not the completeness_check sweep.
     "baseline_strict": {"completeness_check": False},
-    "facts_nolink": {"extract_facts_llm": True},
-    "facts_link": {"extract_facts_llm": True, "use_fact_links": True},
+    "facts_nolink": {"extract_facts_llm": True, "completeness_check": False},
+    "facts_link": {"extract_facts_llm": True, "use_fact_links": True,
+                  "completeness_check": False},
 }
 
 _STOP = set("the a an and or of to in on at for with is are be this that those these "

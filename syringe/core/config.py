@@ -82,6 +82,18 @@ class SyringeConfig:
     # Per-turn metadata (Win 3): cheap extractive entities/keyphrases + multi-vector key
     extract_metadata: bool = True       # extract entities/keyphrases + enriched-key embedding at ingest (no LLM)
     extract_facts_llm: bool = False     # OPTIONAL: also extract atomic facts via LLM (extra per-turn call)
+    max_facts_per_turn: int = 4         # cap on facts extracted per turn (extract_facts_llm)
+    # Sub-turn fact-level reference links: extends _wire_reference_links with a
+    # fact<->fact similarity boost (same mechanism as the entity-overlap boost,
+    # same reference_link_threshold/reference_link_m) so a buried, weakly-worded
+    # claim can bridge clusters even when the whole-turn embeddings don't.
+    # Requires extract_facts_llm=True to have any facts to compare.
+    use_fact_links: bool = False
+    # Fact-boosted candidates get their OWN top-M budget, independent of
+    # reference_link_m, so they don't have to out-rank strong turn-level matches
+    # for the same fixed slots (F11: adding fact-level comparisons multiplies the
+    # number of above-threshold candidates, which starved the turn-level cap).
+    fact_link_m: int = 3
     retrieval_max_tokens: int = 1024   # max output tokens per cascade LLM decision
     enable_fragmenting: bool = True    # Layer 3 fragment extraction (else whole-artifact)
     fragment_max_tokens: int = 600     # cap per rendered artifact fragment

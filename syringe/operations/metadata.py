@@ -5,7 +5,13 @@ Three backends, same interface (MetadataExtractor):
                     Used as fallback when GLiNER is not installed.
   GLiNERExtractor — zero-shot transformer NER (schema-driven, CPU-fast, no API).
                     Default when `gliner` is installed.
-  LLMExtractor    — structured LLM call; opt-in only (extract_facts_llm=True).
+
+Sub-turn facts (separate concern from entities/keyphrases, opt-in only):
+  LLMFactExtractor — one structured LLM call per turn extracting atomic,
+                    self-contained claims (extract_facts_llm=True). Mid-turn
+                    cross-reference fix: a claim buried in an otherwise-
+                    unrelated turn gets its own indexed/linkable unit instead
+                    of being diluted into the turn's dominant-topic embedding.
 
 The active extractor is chosen at import time via get_extractor():
   1. If GLINER_AVAILABLE, use GLiNERExtractor.
@@ -189,6 +195,46 @@ class GLiNERExtractor(MetadataExtractor):
         except Exception as exc:
             log.warning("GLiNER extraction failed (%s); falling back to regex.", exc)
             return self._fallback.extract(text)
+
+
+# --------------------------------------------------------------------------- #
+# Sub-turn fact extraction (opt-in, extract_facts_llm) — separate from the
+# entity/keyphrase extractors above: one structured LLM call per turn.
+# --------------------------------------------------------------------------- #
+
+_FACT_PROMPT = (
+    "Extract atomic, self-contained factual claims stated in this conversation "
+    "turn. Each fact must stand on its own (resolve any pronouns/ellipsis so it "
+    "reads correctly out of context) and capture a durable claim worth "
+    "remembering later - not small talk, opinions, or questions. Return an "
+    "empty list if the turn states no such fact.\n\nTURN:\n{text}"
+)
+
+
+class LLMFactExtractor:
+    """Extract 0-N atomic facts from a turn via one structured LLM call.
+
+    Frozen, generic prompt (doc §7.2 — not tuned per-domain or per-experiment).
+    Degrades to ``[]`` on any LLM failure rather than raising, matching the
+    rest of the ingest path's graceful-degradation convention.
+    """
+
+    def __init__(self, llm, max_facts: int = 4):
+        self.llm = llm
+        self.max_facts = max_facts
+
+    def extract(self, text: str) -> List[str]:
+        if not text or not text.strip():
+            return []
+        from ..observability import safe_call
+        from ..schemas import FactExtraction
+        prompt = _FACT_PROMPT.format(text=text)
+        result = safe_call(self.llm.generate_structured, prompt, FactExtraction,
+                           max_tokens=400, fallback=None, name="fact_extraction")
+        if result is None:
+            return []
+        facts = [f.strip() for f in (getattr(result, "facts", None) or []) if f and f.strip()]
+        return facts[: self.max_facts]
 
 
 # --------------------------------------------------------------------------- #

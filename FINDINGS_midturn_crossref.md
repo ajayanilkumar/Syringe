@@ -33,23 +33,36 @@ here, step 4 = Phase 2, step 5 = Phase 3).
       PASSED (F8)** — `mobile`/synonym (0 concept-noun leak) genuinely misses under
       `baseline_strict`. `infra` (2-noun leak) hits via the entity-overlap link — logged as
       the shared-object sub-regime, not the hard case (F7 also surfaced: `baseline`
-      non-strict was masking this via the `completeness_check` back-fill).
-- [ ] **Phase 2 — Build the fix (NOT STARTED).** Additive, flag-gated, seams pre-cut (F1):
-      1. `LLMFactExtractor` in `operations/metadata.py` (structured OpenAI call, frozen
-         generic prompt, temp=0, per-turn fact logging).
-      2. Wire into ingest (`graph.py:492`): `turn.facts` populated, passed into the
-         existing `build_enriched_key(..., facts=)` call → **Run 3** (`facts_nolink`).
-      3. Per-fact embedding field + `config.use_fact_links` + fact-edge pass in
-         `_wire_reference_links` → **Run 4** (`facts_link`). Read-path link traversal
-         (`retriever.py:129-142`) needs no change — it already follows `turn.references`
-         generically.
-      4. Tests first (`tests/test_facts.py`).
-      5. Measurement config: `baseline_strict` (`completeness_check=False`) is mandatory
-         per F7, or a real fact-edge win is invisible.
-      **Target:** `mobile`/synonym on `baseline_strict`, recall 0→1 with a **non-null**
-      `anchor_rank` (proves the fact edge reached the anchor, not the back-fill).
+      non-strict was masking this via the `completeness_check` back-fill; F9 shows why
+      that back-fill isn't a real substitute for the fix — capped reach, per-query cost).
+- [x] **Phase 2 — Build the fix. BUILT, TESTED, MEASURED — target not yet hit (F11).**
+      1. `LLMFactExtractor` in `operations/metadata.py` — built.
+      2. Wired into ingest (`graph.py`): `turn.facts` populated, folded into
+         `build_enriched_key(..., facts=)` → **Run 3** (`facts_nolink`) — built.
+      3. `turn.fact_embeddings` + `config.use_fact_links` + fact-edge pass in
+         `_wire_reference_links` → **Run 4** (`facts_link`) — built, plus
+         `config.fact_link_m` (own top-M budget for fact candidates, added mid-way
+         after F11 found turn-level matches were starving fact matches out).
+      4. Tests first (`tests/test_facts.py`) — **11/11 passing**, full suite
+         unaffected (216 passed, 6 pre-existing-unrelated failures unchanged).
+      5. Measured on `facts_nolink`/`facts_link` (both forced `completeness_check:
+         False` per F7).
+      **Result: NO demonstrated end-to-end effect (F11 + F13).** Across all 4 seeds
+      there is no reliable case where the fact edge converts a reliable miss into a
+      hit: `mobile` (0-leak hard case) reliably misses on both conditions (F11
+      precision limit); `datapipe`/`infra` reliably hit via lexical leak regardless
+      of edges; `ml` is stochastic and hits ~2/3 on the no-edge condition alone. An
+      apparent `ml` "edge win" (facts_nolink MISS → facts_link HIT) was replicated
+      3× and shown to be **run-to-run noise, not the edge (F13)** — retrieval is
+      non-deterministic and single-run cells straddle the 0/1 boundary. Mechanism is
+      unit-proven (11/11 tests, fact cosine captures the connection) but shows no
+      reliable recall improvement yet.
+- [ ] **Phase 2.5 — Methodology fix (NEW, required by F13 before any further claim).**
+      Add a repeat-count to the harness; report per-(seed, condition) HIT-RATE ± spread
+      over ≥5 runs instead of a single 0/1. Every prior single-run cell is within noise.
 - [ ] **Phase 3 — Full 4-run table** across all 5 mechanisms + held-out `oncall` seed
-      (not yet generated). Not started; blocked on Phase 2.
+      (not yet generated). Blocked on Phase 2.5 (can't trust single-run cells) AND on
+      the F11 precision problem (the mechanism doesn't reliably fire on the hard case).
 
 ---
 
@@ -60,13 +73,285 @@ here, step 4 = Phase 2, step 5 = Phase 3).
 - **Backend in use (2026-07-08):** **OpenAI cascade LLM (`gpt-5.4-nano`/`gpt-5.4-mini`, the codebase-default provider) + Gemini embeddings (`gemini-embedding-001`).** Built via the provider factory in the harness. Anthropic path retired (credit exhausted); embeddings held on Gemini to keep the reference-link cosine threshold calibrated (F5). Requires OPENAI_API_KEY + GOOGLE_API_KEY.
 - **Leak gate:** built + **corrected to concept-noun overlap** vs the frozen anchor spec (F6). Gates elliptical bridges; explicit control exempt.
 - **Validity gate: PASSED (F8).** `mobile`/synonym (0 concept-noun leak) genuinely MISSES under `baseline_strict`. The gap is real; building the fix is justified.
-- **The fix (sub-turn fact nodes):** NOT built. Runs 3–4 (`facts_nolink`, `facts_link`) still pending (see F1). Measurement target: `mobile`/synonym on **`baseline_strict`** must go recall 0→1 with a non-null anchor_rank.
-- **Runnable now:** `baseline`, `baseline_strict` (+ `explicit` control).
-- **Latest numbers:** `scripts/data/midturn/results/probe_openai_gemini.json` (baseline) + `probe_strict.json` (baseline_strict).
+- **The fix (sub-turn fact nodes): BUILT + UNIT-PROVEN, NO reliable end-to-end effect
+  (F11 + F13).** Runs 3–4 fully wired. No seed shows the fact edge reliably converting a
+  miss to a hit: `mobile` reliably misses (precision limit F11), `datapipe`/`infra` hit via
+  leak regardless, `ml` is noisy (~2/3 on no-edge alone). An apparent `ml` edge win was
+  replicated 3× and shown to be run-to-run NOISE (F13). Retrieval is stochastic →
+  single-run recall is unreliable → **methodology fix (multi-run hit-rate) required before
+  any further claim.**
+- **Runnable now:** all 4 runs (`baseline`, `baseline_strict`, `facts_nolink`, `facts_link`).
+- **Latest numbers:** `phase2_measurement_v2.json` (mobile/infra), `phase2_datapipe_ml.json`
+  (datapipe/ml), `phase2_ml_repeat_{1,2,3}.json` (ml replication → F13). Several runs
+  intermittently 429/503 (F12 quota + transient).
 
 ---
 
 ## 2. Findings (newest first)
+
+### F13 — The apparent `ml` "edge win" was run-to-run NOISE, not the fact edge; retrieval is stochastic and single-run comparisons are invalid
+**Date:** 2026-07-10 · **Severity:** high (retracts a near-headline false positive; changes required methodology) · **Supersedes the optimistic read of:** the first `ml` result
+
+**Observation.** The first `datapipe`/`ml` measurement looked like the clean win the whole
+experiment was built to find: `ml`/tense_shift scored `facts_nolink` recall=0 (MISS) →
+`facts_link` recall=1 (HIT), a textbook "the EDGE, not the extra text, recovers it" delta
+(doc §5). Because we had already seen run-to-run variance in the `mobile` diagnostic (F11),
+we repeated `ml` 3× before claiming it. The repeats dissolved the win:
+
+| run | `facts_nolink` (no edges) | `facts_link` (+ edges) |
+|---|---|---|
+| original | recall=0 (MISS), rank=None | recall=1 (HIT), rank=2 |
+| repeat 1 | recall=1 (HIT), rank=2 | ERROR (503 transient) |
+| repeat 2 | recall=1 (HIT), rank=2 | recall=1 (HIT), rank=2 |
+| repeat 3 | ERROR (429 quota) | ERROR (429 quota) |
+
+`facts_nolink` — the *no-edge* condition — **hits 2 of 3 times on its own**. The original
+MISS was a single unlucky draw, not a baseline the edge repaired. So the "flip" was
+variance in the no-edge condition, NOT the fact edge doing work. `ml` hits most of the time
+*without* any fact edge (via its 2-word concept leak `cache`/`prediction` + entity overlap,
+same path as `datapipe`/`infra`).
+
+**Why it matters.**
+1. **No clean edge win survives across the four seeds.** Corrected picture: `mobile`
+   (0-leak, the true hard case) reliably MISSES on both conditions (F11 precision limit);
+   `datapipe`/`infra` reliably HIT via lexical leak regardless of edges (no delta); `ml` is
+   NOISY on both and hits ~2/3 of the time via its own leak. In no regime does turning on
+   the fact edge reliably convert a reliable miss into a hit. **Had we reported the n=1
+   `ml` flip, it would have been a false positive** — exactly the self-dealing failure the
+   doc §7 anti-overfitting protocol exists to prevent, caught only by replication.
+2. **Retrieval is stochastic run-to-run.** The cascade (LLM cluster routing + turn
+   selection, and per-turn fact extraction) is non-deterministic, and for borderline seeds
+   the variance band straddles the 0/1 recall boundary. **Any single-run recall number in
+   this experiment is unreliable.** This retroactively weakens confidence in every prior
+   single-run cell (F8's baseline/strict probes, F11's v2 measurement) — the *directional*
+   findings likely hold (mobile reliably misses, infra reliably hits), but the exact
+   pass/fail of any one borderline run is within noise.
+3. **The doc's §5 "5-10 seeds, report mean ± spread" is necessary at the SEED level too,
+   not just across seeds** — even one seed needs N runs per condition because the cascade
+   itself is stochastic. The harness currently does one run per (seed, run); it needs a
+   repeat-count and should report hit-rate ± spread, not a single 0/1.
+
+**What it changes.** No headline "the fact edge recovers mid-turn cross-references" claim is
+supportable from the current data. The honest status: the mechanism is proven correct at the
+unit level (11/11 tests, fact cosine genuinely captures the connection — F11), but at the
+end-to-end recall level it shows **no reliable improvement** over the no-edge condition on any
+seed measured, and the one apparent win was noise. Before any further claim: (a) add a
+repeat-count to the harness and measure hit-rate over ≥5 runs per (seed, condition); (b) only
+then compare `facts_nolink` vs `facts_link` hit-rates. Until then, Phase 2's result is
+"built, unit-proven, no demonstrated end-to-end effect — and a methodology fix (multi-run) is
+required to measure one at all."
+
+---
+
+### F12 — Gemini embedding quota exhausted mid-generalization-check (blocker, not yet resolved)
+**Date:** 2026-07-09 · **Severity:** medium (blocks further live measurement right now, not a code issue)
+
+**Observation.** Attempting to extend F11's check to `datapipe`/`ml` (testing whether the
+fact-cosine precision problem is `mobile`-specific or systemic), all 4 runs failed
+immediately: `429 RESOURCE_EXHAUSTED... exceeded your current quota, please check your plan
+and billing details`. This is on the **embedding** side (`GeminiEmbeddingModel`,
+`embed_content`), not the OpenAI LLM side — consistent with F2's original warning that the
+Google keys are free/limited-tier, now actually hit after today's volume: this session alone
+ran ~9 full ~50-turn live ingests (baseline probes, Phase 0 smoke tests, 3 fact-similarity
+diagnostics, the v1 and v2 Phase 2 measurements), each firing on the order of 100-150
+embedding calls (per-turn query embed + enriched-key embed + N fact embeds when
+`use_fact_links`).
+
+**Why it matters.** Not a code defect — an external rate/quota wall. Blocks generalizing
+F11's finding to other seeds until it clears. Because embeddings are intentionally pinned to
+Gemini (F5 — swapping embedding models changes the reference-link threshold's calibration
+and would confound the very comparison we're trying to make), we can't just swap providers
+without reopening F5's validity concern.
+
+**What it changes.** Paused the `datapipe`/`ml` generalization check here. Options once
+picked back up: (a) wait for quota reset and retry, (b) check if the Google key can be
+upgraded to a paid tier, (c) batch/space out remaining measurement calls to stay under
+per-minute limits if the cap is rate- rather than volume-based. Not resolved as of this
+entry — resume F11's generalization check once one of these is in place.
+
+---
+
+### F11 — Phase 2 built and wired correctly, but does NOT recover `mobile` yet: fact-cosine similarity isn't selective enough in a lexically-dense single-domain conversation
+**Date:** 2026-07-09 · **Severity:** high (honest negative result — report, don't hide, per doc §7.5) · **Files:** `syringe/core/graph.py`, `syringe/core/config.py`
+
+**Observation.** Built Phase 2 in full: `FactExtraction` schema, `LLMFactExtractor`
+(`operations/metadata.py`), `turn.facts`/`turn.fact_embeddings`, `extract_facts_llm` wired
+into ingest + `build_enriched_key`, `use_fact_links` wired into `_wire_reference_links` as a
+fact↔fact cosine boost. 11/11 new unit tests pass (offline, `tests/test_facts.py`); full
+existing suite unaffected (216 passed / 6 pre-existing-unrelated failures, unchanged before
+vs. after). Measured `mobile`/synonym (0 concept-noun leak, the primary target per F8) and
+`infra` (shared-object contrast) on `facts_nolink` and `facts_link`, strict
+(`completeness_check=False`, mandatory per F7):
+
+| seed | run | recall | anchor_rank |
+|---|---|---|---|
+| mobile | facts_nolink | 0 | null |
+| mobile | facts_link | 0 | null |
+| infra | facts_nolink | 1 | 4 |
+| infra | facts_link | 1 | 4-8 (varies by run) |
+
+**`mobile` still misses on both runs — unchanged from `baseline_strict` (F8).** `infra` is
+also unchanged (still hits via its existing entity-overlap link, not the new fact edge) —
+correctly showing the fix doesn't regress the already-working shared-object case, but also
+that it isn't *responsible* for infra's hit either.
+
+**Root-caused the miss (not a wiring bug) with a direct diagnostic** (extracted real facts
+per-turn from the live pipeline, computed every anchor-fact↔bridge-fact cosine):
+1. **The fact embeddings genuinely capture the connection.** Every one of 12 anchor↔bridge
+   fact-pair cosines cleared the 0.5 threshold (0.521-0.628 range) across three separate
+   live runs. The semantic matching is not the problem.
+2. **But so do ~15-20 OTHER, non-anchor turns.** `mobile`'s convo is a single, lexically
+   dense domain (mobile release engineering: "rollout", "flag", "phased", "gradual" recur
+   throughout ~50 turns). Short LLM-extracted facts about this domain cluster tightly in
+   embedding space (0.52-0.63) almost regardless of whether they're the SPECIFIC dependency
+   the query needs — cosine similarity here is measuring "same general domain," not "the
+   thing you're actually looking for." In one diagnostic run the anchor ranked #3 by
+   fact-cosine; in the live measured run it didn't make the top slots at all. The anchor is
+   frequently **not even the single best-matching fact** — turns like tid 38 (0.628) and
+   tid 17 (0.617) legitimately outscored the anchor's own best match (0.604).
+3. **Fixed one real bug found along the way (worth keeping regardless of the outcome
+   above):** fact-boosted candidates were competing with turn-level candidates for the SAME
+   `reference_link_m=3` slots, so a strong turn-level match could silently starve out a
+   valid fact match. Added `config.fact_link_m` (own top-M budget for fact-boosted
+   candidates, unioned with the turn-level top-M) — same pattern the retriever already uses
+   elsewhere (adjacency/links/recency as separate budgets, not one shared cap). Verified via
+   unit test (`test_use_fact_links_on_forms_edge_when_facts_match_but_turns_dont`) and
+   confirmed non-regressive on `infra`. This did NOT change `mobile`'s outcome — confirming
+   the miss is a signal-precision problem, not a selection-budget problem.
+
+**Why it matters.** This is a genuine, informative negative result, not a failed
+implementation. Sub-turn fact embeddings work exactly as designed at the *mechanism* level
+(§4 of the doc) — they successfully re-surface a connection the whole-turn embedding
+misses. What they don't yet solve is *precision* inside a single, jargon-consistent
+conversation: cosine similarity over short facts is a **recall-oriented** signal (lots of
+plausible matches clear the bar) without enough discriminating power to rank the *correct*
+match above *merely topically adjacent* ones, when the whole conversation already shares
+that topic's vocabulary throughout. This is a different, and arguably more fundamental,
+limitation than anything the doc's original threat list (§6) anticipated.
+
+**What it changes — options for next steps (not yet decided, needs input):**
+- **(a) Sharper extraction prompt:** push the LLM to extract more *specific* facts (concrete
+  identifiers/consequences, not general domain statements) so the anchor's fact becomes
+  lexically distinguishable from generic in-domain chatter. Risk: may reduce recall of the
+  fact itself.
+- **(b) Raise the fact-link threshold specifically** (a `fact_link_threshold` separate from
+  `reference_link_threshold`): but the anchor wasn't clearly separated from the crowd, so a
+  higher bar risks cutting the anchor too, not just the noise.
+- **(c) Test generalization on other seeds first** (`datapipe`, `ml` — not yet run under
+  facts_nolink/facts_link): `mobile`'s domain is unusually dense/jargon-heavy; other seeds'
+  domains may separate more cleanly. Cheaper than iterating blindly on the one hardest seed,
+  and avoids exactly the anti-overfitting risk §7 warns about (tuning against one convo).
+- **(d) Report as-is:** the mechanism is proven at the unit level; whether it moves the
+  needle on end-to-end recall is domain-dependent, and that's a legitimate, honest finding
+  to hand to Ajay rather than forcing a pass on `mobile` specifically.
+
+---
+
+### F10 — Scope check: this whole experiment (and Phase 2) is single-session only; cross-session recall is a completely unbuilt, separate layer
+**Date:** 2026-07-09 · **Severity:** informational (scope clarification, not a bug) · **Files checked:** `syringe/storage/interfaces.py`, `syringe/eval/convmem/runner.py`
+
+**Observation.** Walking through a scope question (does the fact-link fix, or anything in
+Syringe, ever connect facts mentioned in *two different* conversations?), checked the code
+rather than assume:
+1. **One `Syringe` instance = one conversation, unbounded size, never split.** Turns just
+   accumulate in `self.turns` for the life of that instance; there is no size-based
+   sharding into multiple instances.
+2. **`references` links (turn-level or the fact-level ones Phase 2 adds) only ever point to
+   turn ids within the SAME instance.** There is no cross-instance pointer anywhere in the
+   codebase.
+3. **The storage layer explicitly forbids cross-session leakage by design**, not by
+   omission — `storage/interfaces.py`: *"Every read/write is scoped to one `session_id`.
+   Implementations MUST NOT leak data across sessions even if two sessions share a
+   connection pool."* `list_sessions()` exists but only enumerates ids for admin/eval use —
+   there is no cross-session search/query function.
+4. **The one place the codebase "handles" multi-session data (LongMemEval/LoCoMo
+   benchmarks, which have real multi-day multi-session transcripts) doesn't do cross-session
+   linking at all — it flattens.** `eval/convmem/runner.py::run_sample`:
+   ```python
+   cm.reset()
+   for sess in sample.sessions:
+       for turn in sess.turns:
+           ...
+           cm.record(turn.get("role", "user"), stamped, dia_id=dia, date=date)
+   ```
+   One `reset()`, then every session's turns get fed into the **same single instance**,
+   distinguished only by a `[date]` string stamped onto each turn's text. As far as Syringe
+   is concerned these were never separate sessions — a human/loader pre-decided they belong
+   together and merged them before Syringe ever sees them.
+
+**Why it matters.** Two distinct problems that are easy to conflate, now clearly separated:
+- **Within-instance scatter** (a fact buried in turn 40 not surfacing for a query at turn
+  400 of the *same* conversation) — this is what this whole experiment and Phase 2 target.
+- **Cross-instance recall** (a fact mentioned in *last Tuesday's* conversation being needed
+  for *today's* conversation) — genuinely unbuilt. Not degraded, not summary-based, not
+  partially working — there is currently no code path that even attempts it. A relatively
+  optimistic mental model of "it probably uses a summary to bridge sessions" is wrong; there
+  is no bridge of any kind.
+- **A third, related gap** also surfaced: even if cross-session memory existed, something
+  has to decide *which* of a user's past sessions to even load for a new query
+  ("session routing/selection"). That layer doesn't exist either, and it's a different
+  problem again — it would sit *above* individual Syringe instances, not inside one.
+
+**What it changes.** Nothing about Phase 2's plan — confirms the fact-link fix is correctly
+scoped to single-instance retrieval and isn't accidentally supposed to solve a bigger
+problem. Recorded here so scope stays explicit for Ajay and doesn't get assumed away later.
+**Not in scope for this experiment, but worth a future doc:** a session-level index (session
+summaries or session-level facts, same idea as Phase 2 but one layer up) that a query
+consults first to pick which session(s) to load — this is the natural next architecture
+question once single-instance recall is solid.
+
+---
+
+### F9 — The completeness-check safety net is not a substitute for the fix: it's a per-query cost with a hard 30-turn reach limit
+**Date:** 2026-07-08 · **Severity:** high (answers "why bother building Phase 2 if the net already catches it") · **File:** `syringe/operations/retrieval/completeness.py`
+
+**Observation.** Read the actual implementation to check whether F7's back-fill is a real
+substitute for fact-level linking, or just happened to work on a short test convo. Two
+hard limits in `run_completeness_check`:
+```python
+cand_lines = "\n".join(
+    render_turn(t, max_chars=140) for t in candidates[-30:]  # cap the prompt
+)
+...
+prompt = _PROMPT.format(..., context=ctx[:4000], ...)
+```
+1. **Reach is capped at the 30 most-recent not-yet-included turns**, sorted ascending by
+   turn id then sliced from the end — i.e. recency-biased, not full-history.
+2. **The already-assembled context is truncated to 4,000 characters** before the LLM even
+   sees it.
+3. **It is not conditional** — `_run_completeness` fires on every `draw()` call whenever
+   `config.completeness_check` is true (the default), regardless of whether the cascade
+   already found everything. One extra LLM call, every query, unconditionally.
+
+Our test convos are only ~50 turns, so the anchor (turns 0-3) still fell inside the
+"last 30 not-yet-included" window — that's *why* F7's back-fill could reach it at all.
+
+**Why it matters.** This directly answers the "if the net is always on anyway, why
+engineer the fact-link fix?" question:
+- **It's not free.** It's a real per-query token/latency cost, paid on every draw whether
+  or not anything is actually missing.
+- **It's not actually complete at the scale Syringe targets.** Syringe's premise is *long*
+  conversations (hundreds/thousands of turns) where you can't just dump full history into
+  context. In that regime, a buried anchor many turns back (e.g. turn 40 of 4,000) falls
+  far outside the last-30-turn candidate window and the 4,000-char context peek — the net
+  cannot see it. It only "worked" here because the test conversation was short enough to
+  keep the anchor inside that window; that's a property of the test size, not a guarantee
+  the mechanism provides.
+- **It's judgment, not a guarantee.** The LLM is shown short (140-char) previews and asked
+  to guess what's missing — "bias toward completeness" is a prompt instruction, not a
+  structural guarantee, unlike a link that either exists or doesn't.
+
+**What it changes.** Reframes the pitch for Phase 2: it isn't "add smarter recall on top
+of a working safety net," it's "replace a per-query, recency-capped, LLM-judgment guess
+with a one-time, write-path, distance-independent structural link." The fact edge (once
+built) costs nothing at read time beyond following an existing pointer, and its reach
+doesn't shrink as the conversation grows — the opposite of the completeness net's last-30
+window. Worth a follow-up experiment (separate from this one): rerun the mid-turn
+cross-reference test with a *much longer* filler conversation (500+ turns) to directly
+demonstrate `baseline` (net ON) failing too, once the anchor falls outside the net's reach
+— that would make F7/F9's argument concrete rather than just structural.
+
+---
 
 ### F8 — Validity gate PASSED: the gap is genuine on the 0-leak seed under strict; infra is shared-object
 **Date:** 2026-07-08 · **Severity:** high (this is the go/no-go for building the fix) · **Backend:** OpenAI LLM + Gemini embeddings
@@ -277,3 +562,8 @@ already defines all four runs and detects unbuilt config keys.
   `scripts/data/midturn/**` — so the "frozen, committed" convo JSONs the doc's protocol
   requires (§7.2) are NOT actually in git history yet. Needs an explicit un-ignore or a
   `-f` add before the convos are truly frozen/shareable.
+- **New (F9 follow-up, separate experiment):** rerun the mid-turn cross-reference test with
+  a much longer filler conversation (500+ turns) to directly show `baseline` (net ON, not
+  just strict) failing once the anchor falls outside the completeness-check's 30-turn
+  reach — would make the "safety net doesn't scale" argument empirical, not just read from
+  the code.
