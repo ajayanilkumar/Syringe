@@ -41,11 +41,64 @@ function TimelineItem({ ev, active, onClick }) {
 }
 
 // ---- detail: an INGEST turn ----
+function cell(v) {
+  if (v === null || v === undefined) return <span className="text-muted">null</span>
+  if (typeof v === 'object') return <span className="text-muted">{JSON.stringify(v)}</span>
+  return String(v)
+}
+
+// Render tool-output data across benchmarks: SQL row-tuples ({rows}), a
+// list-of-dicts (tau/appworld — table with named columns), or arbitrary JSON.
+function DataTable({ raw }) {
+  // 1. SQL shape: {sql, rows:[[...],...]}
+  const sqlRows = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw.rows : null
+  if (Array.isArray(sqlRows) && sqlRows.length) {
+    return (
+      <div className="overflow-auto max-h-72">
+        <table className="text-[11px] mono w-full">
+          <tbody>
+            {sqlRows.slice(0, 200).map((r, i) => (
+              <tr key={i} className="border-b border-line/60">
+                {(Array.isArray(r) ? r : [r]).map((c, j) => (
+                  <td key={j} className="px-2 py-1 text-ink whitespace-nowrap tabular-nums">{cell(c)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {sqlRows.length > 200 && <div className="text-[10px] text-muted px-2 py-1">+{sqlRows.length - 200} more</div>}
+      </div>
+    )
+  }
+  // 2. list-of-dicts (uniform-ish): render with column headers
+  if (Array.isArray(raw) && raw.length && raw.every((x) => x && typeof x === 'object' && !Array.isArray(x))) {
+    const cols = [...new Set(raw.flatMap((o) => Object.keys(o)))]
+    return (
+      <div className="overflow-auto max-h-72">
+        <table className="text-[11px] mono w-full">
+          <thead>
+            <tr className="border-b border-line text-left">
+              {cols.map((c) => <th key={c} className="px-2 py-1 text-muted font-semibold whitespace-nowrap">{c}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {raw.slice(0, 200).map((o, i) => (
+              <tr key={i} className="border-b border-line/60">
+                {cols.map((c) => <td key={c} className="px-2 py-1 text-ink whitespace-nowrap tabular-nums">{cell(o[c])}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {raw.length > 200 && <div className="text-[10px] text-muted px-2 py-1">+{raw.length - 200} more</div>}
+      </div>
+    )
+  }
+  // 3. anything else: pretty JSON / raw string
+  return <Pre>{typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2)}</Pre>
+}
+
 function ArtifactData({ art }) {
-  // raw_content is {sql, rows} for SQL, or an arbitrary object/string otherwise.
   const raw = art.raw_content
-  const rows = raw && typeof raw === 'object' ? raw.rows : null
-  const isTable = Array.isArray(rows) && rows.length > 0
   return (
     <div className="border border-line rounded-md overflow-hidden">
       <div className="px-2.5 py-1.5 border-b border-line flex items-center justify-between gap-2 bg-raised">
@@ -57,28 +110,7 @@ function ArtifactData({ art }) {
           {art.row_count != null ? `${art.row_count} rows` : ''}
         </span>
       </div>
-      {isTable ? (
-        <div className="overflow-x-auto max-h-72 overflow-y-auto">
-          <table className="text-[11px] mono w-full">
-            <tbody>
-              {rows.slice(0, 200).map((r, i) => (
-                <tr key={i} className="border-b border-line/60">
-                  {(Array.isArray(r) ? r : [r]).map((cell, j) => (
-                    <td key={j} className="px-2 py-1 text-ink whitespace-nowrap tabular-nums">
-                      {cell === null ? <span className="text-muted">null</span> : String(cell)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {rows.length > 200 && (
-            <div className="text-[10px] text-muted px-2 py-1">+{rows.length - 200} more rows</div>
-          )}
-        </div>
-      ) : (
-        <Pre>{typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2)}</Pre>
-      )}
+      <DataTable raw={raw} />
     </div>
   )
 }
