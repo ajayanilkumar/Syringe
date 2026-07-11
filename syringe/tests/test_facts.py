@@ -137,6 +137,24 @@ def test_extract_facts_llm_on_populates_turn_facts():
     assert len(llm.calls) == 1
 
 
+def test_fact_extraction_sees_the_assistant_message():
+    """F15 regression: a buried back-reference often lives in the ASSISTANT message.
+    The extractor must be fed the agent response, not just user-derived resolved_text,
+    or the connecting fact is never extracted at all."""
+    llm = _FakeFactLLM(facts=["placeholder"])
+    sg = _make_syringe(extract_facts_llm=True, llm=llm)
+    sg.inject_messages([
+        {"role": "user", "content": "Let's talk about the onboarding redesign."},
+        {"role": "assistant",
+         "content": "Sure — note it reuses the SAME_ROLLOUT_MECHANISM that gates payments."},
+    ])
+    assert len(llm.calls) == 1
+    # The one distinctive token from the ASSISTANT message must reach the extractor.
+    assert "SAME_ROLLOUT_MECHANISM" in llm.calls[0], (
+        "fact extractor was not given the assistant message — back-references in the "
+        "assistant turn would be silently dropped")
+
+
 def test_facts_change_the_enriched_key_embedding():
     """The whole point of Run 3: folding facts into build_enriched_key(...) should
     change the indexed vector vs. the same turn with facts off — proving the fact

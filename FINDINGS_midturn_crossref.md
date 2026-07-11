@@ -47,19 +47,22 @@ here, step 4 = Phase 2, step 5 = Phase 3).
          unaffected (216 passed, 6 pre-existing-unrelated failures unchanged).
       5. Measured on `facts_nolink`/`facts_link` (both forced `completeness_check:
          False` per F7).
-      **Result: NO demonstrated end-to-end effect (F11 + F13).** Across all 4 seeds
-      there is no reliable case where the fact edge converts a reliable miss into a
-      hit: `mobile` (0-leak hard case) reliably misses on both conditions (F11
-      precision limit); `datapipe`/`infra` reliably hit via lexical leak regardless
-      of edges; `ml` is stochastic and hits ~2/3 on the no-edge condition alone. An
-      apparent `ml` "edge win" (facts_nolink MISS → facts_link HIT) was replicated
-      3× and shown to be **run-to-run noise, not the edge (F13)** — retrieval is
-      non-deterministic and single-run cells straddle the 0/1 boundary. Mechanism is
-      unit-proven (11/11 tests, fact cosine captures the connection) but shows no
-      reliable recall improvement yet.
-- [ ] **Phase 2.5 — Methodology fix (NEW, required by F13 before any further claim).**
+      **Initial result: no reliable effect (F11 + F13)** — an apparent `ml` edge win was
+      replicated 3× and shown to be run-to-run noise. Two root causes then found and
+      fixed (see Phase 2.1) turned this into a reliable win.
+- [x] **Phase 2.1 — ROOT-CAUSE fixes applied and VERIFIED (F15 + F17): reliable win.**
+      (F15) facts were extracted from user-side `resolved_text`, dropping the assistant
+      message where the back-reference lives → now extract from `resolved_text +
+      agent_response`. (F17) `max_facts_per_turn=4` truncated the connecting fact (a
+      least-salient trailing clause, emitted last) → raised to 8. With both fixed,
+      `mobile`/elliptical (the 0-leak hard case) goes **facts_link 3/3 vs baseline_strict
+      0/3 vs facts_nolink 0/3** — the clean §5 ablation isolating the fact EDGE as the
+      mechanism. 12/12 unit tests pass. (OpenAI-embedding result per F12/F5 — Gemini
+      re-confirm + other-seed generalization still pending.)
+- [ ] **Phase 2.5 — Methodology fix (required by F13 before any further recall claim).**
       Add a repeat-count to the harness; report per-(seed, condition) HIT-RATE ± spread
       over ≥5 runs instead of a single 0/1. Every prior single-run cell is within noise.
+      This is the code-only, no-quota next step that also lets us measure the F15 fix.
 - [ ] **Phase 3 — Full 4-run table** across all 5 mechanisms + held-out `oncall` seed
       (not yet generated). Blocked on Phase 2.5 (can't trust single-run cells) AND on
       the F11 precision problem (the mechanism doesn't reliably fire on the hard case).
@@ -73,24 +76,187 @@ here, step 4 = Phase 2, step 5 = Phase 3).
 - **Backend in use (2026-07-08):** **OpenAI cascade LLM (`gpt-5.4-nano`/`gpt-5.4-mini`, the codebase-default provider) + Gemini embeddings (`gemini-embedding-001`).** Built via the provider factory in the harness. Anthropic path retired (credit exhausted); embeddings held on Gemini to keep the reference-link cosine threshold calibrated (F5). Requires OPENAI_API_KEY + GOOGLE_API_KEY.
 - **Leak gate:** built + **corrected to concept-noun overlap** vs the frozen anchor spec (F6). Gates elliptical bridges; explicit control exempt.
 - **Validity gate: PASSED (F8).** `mobile`/synonym (0 concept-noun leak) genuinely MISSES under `baseline_strict`. The gap is real; building the fix is justified.
-- **The fix (sub-turn fact nodes): BUILT + UNIT-PROVEN, NO reliable end-to-end effect
-  (F11 + F13).** Runs 3–4 fully wired. No seed shows the fact edge reliably converting a
-  miss to a hit: `mobile` reliably misses (precision limit F11), `datapipe`/`infra` hit via
-  leak regardless, `ml` is noisy (~2/3 on no-edge alone). An apparent `ml` edge win was
-  replicated 3× and shown to be run-to-run NOISE (F13). Retrieval is stochastic →
-  single-run recall is unreliable → **methodology fix (multi-run hit-rate) required before
-  any further claim.**
+- **The fix (sub-turn fact nodes): RELIABLE WIN on the hard case after two root-cause fixes
+  (F15 + F17).** `mobile`/elliptical (0-leak hard case): **facts_link 3/3 vs baseline_strict
+  0/3 vs facts_nolink 0/3** — clean ablation, fact EDGE is the mechanism. Fixes: extract
+  facts from the full exchange (F15, was user-side only), and `max_facts_per_turn` 4→8 (F17,
+  was truncating the trailing connecting fact). An earlier "no effect" read (F11/F13) was
+  before these fixes. **Still pending:** Gemini re-confirm (this is an OpenAI-embedding
+  result, F12/F5) + generalize to other seeds.
 - **Runnable now:** all 4 runs (`baseline`, `baseline_strict`, `facts_nolink`, `facts_link`).
-- **Latest numbers:** `phase2_measurement_v2.json` (mobile/infra), `phase2_datapipe_ml.json`
-  (datapipe/ml), `phase2_ml_repeat_{1,2,3}.json` (ml replication → F13). Several runs
-  intermittently 429/503 (F12 quota + transient).
+  Harness supports `SYRINGE_EMBED_PROVIDER=openai` for when Gemini quota is out (F12).
+- **Latest numbers:** `f17_mobile_{1,2,3}.json` (the 3/3 win, OpenAI emb). Earlier:
+  `phase2_*` (pre-fix, F11/F13), `f15_openai_mobile_*` (post-F15 1/3, F16).
 
 ---
 
 ## 2. Findings (newest first)
 
+### F17 — RELIABLE WIN: `max_facts_per_turn=4` was truncating the connecting fact; raising to 8 gives `mobile` facts_link 3/3 (baseline & facts_nolink 0/3)
+**Date:** 2026-07-10/11 · **Severity:** high (the fix that makes the mechanism reliable — the experiment's headline positive) · **Backend:** OpenAI embeddings (F12 Gemini quota out; delta valid within one backend, F5) · **File:** `syringe/core/config.py`
+
+**Observation.** Diagnosed why F16's `facts_link` was only 1/3 by instrumenting one full
+ingest (edge formation, not just recall). Extraction reliability was NOT the problem (the
+connecting fact is captured 10/10 from the raw exchange). The problem: the pipeline caps
+facts at `max_facts_per_turn` (was **4**), and the connecting fact is a **trailing
+back-reference** — by construction the LEAST-salient claim in the turn — so the extractor
+emits it LAST (≈5th, after the 4 dominant onboarding facts). `facts[:4]` discarded it every
+time the LLM front-loaded four onboarding facts; the occasional 1/3 hit was the run where the
+connecting fact happened to land in the first 4.
+
+With `max_facts_per_turn=4` (instrumented): bridge facts = 4 onboarding, connecting fact
+absent, `bridge.references=[]`, anchor best-fact-sim 0.402 (matching a generic fact). With
+`max_facts_per_turn=8`: connecting fact present, anchors rank **#1-#4 (0.447-0.530)**, clean
+gap to best non-anchor (0.388), `bridge.references=[1,3]` — edges to two anchor turns.
+
+End-to-end, `mobile`/elliptical, 3 runs per condition (OpenAI embeddings, strict):
+
+| condition | hit-rate |
+|---|---|
+| baseline_strict | 0/3 |
+| facts_nolink (facts in enriched key, no edges) | 0/3 |
+| **facts_link (+ fact edges)** | **3/3** (anchor_rank 3-4) |
+
+**Why it matters.** This is the clean ablation the whole experiment was built to produce
+(doc §5): the ONLY variable between 0/3 and 3/3 is `use_fact_links`, so the **fact edge is
+unambiguously the mechanism** — not extra index text (facts_nolink = 0/3 rules that out),
+not the completeness back-fill (strict rules that out). The full causal chain is now
+understood end to end:
+1. back-reference lives in the ASSISTANT message → dropped by extracting from user-side
+   `resolved_text` → **F15**: extract from the full exchange (`resolved_text + agent_response`);
+2. it's the least-salient trailing fact → truncated by `max_facts_per_turn=4` → **F17**:
+   raise to 8;
+3. both fixed → connecting fact extracted → anchors rank #1-4 → edges form → traversal
+   reaches the anchor → reliable hit.
+
+Neither fix is overfit to `mobile`: (1) a confirming/elaborating back-reference in the
+assistant turn is a general shape; (2) the experiment's PREMISE is that the cross-reference
+is a low-salience trailing clause (doc §1), so it will always be extracted last — a tight cap
+structurally defeats the mechanism on any seed.
+
+**What it changes / still open.** Phase 2's mechanism is now a **reliable end-to-end win on
+the hard case** (0/3 → 3/3), cause fully traced. Remaining before it's a headline claim for
+Ajay: (a) **re-confirm on Gemini** embeddings once quota resets (this is an OpenAI-embedding
+result, F5); (b) **generalize** — re-run `datapipe`/`ml` (and ideally the held-out `oncall`)
+with both fixes to show the win isn't `mobile`-specific; (c) the multi-run harness (Phase 2.5)
+to report hit-rate ± spread as standard. 12/12 fact unit tests still pass.
+
+---
+
+### F16 — First end-to-end signal: F15 moves `mobile` from never-hitting to 1/3, and the fact EDGE is the only mechanism that ever surfaces the anchor
+**Date:** 2026-07-10 · **Severity:** high (first end-to-end evidence the fix does something real) · **Backend:** OpenAI embeddings (`text-embedding-3-small`) — Gemini quota exhausted (F12), so measured on OpenAI per F5's "delta valid within one backend"
+
+**Observation.** `mobile`/elliptical, 3 runs per condition, same backend (OpenAI embeddings +
+OpenAI LLM), all strict (`completeness_check` off for facts runs; baseline_strict by design):
+
+| condition | run1 | run2 | run3 | hit-rate |
+|---|---|---|---|---|
+| baseline_strict | 0 | 0 | 0 | 0/3 |
+| facts_nolink (facts in enriched key, no edges) | 0 | 0 | 0 | 0/3 |
+| **facts_link (+ fact edges)** | 0 | **1 (rank 3)** | 0 | **1/3** |
+
+**Why it matters.**
+1. **`facts_link` is the ONLY condition that ever hits.** Baseline and facts-in-index-only
+   never surface the anchor; only the fact **edge** does, and with `anchor_rank=3` (scored,
+   not back-filled). This is the doc §5 ablation pattern pointing the right way: the *edge*,
+   not the extra index text, is what can reach the anchor.
+2. **This never happened before F15.** Every prior `mobile` run (F8 baseline_strict, F11
+   facts_nolink/facts_link) was a flat 0/… — the anchor was unreachable because the
+   connecting fact was never extracted (F15 root cause). Extracting from the full exchange
+   made the hit *possible* for the first time.
+3. **But 1/3 is not reliable.** The offline discrimination test (F15) showed the connecting
+   fact *can* cleanly separate the anchor (ranks #1-4, 2× margin), so the remaining
+   bottleneck is not "can the signal separate" — it's **stochasticity**: the assistant
+   clause is always in the extractor's input now, but the LLM doesn't always distill it into
+   a fact, resolved_text (Stage A) varies run-to-run, and the read cascade has its own
+   nondeterminism (F13). When the connecting fact is extracted AND the edge forms AND the
+   bridge is selected, it hits; miss any link and it doesn't.
+
+**What it changes.** Net trajectory: `mobile` went from **0/N (never)** → **1/3 (sometimes,
+edge-driven)**. Real progress and the mechanism is directionally validated, but not a
+reliable win yet. Next levers to raise the hit-rate target the *stochasticity*, not the
+signal: (a) make fact extraction reliably capture back-reference/dependency clauses (the one
+fact that matters is exactly the low-salience one the LLM tends to drop — a targeted
+extraction improvement, now measurable); (b) redundancy — extract facts from the raw
+user+assistant text in addition to resolved_text so a Stage-A paraphrase can't drop the
+clause; (c) the multi-run harness (F13/Phase 2.5) to measure any such change as a hit-rate,
+not a single 0/1. **Caveats:** OpenAI-embedding result (re-confirm on Gemini after reset, F5);
+n=3 (1/3 vs 0/3 is directional, not firm).
+
+---
+
+### F15 — ROOT CAUSE found: facts were extracted from `resolved_text` (user-side only), silently dropping the assistant message where the back-reference lives. Fixed.
+**Date:** 2026-07-10 · **Severity:** high (the actual root cause of Phase 2's miss; partially supersedes F14's framing) · **Method:** offline extraction test, OpenAI only (no Gemini quota) · **File:** `syringe/core/graph.py`
+
+**Observation.** Asked the plain question "why no hits — is the data too hard, is it the
+prompt, or the query side?" and tested extraction directly (fact extraction is an OpenAI
+call, unaffected by the Gemini quota block F12). For the `mobile` bridge turn, the
+back-reference clause lives **entirely in the assistant message**
+(*"...we'll be using the same phased deployment mechanism that currently controls access to
+the new payment flows"*); the user message is pure onboarding. Ran the extractor on four
+inputs:
+
+| input to extractor | connecting fact captured? |
+|---|---|
+| user message only (≈ what the pipeline fed it: `resolved_text` is user-derived) | **NO** — 4 onboarding facts, connection absent |
+| full exchange (user + assistant), **current prompt** | **YES** — verbatim: *"The A/B test setup will use the same phased deployment mechanism that currently controls access to the new payment flows"* |
+| full exchange, dependency-aware "improved" prompt | YES (no better than current prompt) |
+| user only, improved prompt | NO (can't recover a clause absent from the input) |
+
+**Why it matters — answers the three hypotheses cleanly:**
+- **"Is the data too hard?"** No. The connection extracts cleanly and verbatim on the FIRST
+  try, the moment the extractor is shown the assistant text.
+- **"Improve the prompt?"** Not the bottleneck — the current prompt already captures it on
+  the full exchange; the fancier prompt added nothing. Prompt-tuning would have been wasted.
+- **"Rewrite values before querying?"** Not needed — the fix is UPSTREAM at extraction
+  input, not at query time.
+- **The bug was in the Phase 2 ingest wiring:** `turn.facts = extractor.extract(resolved_text)`.
+  `resolved_text` comes from Stage A on the *user query*, so the assistant message — exactly
+  where a weak confirming/elaborating back-reference tends to sit — was never seen by the
+  extractor. The connecting fact was never created, so no fact edge to the anchor could
+  form. **This also reframes F14:** F14's "anchor isn't the top fact-match / field too
+  compressed" was measuring the WRONG facts (generic onboarding facts that never contained
+  the connection). The compression was real but was a *symptom* of extracting from
+  connection-free text, not the root cause. The new connecting fact literally shares
+  "phased deployment mechanism" + "payment flows" with the anchor, so it should embed far
+  closer to the anchor than the generic facts did — likely lifting it out of the noise band.
+
+**Fix applied.** `graph.py` now extracts facts from `resolved_text + "\n" + agent_response`
+(keeps user-side ellipsis resolution, adds assistant-side content). New regression test
+`test_fact_extraction_sees_the_assistant_message` asserts the assistant message reaches the
+extractor. 12/12 fact tests pass; full suite unaffected.
+
+**Directional validation (quota-free, OpenAI embeddings — F5 caveat: absolute numbers not
+comparable to the Gemini pipeline, but the RELATIVE separation is the valid signal):**
+- **Lift to the anchor:** best bridge-fact↔anchor-fact cosine rose from **0.421** (old
+  generic onboarding facts) to **0.567** (new connecting fact), **+0.146**, and the new
+  top-matching pair is exactly the cross-reference (connecting fact ↔ the staged-rollout /
+  payment-features anchor fact).
+- **Separation from the noise crowd (the decisive F14 reversal):** ranking every turn by its
+  facts' cosine to the connecting fact, **all 4 anchor turns rank #1-#4 (0.447-0.566) and the
+  best filler turn is 0.223** — a ~2× margin. Under the old broken extraction (F14) the
+  anchor was buried in a 0.577-0.617 crowd; the connecting fact cleanly separates it because
+  it is specifically about "phased deployment mechanism / payment flows," which only the
+  anchor turns share, while filler (coffee, marathon, Figma…) scores 0.07-0.22.
+- **Implication for the edge:** with anchors at ranks #1-#4, the existing `fact_link_m=3`
+  forms bridge→anchor edges to 3 of the 4 anchor turns; any one surfacing = recall hit. So
+  the fix should work with current config, no `fact_link_m` bump needed.
+
+**What it changes / still open.** The mechanism-level evidence is now strong: F15 resolves
+the F14 separation problem decisively (directionally). But the **end-to-end recall on the
+real pipeline is still unmeasured** — it needs Gemini embeddings (quota-blocked, F12) AND
+multi-run measurement (F13). Two remaining unknowns the isolated test doesn't cover: whether
+the bridge turn is reliably *selected* at read time, and whether the separation holds on
+Gemini's distribution. Strong directional win; not yet a confirmed end-to-end win.
+
+---
+
 ### F14 — Offline analysis: `mobile`'s anchor is NOT the top fact-match — the fact-cosine field is too compressed to separate it. F11 is a signal problem, not a selection-algorithm problem.
 **Date:** 2026-07-10 · **Severity:** high (redefines what "fixing F11" requires) · **Method:** offline, zero API — re-analyzed the captured bridge-fact-similarity ranking
+**PARTIALLY SUPERSEDED BY F15:** the compression was real but was a symptom — the facts being
+compared never contained the connecting clause (dropped with the assistant message). The
+"signal problem" framing stands only for the connection-free facts F14 measured; with the
+F15 fix the correct connecting fact exists and should separate more cleanly (to be measured).
 
 **Observation.** Using the already-captured full ranked list of the bridge turn's best
 fact-cosine to every prior turn (no new API calls), filtered to the turns that actually

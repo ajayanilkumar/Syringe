@@ -493,11 +493,20 @@ class Syringe:
         # (light tier) pulls atomic, self-contained claims out of the turn BEFORE the
         # enriched key is built, so a claim buried under an unrelated dominant topic
         # gets its own text in the index (Run 3) even without the fact-edge (Run 4).
+        # IMPORTANT (F15): extract from the FULL exchange (resolved user text +
+        # agent response), NOT just resolved_text. A weak back-reference often lives
+        # in the ASSISTANT's message ("...using the same mechanism that controls
+        # payments"); resolved_text is user-derived and drops it, so the connecting
+        # fact never gets extracted. resolved_text keeps the user-side ellipsis
+        # resolution; agent_response contributes the assistant-side content.
         if getattr(self.config, "extract_facts_llm", False):
             from ..operations.metadata import LLMFactExtractor
             max_facts = getattr(self.config, "max_facts_per_turn", 4)
             extractor = LLMFactExtractor(self.summary_llm, max_facts=max_facts)
-            turn.facts = extractor.extract(resolved_text)
+            fact_source = resolved_text
+            if agent_response:
+                fact_source = f"{resolved_text}\n{agent_response}"
+            turn.facts = extractor.extract(fact_source)
             if getattr(self.config, "use_fact_links", False) and turn.facts:
                 turn.fact_embeddings = [
                     safe_call(self.embedding_model.embed, f, fallback=None,

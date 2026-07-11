@@ -82,7 +82,12 @@ class SyringeConfig:
     # Per-turn metadata (Win 3): cheap extractive entities/keyphrases + multi-vector key
     extract_metadata: bool = True       # extract entities/keyphrases + enriched-key embedding at ingest (no LLM)
     extract_facts_llm: bool = False     # OPTIONAL: also extract atomic facts via LLM (extra per-turn call)
-    max_facts_per_turn: int = 4         # cap on facts extracted per turn (extract_facts_llm)
+    # Cap on facts extracted per turn (extract_facts_llm). NOTE: keep this generous.
+    # A buried cross-reference is by nature the LEAST-salient, trailing claim in a turn,
+    # so the fact extractor emits it LAST; a tight cap (was 4) systematically truncated
+    # exactly the connecting fact the fact-links exist to catch (F17). 8 leaves headroom
+    # for a turn's dominant-topic facts plus the trailing dependency clause.
+    max_facts_per_turn: int = 8
     # Sub-turn fact-level reference links: extends _wire_reference_links with a
     # fact<->fact similarity boost (same mechanism as the entity-overlap boost,
     # same reference_link_threshold/reference_link_m) so a buried, weakly-worded

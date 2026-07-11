@@ -93,19 +93,34 @@ def _overlap(a: str, b: str) -> List[str]:
 #     the embedding space constant means any miss we see is a genuine chained-
 #     reference gap, and the baseline-vs-treatment delta stays comparable.
 # Override via SYRINGE_EMBED_MODEL / SYRINGE_LLM_PROVIDER / SYRINGE_{SUMMARY,REASONING}_MODEL.
-EMBED_MODEL = os.getenv("SYRINGE_EMBED_MODEL", "gemini-embedding-001")
+# SYRINGE_EMBED_PROVIDER: "gemini" (default) | "openai". OpenAI is a fallback for when
+# the Gemini free-tier embedding quota is exhausted (F12). IMPORTANT (F5): OpenAI's cosine
+# distribution differs from Gemini's, so absolute numbers and the reference_link_threshold
+# calibration are NOT comparable across providers — but the baseline-vs-treatment DELTA
+# stays valid as long as BOTH runs use the same provider. Never mix providers in one
+# comparison.
+EMBED_PROVIDER = os.getenv("SYRINGE_EMBED_PROVIDER", "gemini").lower()
+_DEFAULT_EMBED_MODEL = {"gemini": "gemini-embedding-001", "openai": "text-embedding-3-small"}
+EMBED_MODEL = os.getenv("SYRINGE_EMBED_MODEL", _DEFAULT_EMBED_MODEL.get(EMBED_PROVIDER, "gemini-embedding-001"))
+
+
+def _make_embedding_model():
+    if EMBED_PROVIDER == "openai":
+        from syringe.embeddings import OpenAIEmbeddingModel
+        return OpenAIEmbeddingModel(model=EMBED_MODEL)
+    from syringe.embeddings import GeminiEmbeddingModel
+    return GeminiEmbeddingModel(model=EMBED_MODEL)
 
 
 def _build_syringe(overrides: dict):
-    """Construct a fresh Syringe (OpenAI cascade LLM + Gemini embeddings) with
+    """Construct a fresh Syringe (OpenAI cascade LLM + Gemini|OpenAI embeddings) with
     config overrides. Returns (syringe, unsupported_keys). Memory is per-instance,
-    so one per convo. Needs BOTH OPENAI_API_KEY and GOOGLE_API_KEY/GEMINI_API_KEY.
+    so one per convo. Needs OPENAI_API_KEY (+ GOOGLE_API_KEY when embeddings=gemini).
 
     The LLM is built through the provider factory so it honours the codebase's
     configured provider/models (config.llm_provider + summary_model/reasoning_model),
     rather than hardcoding a provider here.
     """
-    from syringe.embeddings import GeminiEmbeddingModel
     from syringe.llm import make_summary_llm, make_reasoning_llm
 
     valid = {f.name for f in dataclasses.fields(_Cfg)}
@@ -114,7 +129,7 @@ def _build_syringe(overrides: dict):
     config = SyringeConfig(context_budget=8000, generate_summaries=True, **clean)
     sg = Syringe(
         protocol=ResearchProtocol(),
-        embedding_model=GeminiEmbeddingModel(model=EMBED_MODEL),
+        embedding_model=_make_embedding_model(),
         summary_llm=make_summary_llm(config),
         reasoning_llm=make_reasoning_llm(config),
         config=config,
@@ -217,11 +232,13 @@ def main() -> None:
     ap.add_argument("--out", default=None, help="results json path (default under data/midturn/results).")
     args = ap.parse_args()
 
-    if not (os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")):
-        raise SystemExit("Set GOOGLE_API_KEY / GEMINI_API_KEY (.env). Needs Gemini embeddings.")
+    if EMBED_PROVIDER == "gemini" and not (os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")):
+        raise SystemExit("Set GOOGLE_API_KEY / GEMINI_API_KEY (.env) for Gemini embeddings, "
+                         "or set SYRINGE_EMBED_PROVIDER=openai.")
     if not os.getenv("OPENAI_API_KEY"):
-        raise SystemExit("Set OPENAI_API_KEY (.env). The cascade LLM now runs on OpenAI "
-                         "(codebase default provider); Anthropic path retired.")
+        raise SystemExit("Set OPENAI_API_KEY (.env). The cascade LLM runs on OpenAI "
+                         "(codebase default provider).")
+    print(f"[backend] embeddings={EMBED_PROVIDER}:{EMBED_MODEL}  LLM=openai (factory)")
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out_json = Path(args.out) if args.out else RESULTS_DIR / "results.json"
