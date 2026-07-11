@@ -47,13 +47,20 @@ def main():
                          "comparison is clean.")
     ap.add_argument("--user-provider", default="openai")
     ap.add_argument("--conditions", default="full_history,syringe")
+    ap.add_argument("--observe", action="store_true",
+                    help="capture Syringe internals into the observability store")
     args = ap.parse_args()
+
+    if args.observe:
+        os.environ["SYRINGE_OBSERVE"] = "1"
 
     task_indices = list(range(args.tasks))
     print(f"tau-bench {args.env}/{args.split}: {len(task_indices)} tasks | "
           f"agent {args.agent_model} | user {args.user_model} | budget {args.budget}\n")
 
-    embed = GeminiEmbeddingModel()
+    # OpenAI embeddings (avoids the Gemini free-tier wall; matches the OpenAI run).
+    from syringe.embeddings import OpenAIEmbeddingModel
+    embed = OpenAIEmbeddingModel()
     syringe_config = SyringeConfig(context_budget=args.budget,
                                    generate_summaries=True, cluster_threshold=0.55)
     # v3 two-tier cascade LLMs — provider from config/env (OpenAI by default:
@@ -64,7 +71,8 @@ def main():
         "full_history": lambda: FullHistoryTauContext(),
         "syringe": lambda: SyringeTauContext(embed, syringe_config,
                                              summary_llm=summary_llm,
-                                             reasoning_llm=reasoning_llm),
+                                             reasoning_llm=reasoning_llm,
+                                             observe_label=f"taubench · {args.env}"),
         # Ablation: full compression, no verbatim recency window.
         "syringe_no_recency": lambda: SyringeTauContext(
             embed, syringe_config, recent_token_budget=0,

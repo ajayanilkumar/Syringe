@@ -24,7 +24,6 @@ except ModuleNotFoundError:
     pass
 
 from syringe import SyringeConfig
-from syringe.embeddings import GeminiEmbeddingModel
 from syringe.eval.appworld import FullHistoryContext, SyringeContext
 from syringe.eval.appworld.runner import run_tasks
 
@@ -41,13 +40,19 @@ def main():
     ap.add_argument("--server-url", default="http://localhost:8123",
                     help="AppWorld environment server (run in the appworld venv: "
                          "appworld serve environment --port 8123)")
+    ap.add_argument("--observe", action="store_true",
+                    help="capture Syringe internals into the observability store")
     args = ap.parse_args()
+
+    if args.observe:
+        os.environ["SYRINGE_OBSERVE"] = "1"
 
     from syringe.eval.appworld.client import remote_task_ids
     task_ids = remote_task_ids(split=args.split)[: args.tasks]
     print(f"AppWorld {args.split}: {len(task_ids)} tasks | budget {args.budget}\n")
 
-    embed = GeminiEmbeddingModel()
+    from syringe.embeddings import OpenAIEmbeddingModel
+    embed = OpenAIEmbeddingModel()
     syringe_config = SyringeConfig(context_budget=args.budget,
                                    generate_summaries=True,
                                    cluster_threshold=0.55)
@@ -62,7 +67,8 @@ def main():
         "full_history": lambda: FullHistoryContext(),
         "syringe": lambda: SyringeContext(embed, syringe_config, llm,
                                           summary_llm=summary_llm,
-                                          reasoning_llm=reasoning_llm),
+                                          reasoning_llm=reasoning_llm,
+                                          observe_label=f"appworld · {args.split}"),
     }
 
     results = []
