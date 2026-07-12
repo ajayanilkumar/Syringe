@@ -66,18 +66,46 @@ def main():
         embed = SentenceTransformerEmbeddingModel("models/bge-base-en-v1.5")
     else:
         embed = GeminiEmbeddingModel()
-    cfg = SyringeConfig(context_budget=args.budget, generate_summaries=True,
-                        cluster_threshold=0.5, rerank=True)
+    from syringe.core.config import apply_env_ablation
+    cfg = apply_env_ablation(
+        SyringeConfig(context_budget=args.budget, generate_summaries=True,
+                      cluster_threshold=0.5, rerank=True))
     label = f"cosql {args.mode} · {args.provider}" if args.observe else None
+    from syringe.eval.cosql.agent import (LangMemCoSQLContext,
+                                          LlamaIndexCoSQLContext,
+                                          Mem0CoSQLContext,
+                                          RecentHistoryCoSQLContext,
+                                          ReSumCoSQLContext)
     all_conditions = {
         "full_history": lambda: FullHistoryCoSQLContext(),
         "sliding_window_k3": lambda: SlidingWindowCoSQLContext(k=3),
+        "recent_history": lambda: RecentHistoryCoSQLContext(budget_tokens=args.budget),
+        "resum": lambda: ReSumCoSQLContext(llm),
+        "langmem": lambda: LangMemCoSQLContext(),
+        "llamaindex": lambda: LlamaIndexCoSQLContext(),
+        "mem0": lambda: Mem0CoSQLContext(),
         "syringe": lambda: SyringeCoSQLContext(
             embed, cfg, llm, summary_llm=make_summary_llm(),
             reasoning_llm=make_reasoning_llm(), observe_label=label),
     }
     want = [c.strip() for c in args.conditions.split(",")]
-    conditions = {k: all_conditions[k] for k in want if k in all_conditions}
+    unknown = [c for c in want if c not in all_conditions]
+    if unknown:
+        raise SystemExit(f"unknown conditions {unknown}; "
+                         f"available: {sorted(all_conditions)}")
+    conditions = {}
+    for k in want:
+        if k in ("langmem", "llamaindex", "mem0"):
+            # framework baselines may be uninstalled/misconfigured — probe one
+            # construction and skip loudly rather than dying mid-suite. (Not
+            # probed for syringe/simple conditions: constructing a Syringe with
+            # observe on would record a spurious empty session.)
+            try:
+                all_conditions[k]()
+            except Exception as e:
+                print(f"!! condition {k} unavailable ({type(e).__name__}: {e}) — skipped")
+                continue
+        conditions[k] = all_conditions[k]
 
     if args.mode == "native":
         dialogues = load_dialogues(args.split, cosql=args.cosql_dir, limit=args.tasks)

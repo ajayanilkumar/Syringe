@@ -121,18 +121,71 @@ full sweep; if clusters collapse on AWQ, escalate to A100 fp16 and halve scope).
 - **$0:** T4 free conditions (BM25 only), T6/F3 (derived from ledger + session DB),
   all offline/stub verification.
 
+## 6b. Baseline coverage matrix — use everything we built
+
+All framework baselines live in `syringe/eval/memory_baselines.py` and have
+per-benchmark adapters where marked ✅. Rule: **every table includes every
+baseline that has a working adapter for that harness** — a missing baseline is
+a reviewer question we don't need.
+
+| baseline | philosophy | convmem (T3) | CoSQL (T2/T5) | tau/tau2 + AppWorld (T1) | CORAL (T4) |
+|---|---|---|---|---|---|
+| full_history | oracle ceiling | ✅ run | ✅ run | ✅ run | ✅ run |
+| recent/sliding window | truncation | ✅ run | ✅ wired (both k-window + token-budget) | ✅ wired (tau) | ✅ run |
+| ReSum | summarize + reset | ✅ run | ✅ wired | — (not built; cite) | — |
+| LangMem | reflection/summary | ✅ run | ✅ wired | — | — |
+| LlamaIndex Memory | block memory | ✅ built | ✅ wired | — | — |
+| Mem0 | fact store + retrieve | ✅ run | ✅ wired (check model cfg: adapters default to Gemini names — point at OpenAI/Colab before running) | — | — |
+| Zep/Graphiti | temporal KG | ✅ built (convmem-only by design) | — | — | — |
+| A-Mem | link-based memory | ✅ built (needs OPENAI_API_KEY; ~cents) | — | — | — |
+| gold_rewrite | human upper bound | — | — | — | ✅ run |
+
+T2 gains 5 conditions for free (adapters existed, now wired into
+`run_cosql.py`: recent_history, resum, langmem, llamaindex, mem0 — with
+loud-skip probes if a framework is missing). T3 runs the full 8-condition set
+(add zep + A-Mem to the 6 already run; both convmem-adapted). T1 stays
+full/recent/syringe — the framework baselines are conversation-memory systems
+without tool-calling adapters, and building those now would be new
+(confound-prone) engineering, not comparison. Cost impact: T2 grows ~$12
+(native 50×2 extra conds ~$5 + Long 15×2 heavier conds ~$7); T3 is Colab.
+
+## 6c. OpenAI Batch API (−50%) — what actually batches
+
+Batchable = independent requests. Our agentic rollouts (CoSQL/AppWorld/tau2
+turn t+1 depends on t's executed result) and Syringe's cascade (state-dependent
+ingest/draw) are NOT batchable. What is:
+
+| pass | est. standard $ | batched $ |
+|---|---|---|
+| T3 judge (nano, ~2,900 judgments incl. baselines ×3 seeds) | ~3 | **~1.5** |
+| T5 convmem-arm judging | ~2 | **~1** |
+| F1 fidelity probes + judging (independent QA over fixed contexts) | ~6 | **~3** |
+| A-Mem/mem0-style enrichment passes if rerun | ~2 | **~1** |
+| **savings** | | **~$6–8 total** |
+
+Helper: `syringe/llm/openai_batch.py` (`OpenAIBatchRunner.run(prompts)` —
+submit/poll/collect, offline-tested). Verdict: worth using for the judge and
+probe passes since the helper is already built, but it moves single-digit
+dollars — the big levers remain Colab offload (T3) and scope discipline. Do
+NOT restructure any agentic run to chase the discount.
+
 ## 7. One-time code TODOs before the paid runs (all cheap, all offline)
 
-1. `SYRINGE_ABLATION` env hook: run scripts apply a JSON dict of config
-   overrides (T5 needs it; ~5 lines/script).
+1. ~~`SYRINGE_ABLATION` env hook~~ **DONE** (config.apply_env_ablation, wired
+   into run_cosql/appworld/taubench/tau2/coral; unknown keys raise).
 2. F2 distance bucketing in T2 notebook (callback source-turn distance is
    already in longify's metadata).
 3. F1 probe generator (gold values come from captured Tier-3 `raw_content` —
    already stored by the observability layer).
 4. `run_convmem` provider plumb-through for `OPENAI_BASE_URL` (Colab endpoint) —
    verify the registry honors it end-to-end with one stub call.
-5. Wire `log_eval_run(...)` calls into run_appworld/run_tau2/run_cosql tails
-   (CORAL notebook already logs from result JSON).
+5. ~~Wire `log_eval_run(...)` into script tails~~ **DONE** for
+   run_appworld/run_tau2 (CORAL notebook logs from result JSON; run_cosql's
+   checkpointed summary is printed by the runner — log from the T2 notebook).
+6. ~~OpenAI Batch helper~~ **DONE** (`syringe/llm/openai_batch.py`, §6c).
+7. ~~Extra CoSQL baselines~~ **DONE** (§6b; verify mem0/llamaindex model
+   config against OpenAI before the paid run — their adapter defaults are
+   Gemini-named).
 
 ## 8. Execution order (Jul 13 → freeze Jul 22)
 

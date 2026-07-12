@@ -61,8 +61,10 @@ def main():
     # OpenAI embeddings (avoids the Gemini free-tier wall; matches the OpenAI run).
     from syringe.embeddings import OpenAIEmbeddingModel
     embed = OpenAIEmbeddingModel()
-    syringe_config = SyringeConfig(context_budget=args.budget,
-                                   generate_summaries=True, cluster_threshold=0.55)
+    from syringe.core.config import apply_env_ablation
+    syringe_config = apply_env_ablation(
+        SyringeConfig(context_budget=args.budget,
+                      generate_summaries=True, cluster_threshold=0.55))
     # v3 two-tier cascade LLMs — provider from config/env (OpenAI by default:
     # gpt-5.4-nano summaries / gpt-5.4-mini reasoning).
     from syringe.llm import make_tier_llms

@@ -85,8 +85,10 @@ def main():
             from syringe import SyringeConfig
             from syringe.embeddings import OpenAIEmbeddingModel
             from syringe.llm import make_tier_llms
-            cfg = SyringeConfig(context_budget=args.budget,
-                                generate_summaries=True, cluster_threshold=0.55)
+            from syringe.core.config import apply_env_ablation
+            cfg = apply_env_ablation(
+                SyringeConfig(context_budget=args.budget,
+                              generate_summaries=True, cluster_threshold=0.55))
             summary_llm, reasoning_llm = make_tier_llms(cfg)
             conditions[name] = SyringeQuery(
                 OpenAIEmbeddingModel(), cfg, summary_llm=summary_llm,

@@ -53,9 +53,11 @@ def main():
 
     from syringe.embeddings import OpenAIEmbeddingModel
     embed = OpenAIEmbeddingModel()
-    syringe_config = SyringeConfig(context_budget=args.budget,
-                                   generate_summaries=True,
-                                   cluster_threshold=0.55)
+    from syringe.core.config import apply_env_ablation
+    syringe_config = apply_env_ablation(
+        SyringeConfig(context_budget=args.budget,
+                      generate_summaries=True,
+                      cluster_threshold=0.55))
     # All LLMs via the provider registry — one knob (SYRINGE_LLM_PROVIDER /
     # config.llm_provider, OpenAI by default) switches agent + cascade tiers.
     # --model overrides just the agent model.
@@ -85,6 +87,17 @@ def main():
     print("-" * 48)
     for r in results:
         print(r)
+
+    # AAAI ledger: one auditable row per condition (metrics + code identity).
+    from syringe.observability.evallog import log_eval_run
+    for cond, r in zip([c.strip() for c in args.conditions.split(",")], results):
+        log_eval_run(
+            benchmark="appworld", condition=cond, split=args.split,
+            params={"tasks": args.tasks, "budget": args.budget,
+                    "max_steps": args.max_steps,
+                    "ablation": os.getenv("SYRINGE_ABLATION")},
+            models={"agent": args.model or "provider-default"},
+            metrics={"summary": str(r)}, paper_table="T1")
 
 
 if __name__ == "__main__":

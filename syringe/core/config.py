@@ -1,8 +1,29 @@
 """Configuration for Syringe (renamed from SessionGraphConfig)."""
 from __future__ import annotations
 
+import json
+import os
 from dataclasses import dataclass, field
 from typing import Dict
+
+
+def apply_env_ablation(cfg: "SyringeConfig") -> "SyringeConfig":
+    """Apply SYRINGE_ABLATION (a JSON dict of config overrides) to ``cfg``.
+
+    The T5 ablation harness runs the SAME eval scripts with one flag flipped,
+    e.g. SYRINGE_ABLATION='{"enforce_budget": false}'. Unknown keys are
+    rejected loudly (a typo silently running the FULL system would corrupt an
+    ablation row). Returns cfg for chaining; no-op when the env var is unset."""
+    raw = os.getenv("SYRINGE_ABLATION")
+    if not raw:
+        return cfg
+    overrides = json.loads(raw)
+    for k, v in overrides.items():
+        if not hasattr(cfg, k):
+            raise ValueError(f"SYRINGE_ABLATION: unknown config field {k!r}")
+        setattr(cfg, k, v)
+    print(f"[ablation] config overrides applied: {overrides}")
+    return cfg
 
 
 @dataclass

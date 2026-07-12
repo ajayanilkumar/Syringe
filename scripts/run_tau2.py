@@ -58,8 +58,10 @@ def main():
     from syringe.eval.tau2 import register_syringe_agent
     from syringe.llm import make_tier_llms
 
-    cfg = SyringeConfig(context_budget=args.budget, generate_summaries=True,
-                        cluster_threshold=0.55)
+    from syringe.core.config import apply_env_ablation
+    cfg = apply_env_ablation(
+        SyringeConfig(context_budget=args.budget, generate_summaries=True,
+                      cluster_threshold=0.55))
     summary_llm, reasoning_llm = make_tier_llms(cfg)
     register_syringe_agent(
         embedding_model=OpenAIEmbeddingModel(), config=cfg,
@@ -93,8 +95,19 @@ def main():
         rewards = [s.reward_info.reward for s in results.simulations
                    if s.reward_info is not None]
         n = len(rewards)
-        print(f"\n  {cond}: pass@1={sum(1 for r in rewards if r >= 1.0) / max(1, n):.3f} "
-              f"avg_reward={sum(rewards) / max(1, n):.3f} n={n}\n")
+        pass1 = sum(1 for r in rewards if r >= 1.0) / max(1, n)
+        avg_r = sum(rewards) / max(1, n)
+        print(f"\n  {cond}: pass@1={pass1:.3f} avg_reward={avg_r:.3f} n={n}\n")
+
+        from syringe.observability.evallog import log_eval_run
+        log_eval_run(
+            benchmark="tau2", condition=cond, split=args.domain,
+            params={"tasks": args.tasks, "budget": args.budget,
+                    "max_steps": args.max_steps,
+                    "ablation": os.getenv("SYRINGE_ABLATION")},
+            models={"agent": args.agent_model, "user": args.user_model},
+            metrics={"pass@1": pass1, "avg_reward": avg_r, "n": n},
+            paper_table="T1")
 
 
 if __name__ == "__main__":
