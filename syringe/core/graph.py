@@ -103,7 +103,13 @@ class Syringe:
 
         v3: runs the hierarchical LLM retrieval cascade and renders the resulting
         ``Memory`` into a ``Dose``. A self-contained turn yields an empty Dose
-        (zero injected memory)."""
+        (zero injected memory).
+
+        No turns ingested yet (the very first turn of a session) means there is
+        nothing to retrieve by construction — skip the cascade entirely rather
+        than spend a retrieval call on an empty graph."""
+        if not self.turns:
+            return Dose()
         from ..observability import span
         with span("draw", op_id=self._new_op_id(),
                   query=user_query[:200], n_turns=len(self.turns)) as sp:
