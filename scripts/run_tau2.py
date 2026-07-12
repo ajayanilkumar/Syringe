@@ -39,7 +39,9 @@ def main():
     ap.add_argument("--user-model", default="gpt-5.4-mini")
     ap.add_argument("--conditions", default="syringe_agent",
                     help="comma list: llm_agent,syringe_agent")
-    ap.add_argument("--max-steps", type=int, default=40)
+    ap.add_argument("--max-steps", type=int, default=200,
+                    help="tau2's own default; telecom troubleshooting needs "
+                         "the headroom (40 was hitting MAX_STEPS)")
     ap.add_argument("--observe", action="store_true",
                     help="capture Syringe internals into the observability store")
     args = ap.parse_args()
@@ -84,7 +86,10 @@ def main():
             max_concurrency=1,
             save_to=f"syringe_tau2_{cond}_{args.domain}",
         )
-        results = run_tasks(config, tasks, console_display=True)
+        from pathlib import Path
+        save = Path(f"results/tau2_{cond}_{args.domain}.json")
+        save.parent.mkdir(exist_ok=True)
+        results = run_tasks(config, tasks, save_path=save, console_display=True)
         rewards = [s.reward_info.reward for s in results.simulations
                    if s.reward_info is not None]
         n = len(rewards)
