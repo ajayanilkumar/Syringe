@@ -114,6 +114,10 @@ class TurnNode:
     entities: List[str] = field(default_factory=list)
     keyphrases: List[str] = field(default_factory=list)
     facts: List[str] = field(default_factory=list)
+    # One embedding per entry in `facts`, same order (extract_facts_llm + use_fact_links).
+    # None (not []) when facts weren't extracted, so callers can distinguish
+    # "extraction ran, found nothing" from "extraction never ran".
+    fact_embeddings: Optional[List[np.ndarray]] = None
     # Named working-context handles the turn operates on (db ids, table names, api
     # namespaces, file paths, task ids), supplied by the protocol. Drives v4
     # resource-grounded clustering: a turn re-entering a resource an existing

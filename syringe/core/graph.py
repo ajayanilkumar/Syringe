@@ -495,12 +495,38 @@ class Syringe:
         # LLM on RESOLVED text (no regex greeting noise like "Hey Mel"/"Good"). We still
         # build a multi-vector KEY embedding = embed(resolved + entities + keyphrases) so
         # entity matches get a retrieval pathway beyond the raw query.
+        # Sub-turn facts (mid-turn cross-reference fix, opt-in): one extra LLM call
+        # (light tier) pulls atomic, self-contained claims out of the turn BEFORE the
+        # enriched key is built, so a claim buried under an unrelated dominant topic
+        # gets its own text in the index (Run 3) even without the fact-edge (Run 4).
+        # IMPORTANT (F15): extract from the FULL exchange (resolved user text +
+        # agent response), NOT just resolved_text. A weak back-reference often lives
+        # in the ASSISTANT's message ("...using the same mechanism that controls
+        # payments"); resolved_text is user-derived and drops it, so the connecting
+        # fact never gets extracted. resolved_text keeps the user-side ellipsis
+        # resolution; agent_response contributes the assistant-side content.
+        if getattr(self.config, "extract_facts_llm", False):
+            from ..operations.metadata import LLMFactExtractor
+            max_facts = getattr(self.config, "max_facts_per_turn", 4)
+            extractor = LLMFactExtractor(self.summary_llm, max_facts=max_facts)
+            fact_source = resolved_text
+            if agent_response:
+                fact_source = f"{resolved_text}\n{agent_response}"
+            turn.facts = extractor.extract(fact_source)
+            if getattr(self.config, "use_fact_links", False) and turn.facts:
+                turn.fact_embeddings = [
+                    safe_call(self.embedding_model.embed, f, fallback=None,
+                             name="embedding_model.embed(fact)")
+                    for f in turn.facts
+                ]
+                turn.fact_embeddings = [e for e in turn.fact_embeddings if e is not None] or None
+
         if getattr(self.config, "extract_metadata", True):
             from ..operations.metadata import extract_turn_metadata, build_enriched_key
             _ents, kps = extract_turn_metadata(resolved_text)
             turn.entities = stage_a_entities or _ents   # prefer Stage A NER
             turn.keyphrases = kps
-            key_text = build_enriched_key(resolved_text, turn.entities, kps)
+            key_text = build_enriched_key(resolved_text, turn.entities, kps, facts=turn.facts)
             turn.enriched_key_embedding = safe_call(
                 self.embedding_model.embed, key_text, fallback=None,
                 name="embedding_model.embed(enriched_key)")
@@ -559,8 +585,11 @@ class Syringe:
             return
         m = getattr(self.config, "reference_link_m", 3)
         thr = getattr(self.config, "reference_link_threshold", 0.5)
+        use_facts = getattr(self.config, "use_fact_links", False)
+        fact_m = getattr(self.config, "fact_link_m", 3)
         my_ents = {e.lower() for e in turn.entities}
-        scored = []
+        scored = []       # turn-level (+ entity-overlap boost) candidates
+        fact_scored = []  # FACT-LEVEL candidates — own top-M budget (F11)
         for tid, other in self.turns.items():
             if tid == turn.turn_id or other.user_query_embedding is None:
                 continue
@@ -573,8 +602,26 @@ class Syringe:
                 sim = max(sim, thr)  # ensure an entity-shared pair clears the bar
             if sim >= thr:
                 scored.append((sim, tid))
+            # FACT-LEVEL boost (Phase 2, use_fact_links): the mid-turn cross-reference
+            # fix. A buried, weakly-worded claim ("that nightly thing from before") can
+            # embed close to an earlier fact ("password rotation restarts auth pods")
+            # even though the two WHOLE turns don't — the dominant topic of each turn
+            # drowns the connection out at turn-embedding granularity. Scored as its
+            # OWN candidate pool (not folded into `sim` above) — F11 found that adding
+            # fact comparisons multiplies the number of above-threshold candidates,
+            # so letting them compete for the SAME reference_link_m slots as strong
+            # turn-level matches silently starved the fact edge out on some runs.
+            if use_facts and turn.fact_embeddings and other.fact_embeddings:
+                best_fact_sim = max(
+                    cosine_similarity(fe, ofe)
+                    for fe in turn.fact_embeddings for ofe in other.fact_embeddings
+                )
+                if best_fact_sim >= thr:
+                    fact_scored.append((best_fact_sim, tid))
         scored.sort(reverse=True)
-        for _sim, tid in scored[:m]:
+        fact_scored.sort(reverse=True)
+        winners = {tid for _, tid in scored[:m]} | {tid for _, tid in fact_scored[:fact_m]}
+        for tid in winners:
             if tid not in turn.references:
                 turn.references.append(tid)
             if turn.turn_id not in self.turns[tid].references:   # bidirectional
