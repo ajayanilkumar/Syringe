@@ -127,6 +127,23 @@ CREATE TABLE IF NOT EXISTS spans (
 );
 CREATE INDEX IF NOT EXISTS ix_spans_session ON spans (session_id);
 CREATE INDEX IF NOT EXISTS ix_spans_op ON spans (op_id);
+CREATE TABLE IF NOT EXISTS eval_runs (
+    run_id       TEXT PRIMARY KEY,
+    created_at   REAL NOT NULL,
+    benchmark    TEXT NOT NULL,               -- appworld | tau2 | cosql | convmem | coral | ...
+    condition    TEXT NOT NULL,               -- syringe | full_history | mem0 | ablation name...
+    split        TEXT,                        -- test_normal | telecom | interleave-N3 | ...
+    seed         INTEGER,
+    params       TEXT,                        -- JSON: budget, tasks, group_size, max_steps...
+    models       TEXT,                        -- JSON: agent/summary/reasoning/embedding/user-sim
+    metrics      TEXT,                        -- JSON: the final numbers for the paper table
+    session_ids  TEXT,                        -- JSON: captured observability sessions of this run
+    git_commit   TEXT,                        -- code identity for reproducibility
+    cost_usd     REAL,                        -- measured or estimated spend
+    paper_table  TEXT,                        -- which paper table/figure this run feeds (T1..T6,F1..)
+    notes        TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_eval_bench ON eval_runs (benchmark, condition);
 """
 
 
@@ -289,6 +306,33 @@ class SQLiteObservabilityStore:
     def get_spans(self, session_id: str) -> List[dict]:
         return self._rows("SELECT * FROM spans WHERE session_id=? ORDER BY start_ts",
                           (session_id,))
+
+    # ----- eval runs (the AAAI results ledger) --------------------------- #
+
+    def record_eval_run(self, run: Dict[str, Any]) -> None:
+        """One row per finished eval run: the numbers that feed a paper table,
+        plus everything needed to audit them (params, models, git commit, and
+        the captured observability sessions the run produced)."""
+        with self._lock:
+            self._conn.execute(
+                """INSERT OR REPLACE INTO eval_runs (run_id,created_at,benchmark,
+                     condition,split,seed,params,models,metrics,session_ids,
+                     git_commit,cost_usd,paper_table,notes)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (run["run_id"], run.get("created_at") or time.time(),
+                 run["benchmark"], run["condition"], run.get("split"),
+                 run.get("seed"), _j(run.get("params")), _j(run.get("models")),
+                 _j(run.get("metrics")), _j(run.get("session_ids")),
+                 run.get("git_commit"), run.get("cost_usd"),
+                 run.get("paper_table"), run.get("notes")))
+            self._conn.commit()
+
+    def list_eval_runs(self, benchmark: Optional[str] = None) -> List[dict]:
+        if benchmark:
+            return self._rows(
+                "SELECT * FROM eval_runs WHERE benchmark=? ORDER BY created_at DESC",
+                (benchmark,))
+        return self._rows("SELECT * FROM eval_runs ORDER BY created_at DESC")
 
     def delete_session(self, session_id: str) -> None:
         with self._lock:

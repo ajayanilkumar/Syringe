@@ -100,3 +100,22 @@ def test_delete_session(store):
 def test_default_db_path_env(monkeypatch, tmp_path):
     monkeypatch.setenv("SYRINGE_OBSERVABILITY_DB", str(tmp_path / "custom.db"))
     assert str(default_db_path()).endswith("custom.db")
+
+
+def test_eval_runs_ledger(store):
+    """AAAI results ledger: metrics + params + git identity, listable per benchmark."""
+    store.record_eval_run({
+        "run_id": "run_x1", "benchmark": "coral", "condition": "syringe",
+        "split": "interleave-g4", "seed": 13,
+        "params": {"sessions": 3, "budget": 2000},
+        "models": {"reasoning": "gpt-5.4-mini"},
+        "metrics": {"r@10": 0.539, "n": 64},
+        "session_ids": ["ses_a", "ses_b"],
+        "git_commit": "abc1234", "cost_usd": 1.5, "paper_table": "T4",
+    })
+    runs = store.list_eval_runs()
+    assert len(runs) == 1 and runs[0]["run_id"] == "run_x1"
+    assert store.list_eval_runs("coral")[0]["paper_table"] == "T4"
+    assert store.list_eval_runs("appworld") == []
+    import json
+    assert json.loads(runs[0]["metrics"])["r@10"] == 0.539

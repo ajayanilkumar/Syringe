@@ -24,6 +24,7 @@ _JSON_COLS = {
     "snapshots": {"clusters"},
     "artifacts": {"schema", "raw_content"},
     "spans": {"fields"},
+    "eval_runs": {"params", "models", "metrics", "session_ids"},
 }
 
 
@@ -109,6 +110,12 @@ def create_app(db_path: Optional[str] = None):
             "artifacts": [_decode(a, "artifacts") for a in store.get_artifacts(session_id)],
             "spans": [_decode(sp, "spans") for sp in store.get_spans(session_id)],
         }
+
+    @app.get("/api/runs")
+    def eval_runs(benchmark: Optional[str] = None):
+        """The AAAI results ledger: one row per finished eval run (metrics +
+        params + models + git commit + linked captured sessions)."""
+        return [_decode(r, "eval_runs") for r in store.list_eval_runs(benchmark)]
 
     @app.delete("/api/sessions/{session_id}")
     def delete(session_id: str):
