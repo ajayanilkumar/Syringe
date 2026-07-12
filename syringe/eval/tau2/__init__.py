@@ -8,7 +8,7 @@ the main venv. Install:
         "git+https://github.com/sierra-research/tau2-bench.git" -e . \
         openai python-dotenv audioop-lts
     git clone --depth 1 https://github.com/sierra-research/tau2-bench data/tau2-bench
-    export TAU2_DATA_DIR=$PWD/data/tau2-bench/data/tau2
+    export TAU2_DATA_DIR=$PWD/data/tau2-bench/data
 """
 from .agent import SyringeLLMAgent, register_syringe_agent
 

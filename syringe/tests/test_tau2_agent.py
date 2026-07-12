@@ -16,7 +16,7 @@ tau2 = pytest.importorskip("tau2")
 os.environ.setdefault(
     "TAU2_DATA_DIR",
     os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__)))), "data", "tau2-bench", "data", "tau2"))
+        os.path.abspath(__file__)))), "data", "tau2-bench", "data"))
 
 from tau2.data_model.message import (AssistantMessage, SystemMessage,  # noqa: E402
                                      ToolMessage, UserMessage)
@@ -75,7 +75,7 @@ def test_fresh_graph_per_conversation():
 
 
 def test_overflow_ingests_older_and_injects_dose():
-    agent = _agent(recent_token_budget=60)  # tiny -> forces overflow
+    agent = _agent(recent_token_budget=15)  # tiny -> forces overflow
     sent, _ = _drive(agent, _CONVO)
     assert isinstance(sent[0], SystemMessage)
     # older messages were compressed into Syringe...

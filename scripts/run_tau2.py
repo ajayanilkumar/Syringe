@@ -26,7 +26,7 @@ except ModuleNotFoundError:
 os.environ.setdefault(
     "TAU2_DATA_DIR",
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                 "data", "tau2-bench", "data", "tau2"))
+                 "data", "tau2-bench", "data"))
 
 
 def main():
