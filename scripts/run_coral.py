@@ -81,7 +81,7 @@ def main():
             conditions[name] = FullHistory()
         elif name == "gold_rewrite":
             conditions[name] = GoldRewrite()
-        elif name == "syringe":
+        elif name in ("syringe", "syringe_no_entities"):
             from syringe import SyringeConfig
             from syringe.embeddings import OpenAIEmbeddingModel
             from syringe.llm import make_tier_llms
@@ -90,7 +90,9 @@ def main():
             summary_llm, reasoning_llm = make_tier_llms(cfg)
             conditions[name] = SyringeQuery(
                 OpenAIEmbeddingModel(), cfg, summary_llm=summary_llm,
-                reasoning_llm=reasoning_llm, observe_label="coral · interleave")
+                reasoning_llm=reasoning_llm,
+                observe_label=f"coral · {name}",
+                use_entities=(name == "syringe"))
         else:
             raise SystemExit(f"unknown condition: {name}")
 

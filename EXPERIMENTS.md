@@ -174,7 +174,46 @@ caching + caps + selective seeds. Fits $600 with margin.
 
 ## 5. Decisions & surprises (append-only)
 
-- **2026-06-28 (CLUSTERING v4 SPIKE — GREEN, the degeneracy is fixed at the root)** —
+- **2026-07-12 (BUDGET RESET + RE-COST — the §0 cost model is STALE)** —
+  Real budget as of today: **~$10–20 TOTAL OpenAI credits for all testing**
+  (the $600 Gemini / org-credit figures above no longer apply). Full-scale
+  evals are DEFERRED until budget is secured. Testing discipline: individual
+  runs < $1–2, no multi-seed/20+-session sweeps without explicit sign-off,
+  stub/Hashing/GGUF for logic verification.
+  RE-COST inputs that changed since §0 was written:
+  * Provider is now OpenAI (gpt-5.4-nano summary tier / gpt-5.4-mini
+    reasoning+agent), not Gemini — §0's prices don't apply. VERIFY current
+    OpenAI pricing before funding the full run; do not reuse §0 numbers.
+  * Per-turn LLM multiplier DROPPED with the 2026-07-12 architecture commit
+    (budget-as-precision): ingest ~3→~2 calls (turn summary folded into
+    Stage A; Stage B skipped on singleton clusters), draw ~4→~3 typical
+    (completeness gated off when the dose is already ≥50% of budget; rerank
+    remains off/ablation). So syringe ≈ **5 light calls/turn + 1 agent call**
+    vs the ~6+1 §0 assumed — refresh the projections with this and real
+    OpenAI prices before any spend decision.
+  * New harnesses since §0: CORAL (retrieval-only — syringe cost is ingest+
+    draw on nano/mini, ~$1.5 per 3 interleaved sessions measured live) and
+    tau2-bench (each task ≈ full agent+user-sim conversation, ~$0.3–0.6/task
+    on mini both sides, estimate — verify on the first observed smoke).
+  Observed spend today (approx): CORAL syringe 3-session run ~$1.5, CORAL
+  no-entities re-run ~$1.5, appworld/cosql smokes ~$1 → ~$4 of the test pot.
+
+- **2026-07-12 (CORAL SPIKE — GREEN in 1 day, syringe beats the GOLD rewrite)** —
+  CORAL (NAACL 2025 Findings) wired as the external per-turn gold-evidence
+  conversational-retrieval benchmark (fixed sparse-BM25 retriever over its
+  200K-passage corpus; conditions differ only in how the retrieval query is
+  formed from the conversation). 3 interleaved sessions (4 convs each,
+  round-robin — the interference regime), n=64 gold turns, r@10:
+    syringe_no_entities 0.568 | syringe(+entities) 0.539 | gold_rewrite 0.455
+    | raw question 0.344 | full_history 0.108 | recent_window 0.068
+  THREE findings: (1) memory-informed query resolution BEATS the benchmark's
+  own gold standalone rewrite (+11pts r@10); (2) naive context concatenation
+  is 3–5× WORSE than no context at all under interleaving — the crispest
+  interference demo we have; (3) SURPRISE: entity expansion slightly HURTS
+  (BM25 term noise) — the win is pure resolution, so the paper claim needs no
+  entity-expansion caveat (syringe-vs-no_entities gap is within noise at
+  n=64; both decisively beat gold). Scale-up (20 sessions × seeds) is a
+  full-eval line item, NOT a test — deferred per budget reset above.
   Scrapped the geometric (cosine-to-centroid) assignment and built an LLM-reasoned
   self-contained clustering spike (`notebooks/experiments/clustering_v4_spike.py`).
   Design in ENGINEERING.md → *Clustering v4*. Two LLM calls/turn on write:

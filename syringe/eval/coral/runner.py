@@ -167,12 +167,17 @@ class SyringeQuery(QueryContext):
     BM25). Uses draw() so the full read path (routing + resolution) runs."""
 
     def __init__(self, embedding_model, config, summary_llm=None,
-                 reasoning_llm=None, observe_label: Optional[str] = None):
+                 reasoning_llm=None, observe_label: Optional[str] = None,
+                 use_entities: bool = True):
         self._embed = embedding_model
         self._config = config
         self._summary_llm = summary_llm
         self._reasoning_llm = reasoning_llm
         self._observe_label = observe_label
+        # Ablation arm (syringe_no_entities): retrieval query = resolved_query
+        # only, no query-entity expansion — attributes how much of the win is
+        # resolution vs exact-term expansion.
+        self.use_entities = use_entities
         self.sg = None
 
     def reset(self):
@@ -188,6 +193,8 @@ class SyringeQuery(QueryContext):
         dose = self.sg.draw(turn.question)
         rt = (dose.metadata or {}).get("route_trace")
         resolved = getattr(rt, "resolved_query", None) or turn.question
+        if not self.use_entities:
+            return resolved.strip()
         ents = " ".join(getattr(rt, "query_entities", []) or [])
         return f"{resolved} {ents}".strip()
 
