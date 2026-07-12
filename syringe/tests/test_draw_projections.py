@@ -124,7 +124,8 @@ def _load_key() -> bool:
     return bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
 
 
-@pytest.mark.skipif(not _load_key(), reason="no Gemini API key (.env)")
+@pytest.mark.skipif(not os.getenv("SYRINGE_LIVE_TESTS") or not _load_key(),
+                    reason="live-LLM test: set SYRINGE_LIVE_TESTS=1 (+key with quota)")
 def test_draw_user_history_llm_rephrase_live():
     from syringe.llm import GeminiLLM
 

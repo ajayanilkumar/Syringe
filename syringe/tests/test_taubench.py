@@ -2,6 +2,7 @@
 
 The tau_bench package is optional; tests needing it skip when absent.
 """
+import os
 import pytest
 
 from syringe.core.types import ArtifactType
@@ -153,7 +154,8 @@ def test_recent_window_starts_on_user_boundary():
         assert non_system[0]["role"] != "tool"
 
 
-@pytest.mark.skipif(not _HAS_TAU, reason="tau_bench not installed")
+@pytest.mark.skipif(not _HAS_TAU or not os.getenv("SYRINGE_LIVE_TESTS"),
+                    reason="live tau env (user-sim LLM call): set SYRINGE_LIVE_TESTS=1")
 def test_env_builds_and_resets():
     import os
     if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):

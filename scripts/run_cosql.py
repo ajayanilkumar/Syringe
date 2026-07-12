@@ -76,14 +76,19 @@ def main():
                                           Mem0CoSQLContext,
                                           RecentHistoryCoSQLContext,
                                           ReSumCoSQLContext)
+    # Framework baselines run their own internal LLM — match it to the run's
+    # provider (gpt-* names dispatch to OpenAI inside memory_baselines, incl.
+    # OPENAI_BASE_URL endpoints; gemini names keep the legacy path).
+    baseline_model = ("gpt-5.4-nano" if args.provider == "openai"
+                      else "gemini-3.1-flash-lite")
     all_conditions = {
         "full_history": lambda: FullHistoryCoSQLContext(),
         "sliding_window_k3": lambda: SlidingWindowCoSQLContext(k=3),
         "recent_history": lambda: RecentHistoryCoSQLContext(budget_tokens=args.budget),
         "resum": lambda: ReSumCoSQLContext(llm),
-        "langmem": lambda: LangMemCoSQLContext(),
-        "llamaindex": lambda: LlamaIndexCoSQLContext(),
-        "mem0": lambda: Mem0CoSQLContext(),
+        "langmem": lambda: LangMemCoSQLContext(model_name=baseline_model),
+        "llamaindex": lambda: LlamaIndexCoSQLContext(llm_model=baseline_model),
+        "mem0": lambda: Mem0CoSQLContext(llm_model=baseline_model),
         "syringe": lambda: SyringeCoSQLContext(
             embed, cfg, llm, summary_llm=make_summary_llm(),
             reasoning_llm=make_reasoning_llm(), observe_label=label),

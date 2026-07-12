@@ -96,9 +96,14 @@ class LangMemSummarizer:
     def __init__(self, model_name: str = "gemini-3.1-flash-lite",
                  max_tokens: int = 3000, max_tokens_before_summary: Optional[int] = None,
                  max_summary_tokens: Optional[int] = None):
-        from langchain_google_genai import ChatGoogleGenerativeAI
-
-        self.model = ChatGoogleGenerativeAI(model=model_name)
+        # Provider by model-name prefix: gpt-* -> OpenAI (honors OPENAI_BASE_URL,
+        # so a Colab vLLM endpoint works too); anything else -> Gemini (legacy).
+        if model_name.startswith("gpt"):
+            from langchain_openai import ChatOpenAI
+            self.model = ChatOpenAI(model=model_name)
+        else:
+            from langchain_google_genai import ChatGoogleGenerativeAI
+            self.model = ChatGoogleGenerativeAI(model=model_name)
         self.max_tokens = max_tokens
         self.max_tokens_before_summary = max_tokens_before_summary or max_tokens
         # langmem requires max_summary_tokens < max_tokens.
@@ -279,12 +284,18 @@ class LlamaIndexMemory:
                  session_id: str = "syringe_baseline"):
         from llama_index.core.memory import (
             Memory, FactExtractionMemoryBlock, VectorMemoryBlock)
-        from llama_index.llms.google_genai import GoogleGenAI
 
         if block_mode not in ("facts", "vector"):
             raise ValueError("block_mode must be 'facts' or 'vector'")
         self.block_mode = block_mode
-        llm = GoogleGenAI(model=llm_model)
+        # Provider by model-name prefix: gpt-* -> OpenAI (honors OPENAI_BASE_URL,
+        # incl. a Colab vLLM endpoint); else Gemini (legacy default).
+        if llm_model.startswith("gpt"):
+            from llama_index.llms.openai import OpenAI as LIOpenAI
+            llm = LIOpenAI(model=llm_model)
+        else:
+            from llama_index.llms.google_genai import GoogleGenAI
+            llm = GoogleGenAI(model=llm_model)
 
         if block_mode == "facts":
             blocks = [FactExtractionMemoryBlock(
@@ -292,14 +303,20 @@ class LlamaIndexMemory:
         else:
             import chromadb
             from llama_index.vector_stores.chroma import ChromaVectorStore
-            from llama_index.embeddings.google_genai import GoogleGenAIEmbedding
+            # Embedder follows the LLM's provider (gpt-* -> OpenAI embeddings).
+            if llm_model.startswith("gpt"):
+                from llama_index.embeddings.openai import OpenAIEmbedding
+                embedder = OpenAIEmbedding(model="text-embedding-3-small")
+            else:
+                from llama_index.embeddings.google_genai import GoogleGenAIEmbedding
+                embedder = GoogleGenAIEmbedding(model_name=embed_model)
             # Embedded Chroma — in-process, no server. Unique collection name per
             # instance so concurrent sessions don't cross-contaminate.
             client = chromadb.EphemeralClient()
             coll = client.get_or_create_collection(f"{session_id}_{uuid.uuid4().hex[:8]}")
             blocks = [VectorMemoryBlock(
                 name="vector_memory", vector_store=ChromaVectorStore(chroma_collection=coll),
-                embed_model=GoogleGenAIEmbedding(model_name=embed_model), priority=0)]
+                embed_model=embedder, priority=0)]
 
         self._memory = Memory.from_defaults(
             session_id=session_id, token_limit=token_limit,
@@ -433,6 +450,26 @@ class Mem0Memory:
                                  "config": {"client": self._qdrant_client,
                                             "collection_name": self._session,
                                             "embedding_model_dims": dims}},
+            }
+        elif backend == "openai" or llm_model.startswith("gpt"):
+            # OpenAI (or any OPENAI_BASE_URL-compatible endpoint, e.g. Colab
+            # vLLM). text-embedding-3-small = 1536 dims.
+            import os as _os
+            oa_dims = 1536
+            llm_cfg = {"model": llm_model if llm_model.startswith("gpt")
+                       else "gpt-5.4-nano"}
+            base = _os.getenv("OPENAI_BASE_URL")
+            if base:
+                llm_cfg["openai_base_url"] = base
+            cfg = {
+                "llm": {"provider": "openai", "config": llm_cfg},
+                "embedder": {"provider": "openai",
+                             "config": {"model": "text-embedding-3-small",
+                                        "embedding_dims": oa_dims}},
+                "vector_store": {"provider": "qdrant",
+                                 "config": {"client": self._qdrant_client,
+                                            "collection_name": self._session,
+                                            "embedding_model_dims": oa_dims}},
             }
         else:
             cfg = {
