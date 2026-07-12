@@ -245,3 +245,5 @@ uptophase2_n.md
 uptophase2.md
 PR_SUMMARY_midturn_crossref.md
 data/coral/
+data/tau2-bench/
+.venv-tau2/

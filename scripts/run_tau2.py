@@ -1,0 +1,96 @@
+"""Evaluate Syringe on tau2-bench (dual-control successor to tau-bench).
+
+Conditions:
+  llm_agent      tau2's built-in full-history agent (baseline)
+  syringe_agent  recent window verbatim + Syringe-compressed older context
+
+Run in the tau2 venv with the tau2 data dir set:
+    source .venv-tau2/bin/activate
+    export TAU2_DATA_DIR=$PWD/data/tau2-bench/data/tau2
+    python scripts/run_tau2.py --domain telecom --tasks 1 \
+        --conditions syringe_agent --observe
+
+BUDGET NOTE: each task is a full agent+user-sim conversation (~$0.3-0.6 on
+gpt-5.4-mini both sides). Keep --tasks small until full-scale budget exists.
+"""
+import argparse
+import os
+
+try:
+    from dotenv import load_dotenv, find_dotenv
+    load_dotenv(find_dotenv(usecwd=True))
+except ModuleNotFoundError:
+    pass
+
+# tau2 needs its data dir before import; default to the repo-local clone.
+os.environ.setdefault(
+    "TAU2_DATA_DIR",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                 "data", "tau2-bench", "data", "tau2"))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--domain", default="telecom",
+                    choices=["airline", "retail", "telecom", "mock"])
+    ap.add_argument("--tasks", type=int, default=1)
+    ap.add_argument("--budget", type=int, default=4000)
+    ap.add_argument("--agent-model", default="gpt-5.4-mini")
+    ap.add_argument("--user-model", default="gpt-5.4-mini")
+    ap.add_argument("--conditions", default="syringe_agent",
+                    help="comma list: llm_agent,syringe_agent")
+    ap.add_argument("--max-steps", type=int, default=40)
+    ap.add_argument("--observe", action="store_true",
+                    help="capture Syringe internals into the observability store")
+    args = ap.parse_args()
+
+    if args.observe:
+        os.environ["SYRINGE_OBSERVE"] = "1"
+
+    from tau2.data_model.simulation import TextRunConfig
+    from tau2.registry import registry
+    from tau2.runner.batch import run_tasks
+
+    from syringe import SyringeConfig
+    from syringe.embeddings import OpenAIEmbeddingModel
+    from syringe.eval.tau2 import register_syringe_agent
+    from syringe.llm import make_tier_llms
+
+    cfg = SyringeConfig(context_budget=args.budget, generate_summaries=True,
+                        cluster_threshold=0.55)
+    summary_llm, reasoning_llm = make_tier_llms(cfg)
+    register_syringe_agent(
+        embedding_model=OpenAIEmbeddingModel(), config=cfg,
+        summary_llm=summary_llm, reasoning_llm=reasoning_llm,
+        observe_label=f"tau2 · {args.domain}")
+
+    tasks = registry.get_tasks_loader(args.domain)()[: args.tasks]
+    print(f"tau2 {args.domain}: {len(tasks)} tasks | agent {args.agent_model} | "
+          f"user {args.user_model} | budget {args.budget}\n")
+
+    for cond in [c.strip() for c in args.conditions.split(",")]:
+        print(f"=== condition: {cond} ===")
+        config = TextRunConfig(
+            domain=args.domain,
+            agent=cond,
+            llm_agent=args.agent_model,
+            llm_args_agent={"temperature": 0.0},
+            user="user_simulator",
+            llm_user=args.user_model,
+            llm_args_user={"temperature": 0.0},
+            task_ids=[t.id for t in tasks],
+            num_trials=1,
+            max_steps=args.max_steps,
+            max_concurrency=1,
+            save_to=f"syringe_tau2_{cond}_{args.domain}",
+        )
+        results = run_tasks(config, tasks, console_display=True)
+        rewards = [s.reward_info.reward for s in results.simulations
+                   if s.reward_info is not None]
+        n = len(rewards)
+        print(f"\n  {cond}: pass@1={sum(1 for r in rewards if r >= 1.0) / max(1, n):.3f} "
+              f"avg_reward={sum(rewards) / max(1, n):.3f} n={n}\n")
+
+
+if __name__ == "__main__":
+    main()
