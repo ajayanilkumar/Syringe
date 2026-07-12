@@ -1,0 +1,158 @@
+# AAAI 2027 — Final Execution Scope (evals, costs, API-vs-Colab)
+
+**Written 2026-07-12. Deadline Jul 28. Hard budget: $250 API (out of pocket) +
+208 Google Colab Pro compute units. No Gemini/OpenAI credits remain.**
+
+Companion assets: `notebooks/aaai_evals/` (one runner notebook per table, each
+with a COST GATE header) and the `eval_runs` ledger (`/api/runs` +
+`results/aaai_runs.jsonl`) — every final number is logged with params, models,
+git commit, and links to its captured observability sessions. That ledger + the
+session DB export is the reviewer transparency artifact.
+
+---
+
+## 1. The paper's tables and figures (locked list)
+
+| asset | content | conditions | regime | backbone |
+|---|---|---|---|---|
+| **T1** Main tool results | AppWorld TGC/SGC (Test-N), tau2 pass@1 (telecom+retail[+airline]) | full_history, syringe [, recent] | **native** | API |
+| **T2** CoSQL | native exec-acc + CoSQL-Long overall/callback acc + recall@k | full_history, sliding_window, syringe | native + **interleaved** | API |
+| **F2** Distance figure | callback accuracy vs reference distance d∈{≤5,6–10,11–20,>20} | same runs as T2 (no extra spend) | interleaved | API |
+| **T3** Accumulation | judge/F1/recall@k + tokens vs N∈{1,3,6}, LoCoMo interleave | syringe, full, recent, mem0, langmem, resum | **interleaved** | **Colab** |
+| **F3** Token divergence | avg tokens vs N per condition (from T3 logs) | — | — | derived |
+| **T4** CORAL | recall@{5,10,20}/MRR, query-forming conditions, 20 interleaved sessions | raw, recent, full, gold_rewrite, syringe, syringe_no_entities | **interleaved** | API (free conds $0) |
+| **T5** Ablations | 8 flag rows on CoSQL-Long(10) + convmem N=3(20QA) | syringe[flag] | interleaved | API |
+| **T6** Efficiency | tokens/turn, LLM calls/turn, $/task vs baselines | — | — | derived ($0) |
+| **F1** Fidelity probe | exact-value recall / fabrication rate after long sessions | full, sliding, syringe | interleaved | API (small) |
+| **T7** Backbone check | T2-subset + T3 headline rows on Qwen3.5-14B | syringe vs full | both | **Colab** |
+
+Ablation rows (T5): `enforce_budget=False` (always-inject — mirrors Meta's
+selectivity ablation), `rerank=True` (LLM trim vs deterministic), `completeness_check=False`,
+`use_clustering=False`, `use_artifacts=False`, `always_include_recent_k=0`,
+`use_reference_links=False`, `extract_facts_llm+use_fact_links=True` (PR #1, positive arm).
+CORAL no-entities is already run (T4).
+
+## 2. Interleaving design — the explicit answer
+
+**Dual-regime reporting, stated openly in §5.1 of the paper:**
+
+- **Native regime** (external validity, no modification): AppWorld Test-N,
+  tau2 base split, CoSQL native, LoCoMo N=1. Expected story: *parity with
+  full-context at a fraction of the tokens* (memory rarely load-bearing here —
+  say so; the budget sweep in T6 shows syringe enables small-budget operation).
+- **Interference regime** (the thesis): CoSQL-Long (interleaved dialogues +
+  non-leaking callbacks), convmem accumulation (INTERLEAVE mode, N=3/6),
+  CORAL (4-way woven conversations). Expected story: *only non-collapsing
+  system; naive context injection is worse than no context* (CORAL spike:
+  full_history r@10 0.108 vs raw 0.344 vs syringe 0.568).
+
+Same architecture and config across both regimes — no per-regime tuning. This
+preempts "you only win on your own synthetic stress test": we show native
+parity first, then the controlled failure of every baseline under interference.
+
+## 3. Measured cost anchors (2026-07-12, gpt-5.4-mini agent / nano cascade)
+
+| anchor | measured |
+|---|---|
+| tau2 task (agent+user sim, telecom, ~30 steps) | **$0.062/task/condition** |
+| CORAL syringe arm | **~$0.50/session** (~35 ingests + ~20 draws) |
+| AppWorld task (syringe, 7 steps, budget 800) | ~$0.05–0.10 (est. from token counts) |
+| CoSQL native dialogue (3 turns, syringe) | ~$0.05–0.10 (est.) |
+| convmem diagnostic sweep (MAX_QA≈20, N-grid, per condition) | ~$2–6 (June, flash-class) |
+| Syringe overhead | ~2 light calls/ingest + ~3/draw (post budget-as-precision) |
+
+> Prices for gpt-5.4-mini/nano not re-verified against the current OpenAI page.
+> **Rule: after each notebook's smoke run, check the dashboard's measured cost
+> against the estimate here; if >1.5× over, STOP and re-scope.**
+
+## 4. API budget allocation ($250 total; plan to $187, reserve $63)
+
+| item | sizing | est. $ |
+|---|---|---|
+| T1 AppWorld | 168 tasks × {full, syringe} + 50-task recent arm | 40 |
+| T1 tau2 | telecom 114 + retail 114 × {llm_agent, syringe_agent} (airline if reserve allows) | 38 |
+| T2 CoSQL native | 50 dialogues × 3 conds | 8 |
+| T2 CoSQL-Long (+F2) | 15 sessions × 3 conds | 35 |
+| T4 CORAL paid arms | 20 sessions × {syringe, no_entities} (free conds $0) | 20 |
+| T5 ablations | 8 rows × (10 Long sessions + 20-QA convmem N3) | 25 |
+| F1 fidelity probe | 10 sessions × 5 probes × 3 conds | 6 |
+| smokes + reruns + judge-validation | — | 15 |
+| **planned total** | | **≈187** |
+| **reserve** (failed runs, airline domain, 3rd seed anywhere) | | **63** |
+
+Seeds: T2-Long and T3 headline rows get 3 seeds (T3 seeds are Colab, free-ish);
+everything else 1 seed with per-item n reported. Batch API is NOT worth wiring
+for this size (agentic rollouts are sequential; the −50% applies to too little).
+
+## 5. Colab plan (208 units)
+
+Unit math (Colab Pro approx): A100-40GB ≈ 11.8 u/hr, L4 ≈ 2.4 u/hr →
+208 u ≈ **17 A100-hours** or **~85 L4-hours**. Strategy: L4 + AWQ-quantized
+**Qwen3.5-14B-Instruct** served by vLLM with an OpenAI-compatible endpoint —
+both our provider registry (`SYRINGE_LLM_PROVIDER=openai` + `OPENAI_BASE_URL`)
+and litellm can point at it unchanged.
+
+| job | est. units |
+|---|---|
+| T3 accumulation, full table (6 conds × N∈{1,3,6} × 40 QA), 3 seeds | 75–120 (L4, ~10–16 hr/seed) |
+| T7 backbone check (T2 subset 10 sessions × 2 conds + T3 syringe/full rows) | 30–45 |
+| judge validation (Qwen-judge vs nano-judge agreement on 50 QA) | 2 (+$1 API) |
+| slack / retries | ~40 |
+
+Judge policy: T3 judged by the **same judge for all conditions**. Preference:
+nano API judge (cheap, ~$3 across T3) for consistency with T1/T2 — Colab only
+answers; judge stays API. If even that must move, validate Qwen-judge agreement
+≥90% on 50 items first.
+
+**Colab risks:** session time limits (checkpointed harness already resumes),
+L4 throughput on the cascade's structured calls (vLLM guided decoding —
+budget 2× the estimate), quant quality on Stage-A discrimination (run the
+40-turn LoCoMo clustering sanity check from EXPERIMENTS 2026-06-28 before the
+full sweep; if clusters collapse on AWQ, escalate to A100 fp16 and halve scope).
+
+## 6. What requires API (non-negotiable) vs Colab-able
+
+- **API required:** T1 (tool-calling reliability of agent + tau2 user sim — an
+  open 14B collapses task success and the deltas drown in failure noise),
+  T2 agent (SQL gen quality), T5 (must share T2's backbone for comparability),
+  T4 paid arms (nano/mini already cheapest), F1 (tiny).
+- **Colab:** T3 entirely (QA answering + syringe cascade; judge stays API),
+  T7 by definition, any exploratory reruns.
+- **$0:** T4 free conditions (BM25 only), T6/F3 (derived from ledger + session DB),
+  all offline/stub verification.
+
+## 7. One-time code TODOs before the paid runs (all cheap, all offline)
+
+1. `SYRINGE_ABLATION` env hook: run scripts apply a JSON dict of config
+   overrides (T5 needs it; ~5 lines/script).
+2. F2 distance bucketing in T2 notebook (callback source-turn distance is
+   already in longify's metadata).
+3. F1 probe generator (gold values come from captured Tier-3 `raw_content` —
+   already stored by the observability layer).
+4. `run_convmem` provider plumb-through for `OPENAI_BASE_URL` (Colab endpoint) —
+   verify the registry honors it end-to-end with one stub call.
+5. Wire `log_eval_run(...)` calls into run_appworld/run_tau2/run_cosql tails
+   (CORAL notebook already logs from result JSON).
+
+## 8. Execution order (Jul 13 → freeze Jul 22)
+
+| dates | work | gate |
+|---|---|---|
+| 13 | one-time TODOs (§7) + all notebook smokes (~$8) | measured cost ≤1.5× estimates |
+| 13–14 | Colab bring-up: vLLM+Qwen, clustering sanity, judge validation | clusters don't collapse on AWQ |
+| 14–17 | T3 on Colab (3 seeds) ‖ T2 native+Long on API | T2-Long syringe ≥ sliding-window |
+| 16–18 | T1 AppWorld + tau2 on API | smoke pass@1 sane vs Meta-paper reference points |
+| 18–20 | T5 ablations + F1 probe + T4 scale | budget ≤ $187 cumulative |
+| 20–21 | T6/F2/F3 derivations, all figures, ledger export for supplementary | every table cell has a ledger row |
+| **22** | **numbers freeze** — writing only after this point | — |
+
+## 9. Honest scope cuts already decided
+
+- LongMemEval full run: **cut** (LoCoMo carries the conversational axis;
+  LME cited + loader kept for camera-ready).
+- ToolTurnBench: **cut** (CoSQL-Long + CORAL interleave protocol released
+  as the benchmark artifact instead).
+- A-Mem/Zep as live baselines: convmem-only if reserve allows, else cited.
+- tau2 airline domain: reserve-contingent.
+- 3 seeds everywhere: no — 3 seeds only where the figure's shape is the claim
+  (T2-Long, T3).
