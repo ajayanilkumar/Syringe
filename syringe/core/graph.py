@@ -141,6 +141,60 @@ class Syringe:
                          fallback=Memory(items=[], used_memory=False),
                          name="retriever.retrieve")
 
+    def _budget_trim(self, memory) -> None:
+        """Budget-as-precision: keep memory items, in cascade relevance order,
+        until ``context_budget`` is spent; trim the rest. Deterministic (no LLM).
+
+        The cascade is recall-first by design — selector, fallbacks, adjacency,
+        links, and completeness all err toward inclusion. This is the single
+        precision counterweight: items arrive relevance-ranked (turns sorted by
+        the v4 score, then artifact fragments, then completeness back-fills), so
+        a greedy fill keeps the best evidence and drops the tail. The recent-k
+        window is exempt — it anchors the live thread and its size is the
+        caller's knob (always_include_recent_k) — but it does consume budget, so
+        retrieved memory shrinks to fit around it. Artifact fragments whose host
+        turn was trimmed are dropped with it (no orphaned tool output)."""
+        if not getattr(self.config, "enforce_budget", True) or memory.is_empty():
+            return
+        from ..utils.tokens import count_tokens
+        budget = self.config.context_budget
+        recent_k = getattr(self.config, "always_include_recent_k", 4)
+        ordered = sorted(self.turns.keys())
+        recent_set = set(ordered[-recent_k:]) if recent_k > 0 else set()
+
+        turns = [it for it in memory.items if it.kind != "artifact_fragment"]
+        frags = [it for it in memory.items if it.kind == "artifact_fragment"]
+        exempt = [it for it in turns if it.source_turn_id in recent_set]
+        candidates = [it for it in turns if it.source_turn_id not in recent_set]
+
+        spent = sum(count_tokens(it.content) for it in exempt)
+        min_keep = max(0, getattr(self.config, "budget_min_keep", 1))
+        kept = []
+        for it in candidates:
+            cost = count_tokens(it.content)
+            if spent + cost <= budget or len(kept) < min_keep:
+                kept.append(it)
+                spent += cost
+        kept_ids = {it.source_turn_id for it in exempt} | {it.source_turn_id for it in kept}
+        kept_frags = []
+        for it in frags:
+            if it.source_turn_id is not None and it.source_turn_id not in kept_ids:
+                continue  # host turn trimmed -> its tool output goes too
+            cost = count_tokens(it.content)
+            if spent + cost <= budget:
+                kept_frags.append(it)
+                spent += cost
+        n_dropped = (len(candidates) - len(kept)) + (len(frags) - len(kept_frags))
+        if n_dropped:
+            memory.cascade_trace["budget_trim"] = (
+                f"kept {len(kept)}/{len(candidates)} turns + "
+                f"{len(kept_frags)}/{len(frags)} fragments within budget {budget} "
+                f"({len(exempt)} recent exempt); dropped {n_dropped}")
+        # Preserve original item order (turns relevance-ranked, then fragments).
+        keep_set = {id(it) for it in exempt} | {id(it) for it in kept} | \
+                   {id(it) for it in kept_frags}
+        memory.items = [it for it in memory.items if id(it) in keep_set]
+
     def _memory_to_dose(self, memory) -> Dose:
         """Render a cascade Memory into the stable Dose surface."""
         from ..utils.tokens import count_tokens
@@ -151,6 +205,7 @@ class Syringe:
         dose.metadata["route_trace"] = memory.route_trace
         if memory.is_empty():
             return dose  # nothing injected
+        self._budget_trim(memory)
 
         def _dated(content: str, turn_id) -> str:
             """Prefix the turn's narrative date (if known) so temporal answers stay
@@ -454,8 +509,30 @@ class Syringe:
         # a prior working context after an interleaving gap. Empty for conversation.
         resources = safe_call(self.protocol.extract_resources, user_query, tool_calls,
                               fallback=[], name="protocol.extract_resources") or []
-        resolved_text, stage_a_entities, cluster_id = self._assign_cluster_v4(
-            user_query, resources)
+        # Compact rendering of the full exchange, fed to Stage A so its single LLM
+        # call also writes the turn summary (folds away the separate summarizer
+        # call). Only built when LLM summaries are on — the extractive path
+        # doesn't need it.
+        exchange_body = None
+        if self.config.generate_summaries:
+            if messages:
+                from .messages import render_exchange
+                exchange_body = render_exchange(messages, max_chars=600,
+                                                include_tool_output=True)
+            else:
+                lines = [f"Utterance: {user_query}"]
+                # result_summary may not be filled yet at this point (that happens
+                # after artifact storage) — fall back to the call parameters.
+                tools = ", ".join(
+                    f"{tc.tool_name}({tc.result_summary or tc.parameters})"
+                    for tc in tool_calls)
+                if tools:
+                    lines.append(f"Tools used: {tools}")
+                if (agent_response or "").strip():
+                    lines.append(f"Response: {agent_response.strip()[:300]}")
+                exchange_body = "\n".join(lines)
+        resolved_text, stage_a_entities, cluster_id, stage_a_summary = \
+            self._assign_cluster_v4(user_query, resources, exchange_body)
         query_embedding = self.embedding_model.embed(resolved_text)
 
         artifact_ids = self._store_artifacts(turn_id, tool_calls, tool_outputs)
@@ -464,8 +541,13 @@ class Syringe:
             if not tc.result_summary:
                 tc.result_summary = self.protocol.summarize_tool_call(tc)
 
-        turn_summary = self._generate_turn_summary(user_query, tool_calls,
-                                                    agent_response, messages)
+        # Prefer Stage A's summary (same call, zero extra cost); fall back to the
+        # dedicated summarizer only when Stage A didn't produce one (cosine-
+        # fallback path, stub LLMs, or a declining model).
+        turn_summary = stage_a_summary if (
+            self.config.generate_summaries and stage_a_summary
+        ) else self._generate_turn_summary(user_query, tool_calls,
+                                           agent_response, messages)
         turn = TurnNode(
             turn_id=turn_id,
             user_query=user_query,
@@ -751,40 +833,46 @@ class Syringe:
     # Clustering
     # ------------------------------------------------------------------ #
 
-    def _assign_cluster_v4(self, user_query: str, resources: "Optional[list]" = None):
-        """Clustering v4 write-path: Stage A (assign + resolve + NER) in one LLM call.
+    def _assign_cluster_v4(self, user_query: str, resources: "Optional[list]" = None,
+                           exchange_body: "Optional[str]" = None):
+        """Clustering v4 write-path: Stage A (assign + resolve + NER + turn summary)
+        in one LLM call.
 
-        Returns (resolved_text, entities, cluster_id). Robust to topic drift,
-        elliptical/near-empty turns. No centroid geometry in the decision — the LLM
-        reasons over all cluster summaries + the previous-k turns with global
-        visibility, so clusters stay self-contained (no merge/split needed)."""
+        Returns (resolved_text, entities, cluster_id, summary). Robust to topic
+        drift, elliptical/near-empty turns. No centroid geometry in the decision —
+        the LLM reasons over all cluster summaries + the previous-k turns with
+        global visibility, so clusters stay self-contained (no merge/split needed).
+        ``summary`` is Stage A's 1-2 sentence exchange summary ("" when Stage A
+        didn't run or declined — callers fall back to the summarizer)."""
         # Ablation: w/o clustering -> a single flat bucket holds every turn. Still run
         # Stage A so resolved_text/entities are populated for retrieval.
         if not self.config.use_clustering:
             from ..operations.retrieval.cluster_assign_v4 import stage_a
-            dec = stage_a(user_query, self, resources=resources)
+            dec = stage_a(user_query, self, resources=resources,
+                          exchange_body=exchange_body)
             if not self.clusters:
                 cid = self._create_new_cluster(user_query)
                 self.clusters[cid].label = "Session"
             else:
                 cid = next(iter(self.clusters))
-            return dec.resolved_text, dec.entities, cid
+            return dec.resolved_text, dec.entities, cid, dec.summary
 
         # v4 Stage A (the default). Cosine fallback only when LLM assignment is off.
         if self.config.llm_cluster_assignment:
             from ..operations.retrieval.cluster_assign_v4 import stage_a
-            dec = stage_a(user_query, self, resources=resources)
+            dec = stage_a(user_query, self, resources=resources,
+                          exchange_body=exchange_body)
             if dec.decision == "new":
                 cid = self._create_new_cluster(user_query)
             else:
                 cid = dec.decision  # already hallucination-guarded in stage_a
-            return dec.resolved_text, dec.entities, cid
+            return dec.resolved_text, dec.entities, cid, dec.summary
 
         # Fallback: cosine-threshold assignment (offline / ablation). Resolution/NER
         # are unavailable here, so resolved_text == user_query and entities == [].
         embedding = self.embedding_model.embed(user_query)
         if not self.clusters:
-            return user_query, [], self._create_new_cluster(user_query)
+            return user_query, [], self._create_new_cluster(user_query), ""
         best_cluster_id, best_similarity = None, -1.0
         for cluster_id, cluster in self.clusters.items():
             if cluster.centroid is not None:
@@ -792,8 +880,8 @@ class Syringe:
                 if sim > best_similarity:
                     best_similarity, best_cluster_id = sim, cluster_id
         if best_similarity >= self.config.cluster_threshold and best_cluster_id is not None:
-            return user_query, [], best_cluster_id
-        return user_query, [], self._create_new_cluster(user_query)
+            return user_query, [], best_cluster_id, ""
+        return user_query, [], self._create_new_cluster(user_query), ""
 
     def _create_new_cluster(self, user_query: str) -> str:
         cluster_id = f"cluster_{len(self.clusters)}"
@@ -815,6 +903,14 @@ class Syringe:
         at size boundaries, to fight the summary drift that made v3 summaries balloon
         into generic catch-alls (the root cause of cluster collapse)."""
         n = len(cluster.turn_ids)
+        # Singleton cluster: the turn's own summary IS the cluster summary — an
+        # LLM "summarize this one summary" call adds nothing but cost and
+        # paraphrase drift. Most clusters start life here.
+        if n == 1:
+            t = self.turns.get(cluster.turn_ids[0])
+            if t is not None:
+                cluster.summary = t.turn_summary or t.resolved_text or t.user_query
+                return
         boundaries = set(getattr(self.config, "resummary_full_boundaries", (15, 30, 50)))
         interval = getattr(self.config, "resummary_full_interval", 8)
         do_full = (not cluster.summary) or (n in boundaries) or (interval and n % interval == 0)

@@ -104,11 +104,24 @@ class SyringeConfig:
     fragment_max_tokens: int = 600     # cap per rendered artifact fragment
     llm_cluster_assignment: bool = True  # write-path: v4 Stage A LLM assignment (else cosine fallback)
     completeness_check: bool = True      # final recall-safety pass: back-fill missing turns
+    # Completeness only fires when the assembled memory is SMALL relative to the
+    # budget (the cascade genuinely found little). When the dose is already
+    # well-filled, a second recall pass just back-fills noise — the observed
+    # "28-35 turns injected, gold turn buried" failure mode. 1.0 = always run
+    # (legacy behavior); 0 disables via the master switch instead.
+    completeness_trigger_ratio: float = 0.5
 
-    # Phase-2 precision rerank (recall-then-rerank): after the recall-maximizing
-    # cascade builds the candidate set, an OPTIONAL LLM pass scores each turn by
-    # DIRECT relevance so the Dose keeps only what a reader needs. OFF by default
-    # -> today's recall-first behavior, no extra LLM call. When on, adds one
+    # Budget enforcement (the precision mechanism): the dose is filled with
+    # memory items in cascade relevance order until context_budget is spent;
+    # the rest are trimmed. Deterministic — no LLM call. The recent-k window is
+    # exempt (it anchors the live thread; its size is caller-controlled via
+    # always_include_recent_k). Ablation "w/o budget" sets this False.
+    enforce_budget: bool = True
+    budget_min_keep: int = 1             # never trim below this many non-recent items
+
+    # Phase-2 precision rerank — ABLATION ARM. The default precision mechanism
+    # is the deterministic budget trim above (enforce_budget); this optional LLM
+    # pass exists to compare "LLM-scored trim" against it. When on, adds one
     # reasoning_llm call per draw.
     rerank: bool = False                  # enable the Phase-2 precision reranker
     rerank_min_score: float = 0.3         # keep candidates scoring >= this (0-1)

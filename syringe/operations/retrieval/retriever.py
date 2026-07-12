@@ -255,9 +255,23 @@ class Retriever:
         """Recall-safety pass: back-fill any turns the cascade under-selected, then
         pull fragments for the newly added turns. Shared by every memory-injecting
         exit (the two early-exits and the deep Layer-2 path) so recall safety is
-        uniform — not only on the deepest path. No-op when disabled or empty."""
+        uniform — not only on the deepest path. No-op when disabled or empty.
+
+        Gated on dose fill: only fires when the assembled memory is small
+        relative to the budget (completeness_trigger_ratio). A well-filled dose
+        means the cascade already found plenty — a second recall pass there only
+        back-fills noise that the budget trim would cut anyway."""
         if not getattr(syringe.config, "completeness_check", True):
             return
+        ratio = getattr(syringe.config, "completeness_trigger_ratio", 0.5)
+        if ratio < 1.0 and mem.items:
+            from ...utils.tokens import count_tokens
+            est = sum(count_tokens(it.content) for it in mem.items)
+            if est >= ratio * syringe.config.context_budget:
+                mem.cascade_trace["completeness_check"] = (
+                    f"skipped: dose already {est} tokens >= "
+                    f"{ratio:.0%} of budget {syringe.config.context_budget}")
+                return
         from .completeness import run_completeness_check
         before = {it.source_turn_id for it in mem.items}
         run_completeness_check(query, mem, syringe)

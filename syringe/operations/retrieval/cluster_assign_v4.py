@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 # --------------------------------------------------------------------------- #
 
 class StageADecision(BaseModel):
-    """Stage A: assignment + ellipsis resolution + NER, one call."""
+    """Stage A: assignment + ellipsis resolution + NER + turn summary, one call."""
     decision: str = Field(default="new",
                           description="'new' or the EXACT existing cluster_id to join")
     reasoning: str = Field(default="", description="why this decision")
@@ -48,6 +48,11 @@ class StageADecision(BaseModel):
         description="self-contained paraphrase of the turn with ellipsis/references resolved")
     entities: List[str] = Field(default_factory=list,
                                 description="salient entities in resolved_text")
+    summary: str = Field(
+        default="",
+        description="1-2 sentence summary of the FULL EXCHANGE (empty if no "
+                    "exchange detail was provided), preserving key facts, names, "
+                    "numbers, IDs, and time expressions exactly as stated")
 
 
 class _RouteDecision(BaseModel):
@@ -77,6 +82,8 @@ PREVIOUS {k} TURNS (most recent last; each tagged with the cluster it went to):
 CURRENT TURN:
 {turn}
 CURRENT TURN RESOURCES: {resources}
+FULL EXCHANGE DETAIL (user + tools + response; may be empty):
+{exchange}
 
 Instructions:
 1. decision: return the EXACT cluster_id to join if this turn continues/extends that \
@@ -94,7 +101,14 @@ turns. If the turn is already self-contained, return it largely unchanged. Never
 invent facts not present in the turn or recent context.
 3. entities: list the salient named entities / key noun phrases in resolved_text \
 (people, orgs, places, events, tables, tasks, products). Do NOT include greetings, \
-filler, or pronouns."""
+filler, or pronouns.
+4. summary: summarize the FULL EXCHANGE DETAIL in 1-2 concise sentences, capturing \
+the key facts stated (who/what/when, names, numbers, IDs, table/column names). \
+PRESERVE time expressions exactly as stated — absolute dates AND relative ones like \
+'yesterday' or 'two years ago'; never drop or generalize them. If the exchange \
+detail is empty, summarize the current turn instead. The summary must describe THIS \
+exchange only — never copy or restate the cluster summaries or previous turns shown \
+above."""
 
 _ROUTE_PROMPT = """A new user query arrived. Resolve it to a self-contained form using \
 the recent turns, then pick which existing topic clusters are relevant to answering it.
@@ -168,27 +182,36 @@ def _render_recent(syringe: "Syringe", k: int) -> str:
 # --------------------------------------------------------------------------- #
 
 def stage_a(raw_text: str, syringe: "Syringe",
-            resources: "Optional[List[str]]" = None) -> StageADecision:
-    """One structured LLM call: assignment + ellipsis-resolution + NER, all on the
-    raw turn with global cluster visibility. Hallucination-guarded against unknown
-    cluster ids (forces 'new').
+            resources: "Optional[List[str]]" = None,
+            exchange_body: "Optional[str]" = None) -> StageADecision:
+    """One structured LLM call: assignment + ellipsis-resolution + NER + turn
+    summary, all on the raw turn with global cluster visibility. Hallucination-
+    guarded against unknown cluster ids (forces 'new').
 
     ``resources`` are the named working-context handles the protocol extracted for
     this turn (db/table/api/file/task); shown to the LLM so it can rejoin a cluster
-    that owns the same resource across an interleaving gap (resource continuity)."""
+    that owns the same resource across an interleaving gap (resource continuity).
+
+    ``exchange_body`` is a compact rendering of the full exchange (user + tool
+    outputs + response). When provided, the same call also writes the 1-2 sentence
+    turn summary — folding what used to be a separate summarizer LLM call into
+    Stage A. The assignment still reasons over the raw turn text; the exchange
+    detail feeds the summary (and gives assignment extra context for tool turns)."""
     k = getattr(syringe.config, "k_prev_turns", 6)
     res_str = ", ".join(resources) if resources else "(none)"
     prompt = _STAGE_A_PROMPT.format(
         clusters=_render_clusters(syringe), k=k,
         recent=_render_recent(syringe, k), turn=raw_text,
         resources=res_str,
+        exchange=(exchange_body or "(none)"),
     )
     # Stage A is reasoning-heavy ("prefer new when in doubt" discrimination) — the lite
     # summary tier collapses everything into one cluster. Use the reasoning tier (matches
     # the validated spike's assign_llm). Resolution + NER ride along on the same call.
-    dec = syringe.reasoning_llm.generate_structured(prompt, StageADecision, max_tokens=512)
+    dec = syringe.reasoning_llm.generate_structured(prompt, StageADecision, max_tokens=768)
     dec.resolved_text = (dec.resolved_text or raw_text).strip()
     dec.entities = [e.strip() for e in (dec.entities or []) if e.strip()]
+    dec.summary = (dec.summary or "").strip()
     target = (dec.decision or "new").strip()
     if target != "new" and target not in syringe.clusters:
         target = "new"  # hallucination guard

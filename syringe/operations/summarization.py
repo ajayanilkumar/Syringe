@@ -57,24 +57,48 @@ class Summarizer:
             return user_query[:200]
         return out
 
+    # Structured Stage B (cluster summaries): the LLM fills a schema (topic /
+    # state / entities / key_data / open_threads) which we render to one compact
+    # paragraph. Free-prose summaries drifted into meta-commentary ("no concrete
+    # data references were provided, so there is nothing to summarize") and led
+    # with error minutiae instead of thread state — the router routes on these,
+    # so that noise directly costs recall.
+    _CLUSTER_RULES = (
+        "Describe the THREAD, not individual messages: what it is about, where it "
+        "stands now, and what specific data it has produced. Preserve concrete "
+        "values (names, numbers, dates, IDs, table/column names) verbatim in "
+        "key_data. Leave a field EMPTY if it does not apply — NEVER write that "
+        "information is absent or missing. Do not narrate errors unless the error "
+        "is the thread's current state."
+    )
+
     def update_cluster_summary(self, cluster: TopicCluster, new_turn: TurnNode) -> str:
         prompt = (
-            "Update this topic summary to include the new interaction. "
-            "Keep specific data references (table names, columns, row counts, key numbers). "
-            "Keep it concise (3-5 sentences max).\n\n"
+            f"Update this topic-thread summary to include the new interaction.\n"
+            f"{self._CLUSTER_RULES}\n\n"
             f"Current summary: {cluster.summary or '(no previous summary)'}\n"
-            f"New turn (Turn {new_turn.turn_id}): {new_turn.turn_summary}\n\nUpdated summary:"
+            f"New turn (Turn {new_turn.turn_id}): {new_turn.turn_summary}"
         )
-        return self.llm.generate(prompt, max_tokens=200)
+        return self._structured_cluster_summary(prompt, fallback=cluster.summary or "")
 
     def regenerate_cluster_summary(self, cluster: TopicCluster, turns: List[TurnNode]) -> str:
         joined = "\n".join(f"Turn {t.turn_id}: {t.turn_summary}" for t in turns)
         prompt = (
-            "Write a concise 3-5 sentence summary of this topic, preserving specific "
-            "data references (tables, columns, row counts, key numbers).\n\n"
-            f"{joined}\n\nSummary:"
+            f"Summarize this topic thread from its turns.\n"
+            f"{self._CLUSTER_RULES}\n\n{joined}"
         )
-        return self.llm.generate(prompt, max_tokens=200)
+        return self._structured_cluster_summary(prompt, fallback=cluster.summary or "")
+
+    def _structured_cluster_summary(self, prompt: str, fallback: str) -> str:
+        """One structured call -> rendered paragraph; degrades to the previous
+        summary (never a meta-reply) if the model/schema call fails."""
+        from ..schemas import ClusterSummary
+        try:
+            out = self.llm.generate_structured(prompt, ClusterSummary, max_tokens=400)
+            rendered = out.render().strip()
+            return rendered if rendered else fallback
+        except Exception:
+            return fallback
 
     def cluster_label(self, text: str) -> str:
         """Cheap 2-5 word label via keyword extraction (no LLM call needed)."""

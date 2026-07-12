@@ -141,6 +141,47 @@ class ClusterSplitDecision(BaseModel):
     assignments: List[SubgroupAssignment] = Field(default_factory=list)
 
 
+class ClusterSummary(BaseModel):
+    """Structured cluster summary (Stage B): fields the router actually routes on,
+    instead of free prose that drifts into meta-commentary ("no data references
+    were provided..."). Rendered to a compact paragraph for prompts/UI."""
+
+    topic: str = Field(default="", description="What this thread is about, one phrase.")
+    state: str = Field(
+        default="",
+        description="Current state of the thread in 1-2 sentences: what has been "
+                    "established, decided, or produced so far.")
+    entities: List[str] = Field(
+        default_factory=list,
+        description="Salient named entities this thread involves (people, tables, "
+                    "APIs, products, IDs).")
+    key_data: List[str] = Field(
+        default_factory=list,
+        description="Specific data points worth preserving verbatim: numbers, "
+                    "dates, row counts, column names, IDs. Omit if none — never "
+                    "state that data is absent.")
+    open_threads: List[str] = Field(
+        default_factory=list,
+        description="Unresolved questions or pending actions in this thread. "
+                    "Omit if none.")
+
+    def render(self) -> str:
+        """Compact one-paragraph rendering for router prompts and the UI."""
+        parts = []
+        head = self.topic.strip().rstrip(".")
+        if self.state.strip():
+            head = f"{head}: {self.state.strip()}" if head else self.state.strip()
+        if head:
+            parts.append(head)
+        if self.entities:
+            parts.append(f"[entities: {', '.join(self.entities)}]")
+        if self.key_data:
+            parts.append(f"[key data: {'; '.join(self.key_data)}]")
+        if self.open_threads:
+            parts.append(f"[open: {'; '.join(self.open_threads)}]")
+        return " ".join(parts)
+
+
 class CompletenessCheck(BaseModel):
     """Final recall-safety pass: is anything obviously missing from the assembled
     context, given the query? Back-fills additional turns."""
