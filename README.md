@@ -241,26 +241,46 @@ reference detection, and assembly are domain-agnostic.
 ```
 
 The suite runs fully offline by default (`HashingEmbeddingModel` +
-`ExtractiveLLM`/`StubRetrievalLLM`); a handful of tests additionally exercise
-real Gemini calls when a `.env`/environment `GEMINI_API_KEY` is present and are
-skipped otherwise.
+`ExtractiveLLM`/`StubRetrievalLLM`) and is deterministic (~14s, no network). A
+handful of tests additionally exercise a real Gemini call; these are gated
+behind `SYRINGE_LIVE_TESTS=1` (not just an API key being present — a
+quota-exhausted key still passes a bare has-key check and then hangs in
+retry/backoff) and are skipped otherwise:
+
+```bash
+SYRINGE_LIVE_TESTS=1 .venv/bin/python -m pytest -q   # exercises live Gemini calls
+```
 
 ## Evaluation harnesses
 
 `syringe/eval/` holds checkpointed, resumable benchmark runners comparing
-Syringe against baselines (full-context, sliding-window, mem0, LangMem,
-LlamaIndex, Zep, ResuM) across four benchmarks:
+Syringe against baselines (full-context, sliding-window, recent-history,
+mem0, LangMem, LlamaIndex, Zep, A-Mem, ReSum) across six benchmarks:
 
 - **Convmem** (LoCoMo-style long-conversation QA) — LLM-judge + F1 + retrieval recall@k
-- **AppWorld** — task goal completion (TGC) in a sandboxed app environment
-- **CoSQL** — text-to-SQL execution accuracy over multi-turn dialogues
-- **τ-bench** — environment reward on tool-use dialogues
+- **AppWorld** — Task Goal Completion (TGC) and Scenario Goal Completion (SGC,
+  the stricter scenario-level metric: a scenario counts only if EVERY one of
+  its task variants passes) in a sandboxed app environment
+- **CoSQL** (native + CoSQL-Long) — text-to-SQL execution accuracy over
+  multi-turn dialogues; CoSQL-Long adds distant callback turns, scored on
+  BOTH axes independently: callback execution accuracy (Axis-1) and
+  callback recall@k (Axis-2 — did the assembled context actually contain
+  the callback's source turn, regardless of whether the SQL was correct).
+  See `syringe/eval/cosql/analysis.py` for the by-distance aggregations.
+- **τ-bench** / **τ²-bench** — environment reward / pass@1 on tool-use dialogues
+  (τ²-bench is the dual-control successor with a telecom domain; runs in its
+  own venv, see `syringe/eval/tau2/`)
+- **CORAL** — conversational-retrieval recall@k/MRR under multi-conversation
+  interference (see `syringe/eval/coral/`)
 
 Each has a driver notebook under `notebooks/evals/` (`convmem.ipynb`,
 `convmem_accumulation.ipynb`, `appworld.ipynb`, `cosql.ipynb`,
 `taubench.ipynb`) that resumes from checkpointed results, so a partial run
 never loses progress. See [ENGINEERING.md](ENGINEERING.md#eval-harnesses) for
-harness-specific setup (e.g. AppWorld's two-venv sandbox requirement).
+harness-specific setup (e.g. AppWorld's two-venv sandbox requirement). The
+final paper-table runs live under `notebooks/aaai_evals/` — see
+[AAAI_EXECUTION_SCOPE.md](AAAI_EXECUTION_SCOPE.md) for the table plan, cost
+budget, and API-vs-Colab split.
 
 ## Public API
 

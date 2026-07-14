@@ -397,13 +397,25 @@ def _parse_con_answer(output: str) -> Optional[str]:
 
 Two-venv setup: AppWorld sandbox server in `.venv-appworld` (pydantic v1), Gemini client in `.venv`. Server runs via `appworld server` on a port; agent calls REST. Structured output (`{plan, code}`) for deterministic step parsing.
 
+**Metrics:** `runner.py` reports both official AppWorld metrics — **TGC** (Task Goal Completion, per-task pass/fail from the sandbox's DB-state unit tests) and **SGC** (Scenario Goal Completion, `scenario_goal_completion()` — a scenario groups task-id variants sharing an id prefix, e.g. `82e2fac_1/_2/_3`, and counts as completed only if EVERY variant passes; the stricter, robustness-facing metric). Also `test_pass_rate` per task (partial credit from the sandbox's unit-test pass/fail lists, `AppWorldEvalReport.passes`/`.failures`).
+
 ### CoSQL (`syringe/eval/cosql/`)
 
 Two modes: native (short dialogues, ~5 turns, exec accuracy) + CoSQL-Long (interleaved same-DB dialogues with callback turns, sweeps to ~45 turns).
 
+**Two-axis scoring on CoSQL-Long callbacks** (`agent.py` + `analysis.py`): Axis-1 is exec accuracy (did the predicted SQL match, independent of retrieval); Axis-2 is **callback recall@k** (`TurnResult.source_in_context`) — did the assembled context actually contain the callback's referenced source turn, independent of whether the SQL was correct. Every `CoSQLContext` subclass implements `referenced_turn_indices(question) -> Optional[List[int]]`, returning the 0-based dialogue-turn indices its last `context()` call included (`None` = not trackable, e.g. a fact-store baseline — such conditions are OMITTED from the Axis-2 aggregate, not scored 0). `longify.py`'s `CoSQLTurn.source_turn_index` is the callback's source turn's FINAL post-augmentation index, resolved by object identity (not the pre-insertion sampling index — insertions can shift a source turn's position after its callback was constructed, a ~15% effect in a seed sweep, so identity resolution is load-bearing, not cosmetic). `analysis.py` aggregates recall@k per condition (`recall_at_k_by_condition`) and per reference-distance bucket (`recall_by_distance_bucket`, the Axis-2 companion to the accuracy-by-distance `bucket_callbacks_by_distance` — the F2 figure).
+
 ### τ-bench (`syringe/eval/taubench/`)
 
 Airline + retail customer-service. Multi-turn tool-agent-user dialogue. Passes full exchange messages to `inject_messages` (not per-call inject).
+
+### τ²-bench (`syringe/eval/tau2/`)
+
+Dual-control successor to τ-bench (adds a telecom domain; user simulator also acts on the environment). Own venv (`.venv-tau2` — its litellm/fastapi pins conflict with the main venv); `SyringeLLMAgent` subclasses tau2's `LLMAgent`, same recent-window + Syringe-compressed-older-context design as the τ-bench adapter. Metrics: pass@1, avg reward.
+
+### CORAL (`syringe/eval/coral/`)
+
+Conversational-retrieval-only (no generation/citation task): a fixed BM25 retriever over CORAL's 200K-passage corpus scores recall@{5,10,20}/MRR, varying only how each condition forms the retrieval query from the conversation so far. Sessions are round-robin-interleaved from multiple source conversations (the interference regime). See `runner.py`'s `SyringeQuery` (uses the v4 router's `resolved_query` + `query_entities`) vs `RawQuestion`/`RecentWindow`/`FullHistory`/`GoldRewrite`.
 
 ---
 

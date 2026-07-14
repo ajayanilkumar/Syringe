@@ -83,21 +83,29 @@ def main():
         results.append(res)
         print()
 
-    print(f"{'condition':>14} | {'TGC':>5} | {'steps':>5} | {'prompt_toks':>11}")
-    print("-" * 48)
+    print(f"{'condition':>14} | {'TGC':>5} | {'SGC':>5} | {'steps':>5} | {'prompt_toks':>11}")
+    print("-" * 56)
     for r in results:
         print(r)
 
     # AAAI ledger: one auditable row per condition (metrics + code identity).
+    from statistics import mean as _mean
     from syringe.observability.evallog import log_eval_run
     for cond, r in zip([c.strip() for c in args.conditions.split(",")], results):
+        rates = [t for t in r.test_pass_rate if t == t]  # drop NaN
         log_eval_run(
             benchmark="appworld", condition=cond, split=args.split,
             params={"tasks": args.tasks, "budget": args.budget,
                     "max_steps": args.max_steps,
                     "ablation": os.getenv("SYRINGE_ABLATION")},
             models={"agent": args.model or "provider-default"},
-            metrics={"summary": str(r)}, paper_table="T1")
+            metrics={"TGC": r.task_goal_completion,
+                     "SGC": r.scenario_goal_completion,
+                     "avg_test_pass_rate": _mean(rates) if rates else float("nan"),
+                     "avg_steps": r.avg_steps,
+                     "avg_prompt_tokens": r.mean_prompt_tokens,
+                     "summary": str(r)},
+            paper_table="T1")
 
 
 if __name__ == "__main__":

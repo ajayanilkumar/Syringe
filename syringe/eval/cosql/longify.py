@@ -99,6 +99,7 @@ def _insert_distant_callbacks(turns: List[CoSQLTurn], rng: random.Random,
                    k=min(n_callbacks, max(1, n + 1 - start_zone))),
         reverse=True,
     )
+    pending: List[tuple] = []  # (callback_turn, source_turn) pairs, index resolved below
     for ins in insert_points:
         # eligible sources: turns with gold SQL at least min_distance before `ins`
         srcs = [i for i in range(0, ins - min_distance) if out[i].query
@@ -122,6 +123,16 @@ def _insert_distant_callbacks(turns: List[CoSQLTurn], rng: random.Random,
             callback_distance=ins - idx,
         )
         out.insert(ins, cb)
+        pending.append((cb, ref))  # resolve ref's FINAL index once all inserts land
+
+    # Insertions can land between a callback's original source index and the
+    # source turn's true final position (later, smaller `ins` insertions shift
+    # earlier-computed `idx`s forward) — so `idx` alone is not reliable as the
+    # source's final list position. Resolve by object identity instead, once
+    # the list is done mutating: recall@k scoring needs the ACTUAL final index.
+    by_identity = {id(t): i for i, t in enumerate(out)}
+    for cb, ref in pending:
+        cb.source_turn_index = by_identity.get(id(ref))
     return out
 
 

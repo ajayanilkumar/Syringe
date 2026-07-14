@@ -79,6 +79,16 @@ class CoSQLContext:
     def record(self, question: str, sql: str, rows) -> None:
         raise NotImplementedError
 
+    def referenced_turn_indices(self, question: str) -> Optional[List[int]]:
+        """0-based indices of prior turns the last ``context()`` call actually
+        included, for recall@k scoring on CoSQL-Long callbacks (was the
+        referenced SOURCE turn in the assembled context, independent of
+        whether the SQL prediction was correct). ``None`` = not applicable /
+        not trackable for this condition (e.g. a fact-store baseline that
+        doesn't retain turn identity) — such conditions are skipped in the
+        recall@k aggregate rather than counted as a miss."""
+        return None
+
 
 class FullHistoryCoSQLContext(CoSQLContext):
     name = "full_history"
@@ -97,6 +107,12 @@ class FullHistoryCoSQLContext(CoSQLContext):
 
     def record(self, question, sql, rows):
         self._turns.append((question, sql, rows))
+
+    def referenced_turn_indices(self, question):
+        # Everything is always in context -> recall@k is trivially 1.0 here,
+        # but we report it explicitly (rather than None) so the oracle ceiling
+        # is visible in the same table as the conditions that actually forget.
+        return list(range(len(self._turns)))
 
 
 class SlidingWindowCoSQLContext(CoSQLContext):
@@ -118,6 +134,9 @@ class SlidingWindowCoSQLContext(CoSQLContext):
 
     def record(self, question, sql, rows):
         self._turns.append((question, sql, rows))
+
+    def referenced_turn_indices(self, question):
+        return list(range(max(0, len(self._turns) - self.k), len(self._turns)))
 
 
 def _format_turns(turns, indices=None) -> str:
@@ -145,6 +164,7 @@ class RecentHistoryCoSQLContext(CoSQLContext):
 
     def reset(self, database_id, cosql_dir):
         self._turns: List[tuple] = []
+        self._last_idx: List[int] = []
 
     def context(self, question):
         kept, idx, total = [], [], 0
@@ -155,10 +175,14 @@ class RecentHistoryCoSQLContext(CoSQLContext):
                 break
             kept.append(self._turns[i]); idx.append(i); total += t
         kept.reverse(); idx.reverse()
+        self._last_idx = idx
         return _format_turns(kept, indices=idx)
 
     def record(self, question, sql, rows):
         self._turns.append((question, sql, rows))
+
+    def referenced_turn_indices(self, question):
+        return list(self._last_idx)
 
 
 class LangMemCoSQLContext(CoSQLContext):
@@ -334,11 +358,20 @@ class SyringeCoSQLContext(CoSQLContext):
                           reasoning_llm=self._reasoning_llm,
                           observe_label=(f"{self._observe_label} · {database_id}"
                                          if self._observe_label else None))
+        self._last_referenced_turn_ids: List[int] = []
 
     def context(self, question):
         # Compact view: lean prior-queries/result-shape block, no chat-prose
         # session overview (which is noise for SQL generation).
-        return self.sg.draw(question).to_string(view="compact")
+        dose = self.sg.draw(question)
+        self._last_referenced_turn_ids = list(dose.referenced_turn_ids)
+        return dose.to_string(view="compact")
+
+    def referenced_turn_indices(self, question):
+        # Syringe turn ids are assigned 0-based in inject order, one per
+        # ``record()`` call below -> they already align with the dialogue's
+        # 0-based turn indices 1:1, no remapping needed.
+        return list(self._last_referenced_turn_ids)
 
     def record(self, question, sql, rows):
         # One exchange: user asks -> assistant runs SQL -> tool returns rows.
@@ -410,6 +443,11 @@ class TurnResult:
     prompt_tokens: int
     is_callback: bool = False
     callback_distance: Optional[int] = None
+    # Recall@k (Axis-2, independent of whether the SQL prediction was
+    # correct): did the context assembled for this turn include the
+    # callback's SOURCE turn? None when the condition doesn't expose
+    # referenced_turn_indices (e.g. a fact-store baseline) -- not a miss.
+    source_in_context: Optional[bool] = None
 
 
 @dataclass
@@ -443,6 +481,17 @@ class CoSQLAgent:
 
         for turn in dialogue.turns:
             hist = self.ctx.context(turn.utterance)
+
+            # Recall@k (Axis-2): for a callback, did the JUST-ASSEMBLED context
+            # include the source turn? Read immediately after context() so we
+            # capture what that specific call actually referenced, before the
+            # next context() call overwrites the condition's cached state.
+            source_in_context: Optional[bool] = None
+            if getattr(turn, "is_callback", False) and turn.source_turn_index is not None:
+                refs = self.ctx.referenced_turn_indices(turn.utterance)
+                if refs is not None:
+                    source_in_context = turn.source_turn_index in refs
+
             history_block = f"Prior turns:\n{hist}\n\n" if hist.strip() else ""
             prompt = _PROMPT.format(schema=schema, history_block=history_block,
                                     question=turn.utterance)
@@ -475,5 +524,6 @@ class CoSQLAgent:
                 prompt_tokens=prompt_tokens,
                 is_callback=getattr(turn, "is_callback", False),
                 callback_distance=getattr(turn, "callback_distance", None),
+                source_in_context=source_in_context,
             ))
         return trace

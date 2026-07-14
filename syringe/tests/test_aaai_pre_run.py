@@ -28,6 +28,49 @@ def test_distance_bucketing(tmp_path):
     assert out["sliding_window_k3"][">20"]["acc"] == 0.0
 
 
+# ------------------------------------------------ Axis-2 recall@k (callbacks)
+
+def _write_recall_rows(tmp_path):
+    rows = [
+        {"condition": "syringe", "task_id": "s1", "metrics": {"callbacks": [
+            {"distance": 3, "correct": True, "source_in_context": True},
+            {"distance": 9, "correct": True, "source_in_context": True},
+            {"distance": 25, "correct": False, "source_in_context": True}]}},
+        {"condition": "sliding_window_k3", "task_id": "s1", "metrics": {"callbacks": [
+            {"distance": 3, "correct": True, "source_in_context": True},
+            {"distance": 9, "correct": False, "source_in_context": False},
+            {"distance": 25, "correct": False, "source_in_context": False}]}},
+        # a fact-store baseline that doesn't expose referenced_turn_indices:
+        # source_in_context is always None -> must be OMITTED, not zeroed.
+        {"condition": "mem0", "task_id": "s1", "metrics": {"callbacks": [
+            {"distance": 3, "correct": True, "source_in_context": None}]}},
+    ]
+    p = tmp_path / "cosql_long_recall.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in rows))
+    return str(p)
+
+
+def test_recall_at_k_by_condition(tmp_path):
+    from syringe.eval.cosql.analysis import recall_at_k_by_condition
+    path = _write_recall_rows(tmp_path)
+    out = recall_at_k_by_condition(path)
+    assert out["syringe"] == {"n": 3, "recall_at_k": 1.0}
+    assert out["sliding_window_k3"] == {"n": 3, "recall_at_k": pytest.approx(1 / 3)}
+    # mem0 never exposes source_in_context -> not measurable, omitted entirely
+    assert "mem0" not in out
+
+
+def test_recall_by_distance_bucket(tmp_path):
+    from syringe.eval.cosql.analysis import recall_by_distance_bucket
+    path = _write_recall_rows(tmp_path)
+    out = recall_by_distance_bucket(path)
+    assert out["syringe"]["1-5"] == {"n": 1, "recall_at_k": 1.0}
+    assert out["syringe"][">20"] == {"n": 1, "recall_at_k": 1.0}
+    assert out["sliding_window_k3"]["6-10"] == {"n": 1, "recall_at_k": 0.0}
+    assert out["sliding_window_k3"][">20"] == {"n": 1, "recall_at_k": 0.0}
+    assert "mem0" not in out  # nothing trackable
+
+
 # ---------------------------------------------------------------- F1 probes
 
 @pytest.fixture

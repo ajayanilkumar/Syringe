@@ -16,7 +16,9 @@ and stay browsable after you shut down the UI and backend.
 ```
 
 - **Store** (`store.py`) — one SQLite file, tables for sessions / turns /
-  draws / snapshots (clusters at each point) / spans. Survives shutdown.
+  draws / snapshots (clusters at each point) / artifacts (Tier-3 tool-output
+  data, full raw content) / spans / **eval_runs** (the AAAI results ledger —
+  see below). Survives shutdown.
 - **Capture** (`recorder.py`) — opt-in; hooks a SessionGraph and writes its
   history. Off by default, zero overhead, never breaks a run.
 - **Server** (`server/`) — read-only REST over the store, and serves the UI.
@@ -75,8 +77,21 @@ python -m syringe.observability.server     # UI now at http://127.0.0.1:8848
 - **Trace tab** — the full span tree per operation (ingest/draw), nested with
   timings and ok/degraded/error status — the internal decision + timing path.
 
+## The AAAI results ledger (`eval_runs`)
+
+Every final paper-table run logs one auditable row via
+`syringe.observability.evallog.log_eval_run(...)`: benchmark, condition,
+split, seed, params, models, the final metrics, the git commit, cost, which
+paper table/figure it feeds, and the observability session ids it produced.
+Dual-written to the store (`GET /api/runs`) and to append-only
+`results/aaai_runs.jsonl`, so a reviewer can go from a paper table cell to
+the exact run to the per-turn internals in this UI. See
+`notebooks/aaai_evals/` and `AAAI_EXECUTION_SCOPE.md` for how each table is
+produced.
+
 ## API
 
 `GET /api/sessions`, `/api/sessions/{id}` (+ `/turns` `/draws` `/snapshots`
-`/spans` `/full`), `/api/sessions/{id}/snapshot?turn_count=N` (cluster state at a
-point), `DELETE /api/sessions/{id}`.
+`/artifacts` `/spans` `/full`), `/api/sessions/{id}/snapshot?turn_count=N`
+(cluster state at a point), `GET /api/runs` (+ `?benchmark=` filter — the
+eval_runs ledger), `DELETE /api/sessions/{id}`.

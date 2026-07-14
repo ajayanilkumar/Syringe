@@ -11,11 +11,28 @@ from typing import Callable, List, Optional
 from .agent import AgentTrace, ReactCodeAgent, ContextManager
 
 
+def scenario_goal_completion(task_ids: List[str], tgcs: List[float]) -> float:
+    """SGC — AppWorld's scenario-level metric, reported alongside TGC.
+
+    A scenario groups the task variants sharing an id prefix ("82e2fac_1/_2/_3"
+    -> scenario "82e2fac"); it counts as completed only if EVERY evaluated task
+    in it passed. The stricter of the two official metrics (robustness)."""
+    by_scenario: dict = {}
+    for tid, tgc in zip(task_ids, tgcs):
+        sc = str(tid).rsplit("_", 1)[0]
+        by_scenario.setdefault(sc, []).append(tgc)
+    if not by_scenario:
+        return float("nan")
+    return mean(1.0 if all(t >= 1.0 for t in ts) else 0.0
+                for ts in by_scenario.values())
+
+
 @dataclass
 class AppWorldRunResult:
     condition: str
     task_ids: List[str] = field(default_factory=list)
     tgc: List[float] = field(default_factory=list)          # per-task goal completion
+    test_pass_rate: List[float] = field(default_factory=list)  # per-task unit-test pass fraction
     steps: List[int] = field(default_factory=list)
     avg_prompt_tokens: List[float] = field(default_factory=list)
     errors: List[Optional[str]] = field(default_factory=list)
@@ -23,6 +40,10 @@ class AppWorldRunResult:
     @property
     def task_goal_completion(self) -> float:
         return mean(self.tgc) if self.tgc else float("nan")
+
+    @property
+    def scenario_goal_completion(self) -> float:
+        return scenario_goal_completion(self.task_ids, self.tgc)
 
     @property
     def avg_steps(self) -> float:
@@ -35,6 +56,7 @@ class AppWorldRunResult:
 
     def __str__(self) -> str:
         return (f"{self.condition:>14} | TGC {self.task_goal_completion:.3f} | "
+                f"SGC {self.scenario_goal_completion:.3f} | "
                 f"steps {self.avg_steps:4.1f} | prompt_toks {self.mean_prompt_tokens:7.0f}")
 
 
@@ -78,10 +100,17 @@ def run_task(task_id: str, llm, context_manager: ContextManager,
         try:
             ev = world.evaluate()
             tgc = 1.0 if ev.success else 0.0
+            # per-task unit-test pass fraction (partial credit; feeds T1's
+            # test-pass-rate column). raw carries passes/failures lists.
+            raw = getattr(ev, "raw", None) or {}
+            n_pass = len(raw.get("passes") or [])
+            n_fail = len(raw.get("failures") or [])
+            n_tests = raw.get("num_tests") or (n_pass + n_fail)
+            test_rate = (n_pass / n_tests) if n_tests else float("nan")
         except Exception as e:
-            tgc = 0.0
+            tgc, test_rate = 0.0, float("nan")
             trace.error = (trace.error or "") + f" | scoring error: {e}"[:200]
-    return tgc, trace
+    return tgc, trace, test_rate
 
 
 def run_tasks(task_ids: List[str], llm,
@@ -95,10 +124,11 @@ def run_tasks(task_ids: List[str], llm,
     res = AppWorldRunResult(condition=cm.name)
     for i, tid in enumerate(task_ids):
         cm = context_manager_factory()
-        tgc, trace = run_task(tid, llm, cm, experiment_name=experiment_name,
-                              max_steps=max_steps, server_url=server_url)
+        tgc, trace, test_rate = run_task(tid, llm, cm, experiment_name=experiment_name,
+                                         max_steps=max_steps, server_url=server_url)
         res.task_ids.append(tid)
         res.tgc.append(tgc)
+        res.test_pass_rate.append(test_rate)
         res.steps.append(len(trace.steps))
         toks = [s.prompt_tokens for s in trace.steps]
         res.avg_prompt_tokens.append(mean(toks) if toks else float("nan"))
@@ -135,16 +165,19 @@ def run_appworld_checkpointed(checkpoint, conditions: dict, task_ids: List[str],
             with span("eval.appworld.task", condition=cond_name, task_id=tid) as _sp:
                 try:
                     cm = factory()
-                    tgc, trace = run_task(tid, llm, cm,
-                                          experiment_name=f"{experiment_name}_{cond_name}",
-                                          max_steps=max_steps, server_url=server_url)
+                    tgc, trace, test_rate = run_task(
+                        tid, llm, cm,
+                        experiment_name=f"{experiment_name}_{cond_name}",
+                        max_steps=max_steps, server_url=server_url)
                     toks = [s.prompt_tokens for s in trace.steps]
                     # did the agent SUBMIT an answer via complete_task(answer=)?
                     submitted = any("complete_task" in s.code and "answer" in s.code
                                     for s in trace.steps)
                     rec = CheckpointRecord(
                         condition=cond_name, task_id=tid,
-                        metrics={"reward": tgc, "tgc": tgc, "steps": len(trace.steps),
+                        metrics={"reward": tgc, "tgc": tgc,
+                                 "test_pass_rate": test_rate,
+                                 "steps": len(trace.steps),
                                  "answer_submitted": submitted,
                                  "avg_prompt_tokens": _mean(toks) if toks else float("nan")},
                         error=trace.error,

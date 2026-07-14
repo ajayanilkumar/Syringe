@@ -117,6 +117,32 @@ def test_syringe_context_builds_dose():
     assert len(cm.sg.artifacts) == 1
 
 
+def test_scenario_goal_completion_requires_every_variant_to_pass():
+    from syringe.eval.appworld.runner import scenario_goal_completion
+    # scenario "82e2fac" has 3 task variants, one fails -> scenario fails.
+    # scenario "9f1c2a" has 1 variant, passes -> scenario passes.
+    tids = ["82e2fac_1", "82e2fac_2", "82e2fac_3", "9f1c2a_1"]
+    tgcs = [1.0, 1.0, 0.0, 1.0]
+    assert scenario_goal_completion(tids, tgcs) == 0.5
+
+    # all variants pass -> SGC == TGC == 1.0
+    assert scenario_goal_completion(["a_1", "a_2"], [1.0, 1.0]) == 1.0
+    # empty input -> nan, not a crash
+    import math
+    assert math.isnan(scenario_goal_completion([], []))
+
+
+def test_appworld_run_result_reports_tgc_and_sgc():
+    from syringe.eval.appworld.runner import AppWorldRunResult
+    r = AppWorldRunResult(condition="syringe",
+                          task_ids=["a_1", "a_2", "b_1"],
+                          tgc=[1.0, 0.0, 1.0])
+    assert r.task_goal_completion == pytest.approx(2 / 3)
+    assert r.scenario_goal_completion == pytest.approx(0.5)  # scenario a fails
+    assert "SGC" not in str(r) or "TGC" in str(r)  # formatting sanity
+    assert f"{r.scenario_goal_completion:.3f}" in str(r)
+
+
 @pytest.mark.skipif(not _server_up(), reason="AppWorld server not running")
 def test_appworld_rest_sandbox_smoke():
     from syringe.eval.appworld.client import RemoteAppWorld, remote_task_ids

@@ -54,11 +54,25 @@ def run_cosql_checkpointed(checkpoint, conditions: dict,
                     if cb:
                         metrics["callback_accuracy"] = mean(1.0 if t.correct else 0.0 for t in cb)
                         metrics["n_callbacks"] = len(cb)
-                        # per-callback (distance, correct) for by-distance analysis
+                        # per-callback (distance, correct, source_in_context) for
+                        # by-distance analysis (F2) and recall@k (Axis-2).
                         metrics["callbacks"] = [
-                            {"distance": t.callback_distance, "correct": bool(t.correct)}
+                            {"distance": t.callback_distance, "correct": bool(t.correct),
+                             "source_in_context": t.source_in_context}
                             for t in cb
                         ]
+                        # recall@k: fraction of callbacks whose source turn was
+                        # actually in the assembled context. Only over callbacks
+                        # where the condition EXPOSES referenced_turn_indices
+                        # (source_in_context is not None) -- conditions that
+                        # don't track turn identity (e.g. Mem0's fact store)
+                        # are excluded from this metric rather than counted
+                        # as misses (see CoSQLContext.referenced_turn_indices).
+                        scored = [t for t in cb if t.source_in_context is not None]
+                        if scored:
+                            metrics["callback_recall_at_k"] = mean(
+                                1.0 if t.source_in_context else 0.0 for t in scored)
+                            metrics["n_callbacks_recall_scored"] = len(scored)
                     rec = CheckpointRecord(cond_name, tid, metrics, error=err)
                     if err:
                         _sp.mark_degraded(RuntimeError(err), dialogue_id=tid)

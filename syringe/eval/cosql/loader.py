@@ -23,6 +23,9 @@ class CoSQLTurn:
     is_callback: bool = False        # set by the CoSQL-Long augmenter
     source_dialogue: Optional[int] = None  # original dialogue index (augmenter)
     callback_distance: Optional[int] = None  # turns back to the referenced turn
+    source_turn_index: Optional[int] = None  # FINAL 0-based index (post-augmentation)
+    # of the referenced source turn within the built session -- for recall@k
+    # scoring (was the source turn actually in the assembled context).
 
 
 @dataclass
