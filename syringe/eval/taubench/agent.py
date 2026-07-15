@@ -623,9 +623,14 @@ class SyringeTauContext(TauContextManager):
             msgs = [coerce_message(m) for m in window]
             turn_ids: List[int] = []
             for exchange in split_into_exchanges(msgs):
-                if exchange:
-                    node = self.sg.inject_messages(exchange)
-                    turn_ids.append(node.turn_id)
+                # Skip pure-assistant blocks (no user message, no tool step):
+                # greetings/filler are not memory (see tau2 adapter for the
+                # junk-turn-dominates-the-dose failure this prevents).
+                if not exchange or not any(
+                        m.role in ("user", "tool") for m in exchange):
+                    continue
+                node = self.sg.inject_messages(exchange)
+                turn_ids.append(node.turn_id)
             if turn_ids:
                 self._exchange_spans.append((start, upto, turn_ids))
         self._ingested = max(self._ingested, upto)

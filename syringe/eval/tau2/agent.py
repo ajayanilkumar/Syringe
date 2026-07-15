@@ -223,9 +223,16 @@ class SyringeLLMAgent(LLMAgent):
             msgs = [coerce_message(_to_openai_dict(m)) for m in window]
             turn_ids: List[int] = []
             for exchange in split_into_exchanges(msgs):
-                if exchange:
-                    node = self.sg.inject_messages(exchange)
-                    turn_ids.append(node.turn_id)
+                # A pure-assistant block (no user message, no tool step) is a
+                # greeting, not memory — tau2 conversations OPEN with the
+                # agent's "Hi! How can I help you today?", and ingesting it
+                # created a junk turn that then dominated every dose (it was
+                # the only turn outside the verbatim window's exclusion set).
+                if not exchange or not any(
+                        m.role in ("user", "tool") for m in exchange):
+                    continue
+                node = self.sg.inject_messages(exchange)
+                turn_ids.append(node.turn_id)
             if turn_ids:
                 self._exchange_spans.append((start, upto, turn_ids))
         self._ingested_upto = max(self._ingested_upto, upto)

@@ -191,3 +191,24 @@ def test_message_conversion_shapes():
     assert t["role"] == "tool" and t["content"] == "42"
     # name deliberately unset: inject_messages pairs it from assistant tool_calls
     assert "name" not in t
+
+
+def test_agent_greeting_never_becomes_a_memory_turn():
+    """tau2 conversations OPEN with the agent's greeting. That pure-assistant
+    block must not be ingested: it created a junk turn 0 that then dominated
+    every dose (the only turn outside the window's exclusion set) — observed
+    live as 'dose = greeting on every draw'."""
+    agent = _agent(recent_token_budget=10_000)
+    state = agent.get_init_state()
+    msgs = [
+        # the agent's own greeting arrives in-stream before any user content
+        AssistantMessage(role="assistant", content="Hi! How can I help you today?"),
+        UserMessage(role="user", content="My mobile data is broken, id U100"),
+        UserMessage(role="user", content="the number is 555-123-2002"),
+        UserMessage(role="user", content="ok what should I check next?"),
+    ]
+    _drive(agent, msgs, state=state)
+    # exchanges 1 and 2 (real user turns) ingested; the greeting is NOT a turn
+    queries = [t.user_query for t in agent.sg.turns.values()]
+    assert len(agent.sg.turns) == 2
+    assert not any("How can I help" in q for q in queries), queries
