@@ -7,13 +7,28 @@ a Syringe Dose placed in the system prompt. The action LLM, tools, policy,
 and the tau2 loop are untouched — the only variable is context management,
 same isolation as the v1 harness.
 
+HARNESS CONTRACT (see ENGINEERING.md → "Harness contract"):
+  * Turn unit  = one user exchange (user msg + all intra-turn agent/tool
+    steps). A new UserMessage arriving marks the PREVIOUS exchange complete.
+  * Ingestion  = EAGER: the completed exchange is injected immediately, so
+    memory is complete at all times (never gated on window overflow — the
+    old lazy design made anything that never overflowed unretrievable).
+  * Draw       = ONCE per user turn, when the turn starts. Intra-turn steps
+    (tool results) REUSE the cached dose: memory only changes on ingest, so
+    a re-draw between ingests is redundant by construction.
+  * Dedup      = at read time: the verbatim window's exchanges are passed to
+    ``draw(exclude_turn_ids=...)`` so the prompt never shows a turn twice.
+  * Window     = frozen at turn start (walk-back within the token budget,
+    snapped to a user boundary); intra-turn messages extend it forward, so
+    the live thread always stays whole and threaded.
+
 Dual-control note: tau2's user simulator also acts on the environment, so the
 stream can carry user-side tool results; they flow through the same message
 path and are ingested like any other message.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from tau2.agent.llm_agent import (
     AGENT_INSTRUCTION,
@@ -62,11 +77,7 @@ def _msg_tokens(m) -> int:
 
 
 class SyringeLLMAgent(LLMAgent):
-    """tau2 LLMAgent with Syringe-managed context.
-
-    Recent messages stay verbatim (recall-first: recent tool results ARE the
-    working data); older messages are ingested into Syringe and drawn back as
-    a budget-bounded Dose in the system prompt."""
+    """tau2 LLMAgent with Syringe-managed context (contract in module doc)."""
 
     def __init__(self, tools, domain_policy: str, llm: str,
                  llm_args: Optional[dict] = None,
@@ -78,7 +89,7 @@ class SyringeLLMAgent(LLMAgent):
         super().__init__(tools=tools, domain_policy=domain_policy,
                          llm=llm, llm_args=llm_args)
         self._embedding_model = embedding_model
-        self._config = config or SyringeConfig(context_budget=4000,
+        self._config = config or SyringeConfig(context_budget=16000,
                                                generate_summaries=True)
         self._summary_llm = summary_llm
         self._reasoning_llm = reasoning_llm
@@ -88,7 +99,14 @@ class SyringeLLMAgent(LLMAgent):
             else max(int(self._config.context_budget * 0.7), 4000))
         self._tool_body_char_cap = tool_body_char_cap
         self.sg: Optional[Syringe] = None
-        self._ingested = 0
+        self._reset_turn_state()
+
+    def _reset_turn_state(self) -> None:
+        self._ingested_upto = 0            # messages[:idx] are in memory
+        # (start_msg_idx, end_msg_idx_exclusive, [syringe turn ids]) per ingest
+        self._exchange_spans: List[Tuple[int, int, List[int]]] = []
+        self._window_start = 0             # frozen at each user-turn start
+        self._dose_text: str = ""          # cached; stale only after ingest
 
     # -- conversation lifecycle --
 
@@ -101,36 +119,54 @@ class SyringeLLMAgent(LLMAgent):
                           summary_llm=self._summary_llm,
                           reasoning_llm=self._reasoning_llm,
                           observe_label=self._observe_label)
-        self._ingested = 0
+        self._reset_turn_state()
         return state
 
     # -- message assembly (the only override that changes behavior) --
 
     def _generate_next_message(self, message, state: LLMAgentState) -> AssistantMessage:
+        new_user_turn = isinstance(message, UserMessage)
         if isinstance(message, MultiToolMessage):
             state.messages.extend(message.tool_messages)
         else:
             state.messages.append(message)
-
         history = state.messages
-        recent_start = self._recent_start(history)
-        older = history[:recent_start]
-        self._ingest_through(history, recent_start)
+
+        if new_user_turn:
+            # 1. The previous exchange just completed -> ingest it (eager).
+            self._ingest_completed(history, upto=len(history) - 1)
+            # 2. Freeze this turn's verbatim window boundary.
+            self._window_start = self._recent_start(history)
+            # 3. Draw ONCE for this turn, excluding turns the window shows.
+            self._dose_text = self._draw_for_turn(message.content or "")
+        # Intra-turn steps (tool results): reuse the cached dose — memory has
+        # not changed since the turn's draw, so a re-draw is redundant.
 
         sys_content = self.system_prompt
-        if older and self.sg is not None:
-            dose = self.sg.draw(self._last_user_text(history))
-            ctx = dose.to_string()
-            if ctx.strip():
-                sys_content = (f"{self.system_prompt}\n\n"
-                               f"# Earlier conversation (compressed memory)\n{ctx}")
+        if self._dose_text.strip():
+            sys_content = (f"{self.system_prompt}\n\n"
+                           f"# Earlier conversation (compressed memory)\n"
+                           f"{self._dose_text}")
 
-        recent = [self._compress_tool_body(m) for m in history[recent_start:]]
+        recent = [self._compress_tool_body(m)
+                  for m in history[self._window_start:]]
         messages = [SystemMessage(role="system", content=sys_content)] + recent
         return generate(model=self.llm, tools=self.tools, messages=messages,
                         call_name="agent_response", **self.llm_args)
 
-    # -- recent window (ported from v1's _recent_window) --
+    def _draw_for_turn(self, user_query: str) -> str:
+        if self.sg is None or not self.sg.turns:
+            return ""
+        # Exclude every ingested exchange the frozen window still shows
+        # verbatim (any span overlapping [window_start, end)).
+        excluded: set = set()
+        for start, end, turn_ids in self._exchange_spans:
+            if end > self._window_start:
+                excluded.update(turn_ids)
+        dose = self.sg.draw(user_query, exclude_turn_ids=excluded or None)
+        return dose.to_string()
+
+    # -- recent window --
 
     def _recent_start(self, history: List[Any]) -> int:
         """Index where the verbatim recent window begins. Walk back from the
@@ -162,13 +198,6 @@ class SyringeLLMAgent(LLMAgent):
                 return i
         return None
 
-    @staticmethod
-    def _last_user_text(history: List[Any]) -> str:
-        for m in reversed(history):
-            if isinstance(m, UserMessage):
-                return m.content or ""
-        return ""
-
     def _compress_tool_body(self, m):
         """Truncate pathologically large tool bodies (head kept — it holds the
         key ids/fields); other messages pass through untouched."""
@@ -181,17 +210,25 @@ class SyringeLLMAgent(LLMAgent):
         return m.model_copy(update={
             "content": content[:cap] + f"\n...[+{len(content) - cap} chars truncated]"})
 
-    # -- ingestion (ported from v1's _ingest_through) --
+    # -- ingestion (eager, per completed exchange) --
 
-    def _ingest_through(self, history: List[Any], upto: int) -> None:
+    def _ingest_completed(self, history: List[Any], upto: int) -> None:
+        """Ingest messages[self._ingested_upto:upto] — the exchange(s) that
+        completed when a new user message arrived. Records the span -> turn-id
+        mapping used for window exclusion at draw time."""
         from syringe.core.messages import split_into_exchanges, coerce_message
-        window = history[self._ingested:upto]
+        start = self._ingested_upto
+        window = history[start:upto]
         if window and self.sg is not None:
             msgs = [coerce_message(_to_openai_dict(m)) for m in window]
+            turn_ids: List[int] = []
             for exchange in split_into_exchanges(msgs):
                 if exchange:
-                    self.sg.inject_messages(exchange)
-        self._ingested = max(self._ingested, upto)
+                    node = self.sg.inject_messages(exchange)
+                    turn_ids.append(node.turn_id)
+            if turn_ids:
+                self._exchange_spans.append((start, upto, turn_ids))
+        self._ingested_upto = max(self._ingested_upto, upto)
 
 
 def register_syringe_agent(embedding_model=None, config=None, summary_llm=None,

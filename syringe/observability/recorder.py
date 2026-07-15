@@ -136,6 +136,12 @@ class Recorder:
             "embedding_model": type(getattr(graph, "embedding_model", None)).__name__,
         }
         self.store.upsert_session(self.session_id, label=label, metadata=meta)
+        # Sequence lint (harness contract): the expected cadence is one draw
+        # per turn, ingest-invalidated. A second draw with NO intervening ingest
+        # is almost always a harness bug (draw-per-agent-step instead of
+        # draw-per-user-turn) — warn loudly, once per session.
+        self._last_event: Optional[str] = None
+        self._double_draws = 0
         # Attach a per-session tracer so spans (cascade decisions, timings) are
         # captured too. Uses the ambient contextvar tracer if the caller already
         # set one; otherwise installs ours for this graph's session.
@@ -153,6 +159,7 @@ class Recorder:
 
     def on_turn(self, turn) -> None:
         """After an ingest: record the turn + a fresh cluster snapshot."""
+        self._last_event = "turn"
         try:
             self.store.record_turn(self.session_id, {
                 "turn_id": turn.turn_id,
@@ -184,6 +191,18 @@ class Recorder:
 
     def on_draw(self, query: str, dose) -> None:
         """After a draw: record the query, route/cascade trace, and the Dose."""
+        if self._last_event == "draw":
+            self._double_draws += 1
+            if self._double_draws == 1:  # once per session, not per violation
+                import warnings
+                warnings.warn(
+                    f"[syringe sequence lint] session {self.session_id}: draw() "
+                    f"called again with no intervening ingest. Memory state has "
+                    f"not changed, so this dose is redundant — the harness "
+                    f"should draw once per turn and reuse the dose until the "
+                    f"next ingest (see ENGINEERING.md harness contract).",
+                    stacklevel=3)
+        self._last_event = "draw"
         try:
             meta = dose.metadata or {}
             rt = meta.get("route_trace")

@@ -38,7 +38,9 @@ def main():
     ap.add_argument("--tasks", type=int, default=2)
     ap.add_argument("--split", default="test")
     ap.add_argument("--max-steps", type=int, default=20)
-    ap.add_argument("--budget", type=int, default=4000)
+    ap.add_argument("--budget", type=int, default=16000,
+                    help="context budget (tokens). Tool-calling agents need a "
+                         "production-realistic budget; 4000 starved the dose.")
     ap.add_argument("--agent-model", default="gpt-5.4-mini")
     ap.add_argument("--agent-provider", default="openai",
                     help="litellm provider for the agent (openai|gemini|anthropic).")

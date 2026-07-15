@@ -98,12 +98,20 @@ class Syringe:
     # Public API
     # ------------------------------------------------------------------ #
 
-    def draw(self, user_query: str) -> Dose:
+    def draw(self, user_query: str,
+             exclude_turn_ids: "Optional[set]" = None) -> Dose:
         """Assemble a context Dose for an upcoming turn (read-only).
 
         v3: runs the hierarchical LLM retrieval cascade and renders the resulting
         ``Memory`` into a ``Dose``. A self-contained turn yields an empty Dose
         (zero injected memory).
+
+        ``exclude_turn_ids``: turns the CALLER is already showing verbatim
+        (e.g. a tool-calling harness's threaded recent-message window). They are
+        dropped from the dose after retrieval — dedup happens at READ time so
+        ingestion can stay eager/complete (the memory always holds everything;
+        the prompt never shows the same turn twice). Artifact fragments whose
+        host turn is excluded are dropped with it.
 
         No turns ingested yet (the very first turn of a session) means there is
         nothing to retrieve by construction — skip the cascade entirely rather
@@ -113,7 +121,19 @@ class Syringe:
         from ..observability import span
         with span("draw", op_id=self._new_op_id(),
                   query=user_query[:200], n_turns=len(self.turns)) as sp:
-            dose = self._memory_to_dose(self._draw_memory(user_query))
+            memory = self._draw_memory(user_query)
+            if exclude_turn_ids:
+                excl = set(exclude_turn_ids)
+                before = len(memory.items)
+                memory.items = [
+                    it for it in memory.items
+                    if (it.source_turn_id not in excl)
+                ]
+                if len(memory.items) != before:
+                    memory.cascade_trace["window_exclusion"] = (
+                        f"dropped {before - len(memory.items)} items already "
+                        f"shown verbatim by the caller ({len(excl)} excluded ids)")
+            dose = self._memory_to_dose(memory)
             sp.set(injected_turns=len(dose.referenced_turn_ids),
                   injected_artifacts=len(dose.referenced_artifact_ids),
                   total_tokens=dose.total_tokens)

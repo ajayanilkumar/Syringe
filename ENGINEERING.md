@@ -381,6 +381,47 @@ def _parse_con_answer(output: str) -> Optional[str]:
 
 ---
 
+## Harness Contract (ingest/draw sequencing — binding for every adapter)
+
+The cadence every Syringe harness must follow. Violations are caught by the
+recorder's sequence lint (warns on double-draw), the observability validator
+(`python -m syringe.observability.validate`), and `test_harness_contract.py`.
+
+1. **Turn unit.** Conversational benchmarks (tau, tau2, CoSQL, convmem,
+   CORAL): one turn = one user exchange — the user message plus ALL intra-turn
+   agent/tool steps plus the final reply, ingested as one
+   `inject_messages(exchange)`. Autonomous agents with no user in the loop
+   (AppWorld's REPL): one agent STEP is the turn unit — the environment
+   observation plays the user role, and step-granularity is what lets step 14
+   retrieve step 6's output.
+2. **Eager ingestion.** A completed exchange is ingested IMMEDIATELY. Never
+   gate ingestion on window overflow: memory must be complete at all times,
+   or recall metrics measure window luck instead of memory (the original
+   tau/tau2 bug).
+3. **Draw once per turn, before acting.** A dose goes stale ONLY when a new
+   ingest happens — memory state doesn't change between ingests, so intra-turn
+   agent steps (tool results arriving) REUSE the cached dose. The live
+   intra-turn state is carried by the harness's verbatim recent window, which
+   native tool-calling agents need anyway for threaded `tool_call_id`s.
+4. **Dedup at read time, not write time.** Harnesses that keep a verbatim
+   recent window pass the window's turn ids to
+   `draw(query, exclude_turn_ids=...)`; the dose drops them (and their
+   artifact fragments). Ingestion stays complete; the prompt never shows a
+   turn twice. The window boundary is FROZEN at turn start and extends
+   forward with intra-turn messages, so the live thread always stays whole.
+5. **Allowed deviations.** Consecutive ingests between draws are legal (a
+   harness may batch-complete several exchanges). CORAL draws only on
+   gold-annotated turns — the draw IS the measurement there, and drawing on
+   unannotated turns is API spend with zero metric value; it still ingests
+   every turn (the load-bearing half of the contract). Convmem's
+   accumulation mode ingests whole sessions then probes with draws (QA
+   probing is its measurement design). Both are documented protocol choices,
+   not sequencing bugs.
+
+The expected captured sequence is `I0 D0 I1 D1 ...` (D0 may be absent — the
+empty-graph first draw is skipped) for conversational and step-agent
+harnesses, with `I I D` runs permitted per rule 5.
+
 ## Eval Harnesses
 
 ### Convmem (`syringe/eval/convmem/`)

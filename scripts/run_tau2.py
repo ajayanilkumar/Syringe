@@ -34,7 +34,9 @@ def main():
     ap.add_argument("--domain", default="telecom",
                     choices=["airline", "retail", "telecom", "mock"])
     ap.add_argument("--tasks", type=int, default=1)
-    ap.add_argument("--budget", type=int, default=4000)
+    ap.add_argument("--budget", type=int, default=16000,
+                    help="context budget (tokens). Tool-calling agents need a "
+                         "production-realistic budget; 4000 starved the dose.")
     ap.add_argument("--agent-model", default="gpt-5.4-mini")
     ap.add_argument("--user-model", default="gpt-5.4-mini")
     ap.add_argument("--conditions", default="syringe_agent",

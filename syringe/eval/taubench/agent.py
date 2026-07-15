@@ -474,7 +474,7 @@ class SyringeTauContext(TauContextManager):
         self._embedding_model = embedding_model
         self._observe_label = observe_label
         # Summaries on so the cluster router routes on real (light) summaries.
-        self._config = config or SyringeConfig(context_budget=4000,
+        self._config = config or SyringeConfig(context_budget=16000,
                                                generate_summaries=True)
         self._llm = llm
         # Two-tier cascade LLMs. tau-bench's agent runs on litellm (not a
@@ -510,72 +510,79 @@ class SyringeTauContext(TauContextManager):
         self._history: List[Dict[str, Any]] = [
             {"role": "user", "content": first_user_obs}
         ]
-        # how many of the OLDEST history messages have been ingested into Syringe
-        self._ingested = 0
+        # HARNESS CONTRACT state (ENGINEERING.md -> "Harness contract"):
+        # eager per-exchange ingestion; draw once per user turn; dose cached
+        # until the next ingest; verbatim window frozen per turn and its
+        # ingested exchanges excluded from the dose (dedup at read time).
+        self._ingested = 0                 # history[:idx] are in memory
+        self._exchange_spans: List[tuple] = []   # (start, end, [turn_ids])
+        self._window_start = 0             # frozen at each user-turn start
+        self._dose_text = ""               # cached; stale only after ingest
+        self._needs_draw = False           # set by record_user
 
     # -- message assembly --
 
     def messages(self):
-        recent = self._recent_window()
-        n_recent = len(recent)
-        older = self._history[: len(self._history) - n_recent]
-
-        # Ingest any older messages not yet compressed into Syringe.
-        self._ingest_through(len(self._history) - n_recent)
+        if self._needs_draw:
+            # New user turn: freeze this turn's verbatim window boundary and
+            # draw ONCE (memory just changed via record_user's eager ingest).
+            self._window_start = self._recent_start()
+            self._dose_text = self._draw_for_turn()
+            self._needs_draw = False
+        # Intra-turn agent steps reuse the cached dose: memory only changes
+        # on ingest, so a re-draw between ingests is redundant by construction.
 
         sys = self.wiki
-        if older:
-            dose = self.sg.draw(self._last_user)
-            ctx = dose.to_string()
-            if ctx.strip():
-                sys = (f"{self.wiki}\n\n# Earlier conversation (compressed memory)\n"
-                       f"{ctx}")
+        if self._dose_text.strip():
+            sys = (f"{self.wiki}\n\n# Earlier conversation (compressed memory)\n"
+                   f"{self._dose_text}")
+        recent = [self._compress_tool_body(m)
+                  for m in self._history[self._window_start:]]
         return [{"role": "system", "content": sys}] + recent
 
-    def _recent_window(self) -> List[Dict[str, Any]]:
-        """Build the recent-message window (recall-first).
+    def _draw_for_turn(self) -> str:
+        if not self.sg.turns:
+            return ""
+        # Exclude ingested exchanges the frozen window still shows verbatim.
+        excluded: set = set()
+        for start, end, turn_ids in self._exchange_spans:
+            if end > self._window_start:
+                excluded.update(turn_ids)
+        dose = self.sg.draw(self._last_user, exclude_turn_ids=excluded or None)
+        return dose.to_string()
+
+    def _recent_start(self) -> int:
+        """Index where the verbatim recent window begins (recall-first).
 
         Two principles for a tool-calling agent:
         1. NEVER strand the agent — always keep the live conversation tail.
-        2. Keep the recent ACTION SKELETON intact so the agent knows what it has
-           already done. assistant tool_calls are tiny and kept verbatim; the
-           agent needs to see them. Only the verbose ``tool`` RESULT bodies are
-           compressed (truncated, key fields preserved) so one big JSON output
-           can't blow the window and erase the agent's recent actions.
+        2. Keep the recent ACTION SKELETON intact so the agent knows what it
+           has already done; only oversized ``tool`` bodies get compressed at
+           render time (``_compress_tool_body``).
 
-        We keep as many recent messages as fit the budget AFTER tool-body
-        compression, snapped to a user boundary, but always at least from the
-        last user message onward."""
-        budget = self._recent_token_budget
+        Walk back from the end within the token budget; always keep from the
+        last user message onward; snap forward to a user boundary so tool
+        threading stays valid."""
         last_user = self._last_user_index()
         if last_user is None:
-            return list(self._history)
-
+            return 0
+        budget = self._recent_token_budget
         if budget <= 0:
-            # Ablation: keep only the live tail (compressed tool bodies).
-            return [self._compress_tool_body(m) for m in self._history[last_user:]]
-
-        # Walk back from the end, compressing tool bodies, keeping the skeleton.
-        kept: List[Dict[str, Any]] = []
-        used = 0
+            # Ablation: keep only the live tail from the last user message.
+            return last_user
+        used, start = 0, len(self._history)
         for i in range(len(self._history) - 1, -1, -1):
             msg = self._compress_tool_body(self._history[i])
             t = count_tokens(_msg_text(msg))
-            # Always include everything from last_user onward (mandatory live
-            # tail), even if over budget; extend further back only within budget.
             if i >= last_user or used + t <= budget:
-                kept.append(msg)
+                start = i
                 used += t
             else:
                 break
-        kept.reverse()
-        # snap to a user boundary so message ordering is valid for the API
-        s = 0
-        while s < len(kept) and kept[s].get("role") != "user":
-            s += 1
-        # never drop past the live user turn
-        snapped = kept[s:] if s < len(kept) else kept
-        return snapped or [self._compress_tool_body(self._history[last_user])]
+        # snap forward to a user message so the API sees a valid thread head
+        while start < last_user and self._history[start].get("role") != "user":
+            start += 1
+        return start
 
     def _compress_tool_body(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         """Truncate an oversized ``tool`` result body, preserving its head (which
@@ -597,24 +604,31 @@ class SyringeTauContext(TauContextManager):
                 return i
         return None
 
-    def _ingest_through(self, upto: int):
-        """Feed older messages [self._ingested:upto) into Syringe as EXCHANGES.
+    def _ingest_completed(self, upto: int):
+        """EAGERLY ingest messages [self._ingested:upto) — the exchange(s) that
+        completed when a new user message arrived. tau's ``_history`` is already
+        OpenAI-shape dicts, so segment on user boundaries and inject each
+        exchange; Syringe pairs chained tool calls with their results and
+        activates the artifact tier (schema-driven). Records the span ->
+        turn-id mapping used for window exclusion at draw time.
 
-        tau's ``_history`` is already a list of OpenAI-shape message dicts, so we
-        just segment it on user boundaries and inject each exchange — Syringe
-        builds the turn, pairs chained tool calls with their results, and activates
-        the artifact tier (schema-driven). This replaces the old per-tool-call
-        inject() hack that faked ``user_query`` and mis-segmented multi-step turns."""
+        Eager (not overflow-gated): memory must be COMPLETE at all times — the
+        old lazy design left anything that never overflowed the window
+        unretrievable, so recall metrics measured window luck, not memory."""
         from ...core.messages import split_into_exchanges, coerce_message
 
-        window = self._history[self._ingested:upto]
+        start = self._ingested
+        window = self._history[start:upto]
         if window:
             msgs = [coerce_message(m) for m in window]
+            turn_ids: List[int] = []
             for exchange in split_into_exchanges(msgs):
                 if exchange:
-                    self.sg.inject_messages(exchange)
-        self._ingested = upto
-
+                    node = self.sg.inject_messages(exchange)
+                    turn_ids.append(node.turn_id)
+            if turn_ids:
+                self._exchange_spans.append((start, upto, turn_ids))
+        self._ingested = max(self._ingested, upto)
 
     # -- recording (append to the raw threaded history) --
 
@@ -628,8 +642,13 @@ class SyringeTauContext(TauContextManager):
         })
 
     def record_user(self, content):
+        # A new user message marks the PREVIOUS exchange complete -> ingest it
+        # now (eager), then schedule this turn's single draw for the next
+        # messages() call.
+        self._ingest_completed(len(self._history))
         self._last_user = content
         self._history.append({"role": "user", "content": content})
+        self._needs_draw = True
 
 
 def _msg_text(msg: Dict[str, Any]) -> str:

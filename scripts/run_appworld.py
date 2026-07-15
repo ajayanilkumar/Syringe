@@ -33,7 +33,9 @@ def main():
     ap.add_argument("--split", default="train")
     ap.add_argument("--tasks", type=int, default=3)
     ap.add_argument("--max-steps", type=int, default=20)
-    ap.add_argument("--budget", type=int, default=6000)
+    ap.add_argument("--budget", type=int, default=16000,
+                    help="context budget (tokens). Tool-calling agents need a "
+                         "production-realistic budget; 6000 starved the dose.")
     ap.add_argument("--model", default=None,
                     help="agent model override; default = provider's agent model")
     ap.add_argument("--conditions", default="full_history,syringe")

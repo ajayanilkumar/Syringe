@@ -15,6 +15,12 @@ so recall@k isolates how well each condition recovers the turn's thread:
 Interleaved sessions (group_size source conversations woven round-robin) make
 recent_window actively misleading (neighbors are other topics) — the
 interference regime the paper's thesis lives on.
+
+DRAW POLICY (harness contract, ENGINEERING.md rule 5): every turn is INGESTED
+(memory stays complete), but draws fire only on gold-annotated turns — the
+draw is the measurement here, and drawing on unannotated turns is API spend
+with zero metric value. This is a documented protocol choice, not a
+sequencing bug; the captured sequence legitimately shows I-runs between draws.
 """
 from __future__ import annotations
 
