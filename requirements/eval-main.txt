@@ -1,0 +1,67 @@
+# Main eval venv (.venv, Python 3.13) — everything needed to run:
+#   benchmarks: CoSQL (native + Long), convmem (LoCoMo/LongMemEval), CORAL,
+#               tau-bench v1, and the observability backend
+#   baselines : full_history / sliding & recent window (no deps), LangMem,
+#               ReSum (no extra deps), LlamaIndex Memory, Mem0, Zep/Graphiti,
+#               A-Mem
+# Versions pinned via importlib.metadata from the working research venv
+# (2026-07-16, macOS/arm64, Python 3.13).
+# Install:  pip install -e . -r requirements/eval-main.txt
+#
+# tau2-bench is NOT here — it pins conflicting litellm/fastapi versions and
+# lives in its own venv (requirements/tau2.txt). Same for AppWorld
+# (requirements/appworld.txt, pydantic v1).
+
+# --- core (also pulled in by `pip install -e .`) ---
+numpy==2.4.6
+pydantic==2.13.4
+
+# --- LLM providers + embeddings ---
+openai==2.43.0
+google-genai==2.8.0
+tiktoken==0.13.0
+sentence-transformers==5.5.1      # local bge embeddings (models auto-download)
+
+# --- eval harness utilities ---
+pandas==3.0.3
+python-dotenv==1.2.2
+scipy==1.17.1                     # CORAL's vectorized sparse BM25 index
+rank-bm25==0.2.2                  # hybrid turn-selector shortlist
+
+# --- observability backend (UI needs node/npm separately, see SETUP.md) ---
+fastapi==0.110.3
+uvicorn==0.27.1
+httpx==0.28.1
+
+# --- benchmark: tau-bench v1 (installed from git; no PyPI release) ---
+tau-bench @ git+https://github.com/sierra-research/tau-bench.git
+
+# --- baseline: LangMem (reflection-summary memory) ---
+langmem==0.0.30
+langchain==1.3.9
+langchain-openai==1.3.2           # gpt-* models in LangMem summarizer
+langchain-google-genai==4.2.5     # legacy gemini path
+
+# --- baseline: LlamaIndex Memory (facts + embedded-Chroma vector blocks) ---
+llama-index-core==0.14.22
+llama-index-llms-openai==0.7.9
+llama-index-embeddings-openai==0.6.0
+llama-index-vector-stores-chroma==0.5.5
+llama-index-llms-google-genai==0.9.5        # legacy gemini path
+llama-index-embeddings-google-genai==0.5.1  # legacy gemini path
+chromadb==1.5.9
+
+# --- baseline: Mem0 (fact-extraction store, in-memory Qdrant) ---
+mem0ai==2.0.7
+qdrant-client==1.18.0
+
+# --- baseline: Zep/Graphiti (temporal KG; convmem-only) ---
+graphiti-core==0.29.2
+
+# --- baseline: A-Mem (link-based agentic memory; convmem-only, needs
+#     OPENAI_API_KEY at runtime) ---
+agentic-memory @ git+https://github.com/agiresearch/A-mem.git
+
+# --- dev / tests ---
+pytest==8.4.2
+pytest-asyncio==1.4.0

@@ -27,7 +27,16 @@ pandas = ["pandas>=2.0"]
 tokens = ["tiktoken>=0.5"]
 viz = ["networkx>=3.0"]
 local = ["sentence-transformers>=2.2"]
-eval = ["pandas>=2.0"]
+# Eval-harness utilities (pip-installable subset). The FULL benchmark/baseline
+# stack — including git-sourced packages (tau-bench, A-Mem) and the isolated
+# tau2/appworld venvs — is pinned in requirements/*.txt; see SETUP.md.
+eval = [
+    "pandas>=2.0",
+    "scipy>=1.11",              # CORAL vectorized BM25 index
+    "rank-bm25>=0.2",           # hybrid shortlist
+    "python-dotenv>=1.0",
+    "tiktoken>=0.5",
+]
 # Storage adapters (syringe.storage) — each backend is independently optional.
 postgres = ["asyncpg>=0.29", "pgvector>=0.3"]   # PostgresGraphStore + PgVectorIndex
 redis = ["redis>=5.0"]                             # RedisGraphStore

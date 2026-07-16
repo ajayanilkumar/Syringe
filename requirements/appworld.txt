@@ -1,0 +1,17 @@
+# AppWorld sandbox venv (.venv-appworld) — ISOLATED on purpose: AppWorld
+# requires pydantic v1, which conflicts with Syringe's pydantic v2. This venv
+# ONLY runs the sandbox server; the agent/eval code runs in the main venv and
+# talks to it over REST (see syringe/eval/appworld/client.py).
+#
+# Setup (from the repo root):
+#   python3 -m venv .venv-appworld
+#   .venv-appworld/bin/pip install -r requirements/appworld.txt
+#   .venv-appworld/bin/appworld install
+#   .venv-appworld/bin/appworld download data      # ~180MB into data/
+#
+# Start the sandbox (must be running before any AppWorld eval):
+#   .venv-appworld/bin/appworld serve environment --port 8123
+#
+# Version pinned from the working venv (2026-07-16).
+
+appworld==0.1.3.post1

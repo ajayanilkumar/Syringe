@@ -1,0 +1,18 @@
+# tau2-bench venv (.venv-tau2, Python 3.13) — ISOLATED on purpose:
+# tau2 pins litellm/fastapi/starlette versions that conflict with the main
+# venv (litellm downgrade + fastapi major bump). Do NOT install this into
+# the main venv.
+#
+# Setup (from the repo root):
+#   uv venv .venv-tau2 --python 3.13
+#   uv pip install --python .venv-tau2/bin/python -e . -r requirements/tau2.txt
+#   git clone --depth 1 https://github.com/sierra-research/tau2-bench data/tau2-bench
+#   export TAU2_DATA_DIR=$PWD/data/tau2-bench/data
+#
+# Versions pinned from the working venv (2026-07-16).
+
+tau2 @ git+https://github.com/sierra-research/tau2-bench.git
+audioop-lts==0.2.2       # tau2's voice module imports audioop, removed in py3.13
+openai==2.45.0
+python-dotenv==1.0.1
+pytest==9.1.1            # run syringe/tests/test_tau2_agent.py in THIS venv

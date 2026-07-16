@@ -253,6 +253,12 @@ SYRINGE_LIVE_TESTS=1 .venv/bin/python -m pytest -q   # exercises live Gemini cal
 
 ## Evaluation harnesses
 
+> **Setting this up on a fresh machine?** [SETUP.md](SETUP.md) is the
+> collaborator guide: pinned requirements per venv
+> (`requirements/eval-main.txt`, `requirements/tau2.txt`,
+> `requirements/appworld.txt`), per-benchmark data downloads, API-key needs,
+> smoke commands with measured costs, and the known traps.
+
 `syringe/eval/` holds checkpointed, resumable benchmark runners comparing
 Syringe against baselines (full-context, sliding-window, recent-history,
 mem0, LangMem, LlamaIndex, Zep, A-Mem, ReSum) across six benchmarks:
