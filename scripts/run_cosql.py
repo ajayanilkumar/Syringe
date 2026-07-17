@@ -36,6 +36,14 @@ def main():
     ap.add_argument("--split", default="dev")
     ap.add_argument("--tasks", type=int, default=10)
     ap.add_argument("--budget", type=int, default=3000)
+    ap.add_argument("--completeness-ratio", type=float, default=0.15,
+                    help="completeness back-fill trigger: fires when the "
+                         "assembled dose is under this fraction of --budget. "
+                         "CoSQL turns are short (SQL + short rows), so the "
+                         "default 0.5 almost always evaluates true and the "
+                         "back-fill pass re-adds turns the precision reranker "
+                         "just trimmed, defeating it on every draw. 0.15 "
+                         "only fires when the dose is genuinely thin.")
     ap.add_argument("--model", default=None,
                     help="agent model override; default = provider's agent model")
     ap.add_argument("--provider", default="openai",
@@ -69,7 +77,8 @@ def main():
     from syringe.core.config import apply_env_ablation
     cfg = apply_env_ablation(
         SyringeConfig(context_budget=args.budget, generate_summaries=True,
-                      cluster_threshold=0.5, rerank=True))
+                      cluster_threshold=0.5, rerank=True,
+                      completeness_trigger_ratio=args.completeness_ratio))
     label = f"cosql {args.mode} · {args.provider}" if args.observe else None
     from syringe.eval.cosql.agent import (LangMemCoSQLContext,
                                           LlamaIndexCoSQLContext,

@@ -37,6 +37,14 @@ def main():
     ap.add_argument("--budget", type=int, default=16000,
                     help="context budget (tokens). Tool-calling agents need a "
                          "production-realistic budget; 4000 starved the dose.")
+    ap.add_argument("--recent-budget", type=int, default=1500,
+                    help="verbatim recent-window budget (tokens). tau2 "
+                         "telecom turns run ~100-150 tokens each; the "
+                         "agent's 0.7*context_budget default (~11k) covers "
+                         "an entire short conversation and makes the dose "
+                         "empty on every draw. A window sized to a few "
+                         "turns (not the whole benchmark) is what actually "
+                         "exercises retrieval.")
     ap.add_argument("--agent-model", default="gpt-5.4-mini")
     ap.add_argument("--user-model", default="gpt-5.4-mini")
     ap.add_argument("--conditions", default="syringe_agent",
@@ -68,6 +76,7 @@ def main():
     register_syringe_agent(
         embedding_model=OpenAIEmbeddingModel(), config=cfg,
         summary_llm=summary_llm, reasoning_llm=reasoning_llm,
+        recent_token_budget=args.recent_budget,
         observe_label=f"tau2 · {args.domain}")
 
     tasks = registry.get_tasks_loader(args.domain)()[: args.tasks]
