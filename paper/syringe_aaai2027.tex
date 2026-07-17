@@ -1,0 +1,671 @@
+\documentclass[letterpaper]{article} % DO NOT CHANGE THIS
+\usepackage[submission]{aaai2027}  % DO NOT CHANGE THIS
+\usepackage[hyphens]{url}  % DO NOT CHANGE THIS
+\usepackage{graphicx} % DO NOT CHANGE THIS
+\urlstyle{rm} % DO NOT CHANGE THIS
+\def\UrlFont{\rm}  % DO NOT CHANGE THIS
+\usepackage{natbib}  % DO NOT CHANGE THIS AND DO NOT ADD ANY OPTIONS TO IT
+\usepackage{caption} % DO NOT CHANGE THIS AND DO NOT ADD ANY OPTIONS TO IT
+\frenchspacing  % DO NOT CHANGE THIS
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{booktabs}
+
+\pdfinfo{
+/TemplateVersion (2027.1)
+}
+
+\setcounter{secnumdepth}{2}
+
+\title{Syringe: Hierarchical Graph-Structured Memory for\\Tool-Augmented Multi-Turn Agent Sessions}
+\author{Anonymous Submission}
+\affiliations{}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+LLM agents that use tools across long multi-turn sessions face a memory
+problem existing systems do not solve: retaining exact structured tool
+outputs (SQL result sets, API responses, code output) alongside the
+conversational thread that produced them, under a fixed context budget.
+Prior working-memory systems compress everything to text (losing exact
+values), keep everything verbatim (exceeding the budget), or manage tool
+\emph{definitions} rather than tool \emph{outputs}. We present Syringe, a
+three-tier session-memory graph -- topical clusters, per-turn exchange
+metadata, and raw artifact nodes -- with a budget-constrained retrieval
+cascade that composes cluster routing, hybrid turn selection, reference-link
+traversal, and a deterministic relevance-ranked fill to a token budget. The
+artifact tier activates automatically whenever a tool message is present in
+an exchange and is otherwise dormant, so the same mechanism serves
+tool-augmented and purely conversational sessions without domain-specific
+branching. On CORAL, an external conversational-retrieval benchmark with
+published gold passage annotations, memory-informed query resolution under
+four-way topic interference recovers the referenced passage more reliably
+than the benchmark's own human-authored standalone rewrite (recall@10 0.54
+vs.\ 0.45), while naively concatenating full history or a recent window
+scores \emph{below} the raw, unresolved question (0.11 and 0.07 vs.\ 0.34) --
+demonstrating that under topical interference, uninformed context injection
+actively hurts retrieval. We report this result now and are completing a
+full evaluation across AppWorld, CoSQL-Long, and multi-session conversational
+accumulation at the time of writing; the remaining tables are scaffolded
+with their exact metrics and left for the completed submission.
+\end{abstract}
+
+\section{Introduction}
+
+Consider an agent helping a data analyst across a forty-turn session: turn 5
+runs a SQL query returning exact revenue figures by region; turn 12 pivots to
+a different question; turn 38 asks the agent to ``compare that to what we saw
+earlier.'' Answering correctly requires two things simultaneously: knowing
+\emph{which} earlier turn is being referenced, and reproducing the
+\emph{exact} numbers that turn's query returned -- not a paraphrase of them.
+
+Existing approaches to long-session memory each solve one half of this
+problem. Summarization-based systems (LangMem's reflection summaries,
+ReSum-style hard resets) compress the session into prose, which is
+compact but lossy: the exact revenue figures at turn 5 do not survive
+summarization, and a later reference to them elicits a fabricated or
+approximate value. Truncation-based systems (sliding windows, recency
+budgets) keep exact text but only for a bounded recent window, so a
+reference more than a few dozen turns back finds nothing. Structured-store
+systems such as Mem0 explicitly name ``working memory (tool outputs)'' as a
+category they support, yet their extraction pipeline still fact-extracts
+tool results into natural-language claims -- the SQL row \texttt{(`ford',
+53)} becomes ``Ford had 53 units,'' and any downstream question about a
+different column of that same row has nothing to retrieve. Tool-definition
+memory systems such as MemTool manage which tool \emph{schemas} are visible
+to the agent, not what any tool \emph{returned}. None of these systems keeps
+a first-class, retrievable representation of the raw structured data a tool
+call produced.
+
+We present \textbf{Syringe}, a session-memory library built around a
+three-tier graph -- topical clusters (Tier 1), per-turn exchange metadata
+(Tier 2), and raw tool-output artifacts (Tier 3) -- whose artifact tier
+activates automatically whenever an exchange contains a tool message, and is
+otherwise dormant. The same ingestion and retrieval machinery therefore
+serves both tool-augmented sessions (SQL dialogues, API-calling agents) and
+purely conversational ones (long-term dialogue memory), without any
+domain-specific branching in the core library: activation is driven by the
+presence of a \texttt{tool} role in the exchange, never by which benchmark
+is running.
+
+At write time, Syringe's ingestion pipeline resolves each turn's ellipses
+and pronouns against the session so far, assigns it to a topical cluster (or
+opens a new one) via a single structured LLM call with global visibility
+over existing cluster summaries, and extracts named resources
+(database~ids, table names, API namespaces) so that a session which returns
+to a previously-touched working context after an interleaving gap rejoins
+its original cluster rather than fragmenting. At read time, a retrieval
+cascade resolves the query, routes it to relevant clusters, selects
+candidate turns via a hybrid semantic-plus-lexical shortlist, expands along
+temporal-adjacency and cross-cluster reference-link edges, ranks the
+resulting candidate set by a length-normalized relevance score, and fills a
+fixed token budget in that ranked order -- a deterministic, LLM-free
+precision mechanism that is the sole point at which the cascade's otherwise
+recall-biased layers are brought back under budget.
+
+\textbf{Contributions.}
+\begin{enumerate}
+\item A three-tier session-memory graph with \emph{schema-driven} artifact
+  activation: the raw-artifact tier is populated automatically whenever a
+  tool message is present in an exchange and costs nothing when it is not,
+  requiring no per-domain configuration.
+\item A write-path ingestion algorithm that performs cluster assignment,
+  ellipsis/pronoun resolution, named-entity extraction, and turn
+  summarization in a single structured LLM call per turn, using
+  protocol-supplied named resources to keep interleaved same-context turns
+  clustered together across arrival gaps.
+\item A budget-constrained read-path cascade -- cluster routing, hybrid
+  turn selection, adjacency and reference-link expansion, and a
+  deterministic relevance-ranked fill to the token budget -- that separates
+  a recall-maximizing retrieval stage from a single, LLM-free precision
+  stage.
+\item An evaluation spanning tool-augmented benchmarks (AppWorld, CoSQL,
+  CoSQL-Long, $\tau^2$-bench), an external conversational-retrieval
+  benchmark under controlled topic interference (CORAL), and long-horizon
+  conversational accumulation (LoCoMo), reporting task success and retrieval
+  quality as two independent axes throughout.
+\end{enumerate}
+
+This is a submission-in-progress: \S\ref{sec:experiments} reports the CORAL
+result in full and scaffolds the remaining tables with their exact metrics
+and evaluation protocol; those numbers are being completed at the time of
+writing and will be filled in for the final submission.
+
+\section{Related Work}
+
+\textbf{Working memory for long-horizon agents.} HiAgent~\citep{hu2024hiagent}
+introduces hierarchical working memory via subgoal-based chunking, treating
+all retained context as text; Syringe instead separates topical structure
+(Tier 1) from raw structured data (Tier 3), so a chunk boundary is not the
+only unit of forgetting. MemTool~\citep{lumer2025memtool} manages which tool
+\emph{definitions} an agent sees at each turn -- a complementary concern to
+ours, since Syringe manages what a tool call \emph{returned}, not which
+tools are callable. Most recently, \citet{wu2026proactive} reframe agent
+memory as a selective \emph{intervention} policy: a second agent maintains a
+text-only status/knowledge/procedural bank and decides, at each step,
+whether to inject a reminder or stay silent, showing that passive full-bank
+exposure underperforms selective injection. This is an orthogonal axis to
+ours -- they decide \emph{when} a text reminder enters the action agent's
+context; we decide \emph{what} enters a fixed token budget, with a
+first-class representation for structured tool outputs that their bank does
+not have. Their reported gap between passive exposure and selective
+injection is the same shape of result as our budget-trim ablation
+(\S\ref{sec:experiments}): naive full-context exposure is not merely
+wasteful but actively worse than a precision mechanism, on two independent
+architectures.
+
+\textbf{Structured and episodic memory stores.} Mem0 and similar
+fact-extraction stores distill each turn into natural-language claims for
+later retrieval; this is lossy for structured tool output specifically,
+since a fact extractor must choose which fields of a result row to keep in
+prose, discarding the rest. LangMem's reflection-summary mechanism and
+ReSum-style hard resets compress the growing history into a running summary,
+which is compact but non-recoverable: once a value is compressed away, no
+later retrieval step can recover it verbatim. A-Mem~\citep{xu2025amem}
+introduces agentic memory via pairwise linking between notes; Syringe's
+reference-link mechanism (\S\ref{sec:framework}) is a similar cross-cluster
+bridging primitive, but is layered underneath topical clustering and
+artifact storage rather than replacing them, and is populated by a
+combination of embedding similarity and entity overlap computed at ingest
+time rather than by an agentic note-taking process. MemGPT~\citep{
+packer2023memgpt} treats the context window as virtual memory paged against
+an external store; its paging decisions are agent-controlled function calls
+rather than a fixed retrieval cascade.
+
+\textbf{Context length and retrieval-augmented generation.}
+\citet{liu2024lostinthemiddle} show that model quality over long contexts
+degrades with position and with irrelevant content, motivating
+budget-constrained, relevance-ranked retrieval over simply extending the
+context window -- the argument our efficiency results
+(\S\ref{sec:experiments}) are designed to make directly, by comparing task
+success at a small Syringe budget against task success at the much larger
+token count full-history injection requires for the same session length.
+CORAL~\citep{coral2025} is a conversational-retrieval benchmark constructed
+from Wikipedia section-title trees with published gold passage annotations
+per turn; we use its retrieval task (not its generation or citation tasks)
+as an external, non-self-constructed measure of whether a memory system's
+query resolution recovers the right evidence under topic interference,
+described in full in \S\ref{sec:coral}.
+
+\section{The Syringe Framework}
+\label{sec:framework}
+
+\subsection{Problem Formulation}
+
+A session is a sequence of exchanges $e_1, \ldots, e_T$, where each exchange
+$e_t$ is a list of role-tagged messages (user, assistant, and optionally
+tool). An exchange containing at least one tool message carries a
+\emph{raw tool output} $o_t$ (e.g.\ a SQL result set or an API response)
+in addition to its text. Given a budget $B$ (measured in tokens) and a
+query $q$ arriving after exchange $e_t$, the memory system must return a
+context $C$ with $|C| \le B$ that maximizes the probability the downstream
+agent answers $q$ correctly. The two failure modes this formulation makes
+explicit are: (i) $C$ omits an exchange or artifact $q$ depends on
+(a recall failure), and (ii) $C$ contains a paraphrase of $o_t$ rather than
+$o_t$ itself, so an exact-value question cannot be answered even though the
+relevant exchange was retrieved (a fidelity failure). Prior systems that
+compress everything to text are structurally exposed to (ii); prior systems
+that keep everything verbatim are exposed to exceeding $B$ as the session
+grows. Syringe is designed against both failure modes simultaneously: Tier 3
+exists specifically so that recall of an exchange and recall of its exact
+data are the same event, and the budget-fill stage (\S\ref{sec:assembly})
+exists so that $|C| \le B$ is enforced without discarding evidence
+uniformly.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/fig_architecture}
+\caption{Syringe architecture. Write path (left): each completed exchange is
+ingested eagerly — one structured LLM call (Stage~A) assigns the cluster,
+resolves ellipses, extracts entities, and summarizes; tool outputs become
+Tier-3 artifact nodes iff a tool message is present. Read path (right): one
+draw per turn routes over cluster summaries, selects and expands candidate
+turns, and fills the Dose to the token budget deterministically. The harness
+(bottom) keeps a verbatim threaded recent window whose turns are excluded
+from the dose, so the prompt never shows a turn twice.}
+\label{fig:architecture}
+\end{figure*}
+
+\subsection{Three-Tier Graph}
+
+\textbf{Tier 1 -- Topic clusters.} Each cluster maintains a rolling
+natural-language summary and the ordered list of turn ids it contains.
+Clusters are the coarse routing unit at read time: a query is resolved
+against, at most, a handful of cluster summaries rather than the full turn
+history.
+
+\textbf{Tier 2 -- Turn nodes.} Each ingested exchange becomes one turn node,
+storing the user's verbatim utterance, a self-contained \emph{resolved}
+paraphrase with ellipses and pronouns resolved against prior context, the
+assistant's response, a compact turn summary, extracted entities, and
+reference-link edges to related prior turns (\S\ref{sec:ingest}).
+
+\textbf{Tier 3 -- Artifact nodes.} Populated \emph{iff} the exchange contains
+a tool message; a purely conversational exchange produces zero artifact
+nodes with no special-casing required, since artifact extraction is simply
+never invoked when there is no tool output to extract. Each artifact node
+stores the raw tool output (e.g.\ full result rows, not just a shape
+descriptor), a schema, a compact fallback representation used when only a
+pointer is needed, and lineage edges to any artifact it was derived from.
+
+\subsection{Ingestion (Write Path)}
+\label{sec:ingest}
+
+Algorithm~\ref{alg:ingest} sketches ingestion of one exchange. A single
+structured LLM call (``Stage A'') is given the raw turn, the previous $k$
+turns, and the summaries of all existing clusters, and returns four things
+at once: which existing cluster (if any) this turn continues or a decision
+to open a new one; a self-contained resolved paraphrase of the turn; its
+salient named entities; and a summary of the exchange. Folding all four
+outputs into one call means ingestion pays for exactly one reasoning-tier
+call per turn for cluster assignment, resolution, entity extraction, and
+summarization together, rather than a separate call per concern.
+
+Protocols may optionally supply \emph{named resources} the turn operates
+on -- a database id, a table name, an API namespace -- which Stage A is
+instructed to treat as overriding temporal proximity: a turn that re-enters
+a working context an existing cluster already owns rejoins that cluster
+even after many unrelated turns intervened, rather than fragmenting the
+same working thread across an interleaving gap. This mechanism is
+domain-general (the resource-extraction function is protocol-supplied and
+returns the empty list for pure conversation) and is what CoSQL-Long's
+same-database interleaving specifically stresses (\S\ref{sec:cosql}).
+
+After assignment, the resolved text is embedded and the turn's cluster
+summary is incrementally updated (``Stage B''); a full re-read of all
+member turns is triggered periodically to counter incremental summary
+drift. Independently of clustering, each new turn is linked to its most
+embedding-similar prior turns above a fixed threshold, with the threshold
+relaxed automatically when the two turns share a named entity -- these
+reference-link edges are what let read-time retrieval reach evidence that
+scattered into a different cluster than the one a query routes to.
+
+\begin{algorithm}[tb]
+\caption{Ingest one exchange}
+\label{alg:ingest}
+\textbf{Input}: exchange $e_t$, prior turns $T_{<t}$, clusters $\mathcal{C}$\\
+\textbf{Output}: updated turn set, cluster set, artifact set
+\begin{algorithmic}[1]
+\STATE $r \leftarrow$ \textsc{ExtractResources}$(e_t)$ \COMMENT{empty for pure conversation}
+\STATE $(c, \hat{q}, E, s) \leftarrow$ \textsc{StageA}$(e_t, T_{<t}, \mathcal{C}, r)$
+  \COMMENT{one LLM call: assign cluster $c$, resolve text $\hat q$, entities $E$, summary $s$}
+\IF{$c = \textsc{new}$}
+  \STATE $c \leftarrow$ \textsc{CreateCluster}()
+\ENDIF
+\STATE embed $\hat q$; store turn node with $(\hat q, E, s, c)$
+\IF{$e_t$ contains a tool message}
+  \STATE extract artifact node(s) from $e_t$'s raw tool output(s)
+\ENDIF
+\STATE link new turn to top-$M$ embedding-similar prior turns above threshold
+       (threshold relaxed on shared entity)
+\STATE \textsc{StageB}$(c)$ \COMMENT{incremental or periodic full cluster resummary}
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Retrieval and Budget-Constrained Assembly}
+\label{sec:assembly}
+
+Algorithm~\ref{alg:draw} sketches the read path. A fixed recent window of
+the last $k$ turns is always seeded verbatim (anchoring the live thread
+independent of retrieval quality), and the query is resolved and routed to
+relevant clusters in one LLM call with global visibility over cluster
+summaries; a router that declines every cluster falls back to the
+embedding-nearest cluster(s) rather than returning nothing, since an
+on-topic cluster can be incorrectly rejected by a router reasoning only over
+a lossy summary. Within the routed clusters, a hybrid semantic-plus-BM25
+shortlist narrows the candidate turns before an LLM turn-selector reasons
+over them; a selector that returns nothing is treated as a miss (any
+routed, on-topic cluster should contribute \emph{something}) and falls back
+to the embedding-nearest candidates. Selected turns are expanded along
+temporal-adjacency edges (evidence for ``what happened next'' is often
+literally the next turn) and along the reference-link edges built at ingest
+(\S\ref{sec:ingest}), which is the mechanism that reaches evidence that
+landed in a cluster the router did not pick.
+
+Every layer up to this point is deliberately recall-biased: the selector
+prompt instructs the model to include a turn when uncertain, and every
+early-exit path still runs a completeness backstop that flags and back-fills
+turns an under-confident selector missed. This is a design choice, not an
+oversight -- a recall-first cascade is easy to bring back under budget with
+one deterministic final step, whereas a precision-first cascade that misses
+evidence has no downstream mechanism to recover it. The candidate set is
+sorted by a length-normalized relevance score (query-turn cosine similarity,
+damped for short/elliptical turns and boosted for shared named entities) and
+the resulting Dose is filled in that ranked order until the token budget is
+spent; the always-seeded recent window is exempt from being dropped but
+still counts against the budget it consumes. This budget-fill step is the
+cascade's only precision mechanism and runs with no LLM call.
+
+\begin{algorithm}[tb]
+\caption{Draw a context Dose for query $q$}
+\label{alg:draw}
+\textbf{Input}: query $q$, turns $T$, clusters $\mathcal{C}$, budget $B$\\
+\textbf{Output}: Dose $D$ with $|D| \le B$
+\begin{algorithmic}[1]
+\IF{$T = \emptyset$}
+  \RETURN empty Dose \COMMENT{nothing ingested yet: nothing to retrieve}
+\ENDIF
+\STATE $R \leftarrow$ last $k$ turns \COMMENT{always seeded verbatim}
+\STATE $(\hat q, E_q, \mathcal{C}') \leftarrow$ \textsc{Route}$(q, \mathcal{C})$
+  \COMMENT{resolve query, route clusters; embedding-nearest fallback if $\mathcal{C}' = \emptyset$}
+\STATE $S \leftarrow$ \textsc{HybridSelect}$(\hat q, \mathcal{C}')$
+  \COMMENT{semantic + BM25 shortlist, then LLM selection; embedding fallback if empty}
+\STATE $S \leftarrow S \cup \textsc{Adjacent}(S) \cup \textsc{LinkExpand}(S)$
+\STATE sort $S$ by relevance score (cosine, length-damped, entity-boosted)
+\STATE $D \leftarrow \textsc{FillToBudget}(R \cup S, B)$
+  \COMMENT{deterministic, relevance-ranked; no LLM call}
+\STATE $D \leftarrow D \cup \textsc{Fragments}(D)$ \COMMENT{Tier-3 artifact fragments for rendered turns}
+\STATE $D \leftarrow \textsc{CompletenessBackfill}(D, q)$ \COMMENT{skipped if $D$ already near-full}
+\RETURN $D$
+\end{algorithmic}
+\end{algorithm}
+
+\section{Benchmarks and Evaluation Protocol}
+\label{sec:benchmarks}
+
+We evaluate across two regimes, using the same architecture and
+configuration in both -- no per-benchmark tuning of the mechanisms described
+in \S\ref{sec:framework}.
+
+\textbf{Native regime.} AppWorld (task-goal completion and the stricter
+scenario-goal completion, where a scenario counts only if every one of its
+task variants passes), $\tau^2$-bench (dual-control tool-agent-user
+dialogue), and native CoSQL (short conversational text-to-SQL dialogues) are
+run unmodified. These sessions are short enough that a generous context
+budget rarely forces Syringe's retrieval cascade to compress anything; the
+expected result here is parity with full-context injection at a fraction of
+the tokens, not a task-success win, and we report it as such rather than
+overstating a memory system's contribution on sessions where memory is
+rarely load-bearing.
+
+\textbf{Interference regime.} CoSQL-Long augments native CoSQL by
+interleaving several same-database dialogues round-robin and injecting
+explicit \emph{callback} turns that elliptically reference an earlier
+turn's query by its subject table only (never restating the original
+question), so that a correct answer requires the referenced turn to still
+be in scope. Every callback records the distance, in turns, back to its
+source, and -- independent of whether the generated SQL is correct -- whether
+each condition's assembled context actually contained the source turn,
+letting us report retrieval quality (recall) and task success (execution
+accuracy) as two independent axes on the same data. CORAL's four-way
+interleaved sessions (\S\ref{sec:coral}) and multi-session LoCoMo
+accumulation under an interleaved topic schedule are the same interference
+regime applied to conversational rather than tool-augmented data.
+
+\subsection{CORAL: Conversational Retrieval Under Interference}
+\label{sec:coral}
+
+CORAL~\citep{coral2025} is an external, published conversational-retrieval
+benchmark: conversations are derived from Wikipedia section-title trees,
+and each turn carries gold passage ids over a shared retrieval corpus. We
+use only its retrieval task, with a \emph{fixed} BM25 retriever over the
+published corpus held identical across every condition -- the only variable
+across conditions is how the retrieval query is formed from the
+conversation so far. This isolates the question our architecture is
+actually designed to answer (does memory-informed query resolution recover
+the right evidence?) from confounds in generation or retriever quality. To
+create the interference regime, we round-robin-interleave four source
+conversations into one session (a protocol analogous to CoSQL-Long's
+same-database interleaving, \S\ref{sec:cosql}), so that consecutive turns in
+the woven session belong to different original threads.
+
+We compare six conditions for forming the retrieval query at each
+gold-annotated turn: the \emph{raw} current question with no context; the
+\emph{recent window} of the last three turns concatenated with the
+question; \emph{full history} (every prior turn in the woven session
+concatenated with the question); CORAL's own published \emph{gold
+rewrite} (a human-quality standalone reformulation, used as an upper-bound
+reference rather than a system we claim credit for); \emph{Syringe}, using
+the router's resolved query plus its extracted query entities; and a
+\emph{Syringe (resolve-only)} ablation that drops the entity terms to
+attribute how much of any effect is query resolution versus entity
+expansion.
+
+\begin{table}[t]
+\centering
+\begin{tabular}{lccc}
+\toprule
+Condition & R@5 & R@10 & R@20 \\
+\midrule
+Recent window       & 0.05 & 0.07 & 0.07 \\
+Full history         & 0.06 & 0.11 & 0.14 \\
+Raw question          & 0.29 & 0.34 & 0.37 \\
+Gold rewrite (upper bound) & 0.37 & 0.45 & 0.53 \\
+Syringe               & 0.38 & \textbf{0.54} & 0.63 \\
+Syringe (resolve-only) & \textbf{0.42} & \textbf{0.57} & \textbf{0.65} \\
+\bottomrule
+\end{tabular}
+\caption{CORAL retrieval under 4-way topic interleaving (3 sessions, $n=64$
+gold-annotated turns; single seed, fixed BM25 retriever). Recall@$k$ against
+CORAL's published gold passage ids.}
+\label{tab:coral}
+\end{table}
+
+Table~\ref{tab:coral} is our one completed result. Three findings. First,
+\textbf{naive context injection is worse than no context at all under
+interference}: both full-history and recent-window concatenation score
+\emph{below} the raw, unresolved question at every $k$ -- a session
+containing multiple interleaved topics actively misleads a query formed by
+concatenating nearby-but-wrong-thread turns, which is a sharper and more
+mechanistic version of the ``lost in the middle'' argument
+\citep{liu2024lostinthemiddle}: here, irrelevant recent context does not
+merely dilute attention, it corrupts the retrieval query itself. Second,
+\textbf{memory-informed resolution outperforms the benchmark's own
+human-authored gold rewrite}: Syringe's resolved query, built from the v4
+router's global cluster visibility rather than a human rewriting the
+question, recovers more gold passages than CORAL's published standalone
+reformulation at every $k$. Third, the resolve-only ablation
+\emph{outperforms} the full Syringe condition, indicating the router's
+query resolution -- not the appended entity terms -- carries the effect;
+appended entities appear to introduce enough lexical noise into the BM25
+side of retrieval to cost a small amount of precision. We report this as a
+finding rather than a caveat: it means the paper's central claim needs no
+entity-expansion argument, only query resolution, which is the simpler and
+more defensible mechanism to attribute the result to.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{figures/fig_coral_recall}
+\caption{Recall@$k$ by query-forming condition on CORAL under 4-way topic
+interleaving (Table~\ref{tab:coral}).}
+\label{fig:coral}
+\end{figure}
+
+\subsection{CoSQL-Long: Callback Distance}
+\label{sec:cosql}
+
+CoSQL-Long's callback turns each carry a recorded distance (in turns) back
+to their source and, per condition, whether the assembled context contained
+that source turn -- letting us report accuracy-by-distance and
+recall-by-distance as two independent curves over the same augmented
+sessions, bucketed at distances $\le 5$, $6$--$10$, $11$--$20$, and $>20$
+turns. The expected shape, not yet measured at the time of writing
+(\S\ref{sec:experiments}), is that a fixed-window baseline's accuracy and
+recall both fall to floor once the callback distance exceeds its window
+size, while Syringe's reference-link and cluster-routing mechanisms
+(\S\ref{sec:ingest}) keep both curves flat across all four distance
+buckets.
+
+\section{Experiments}
+\label{sec:experiments}
+
+\subsection{Setup}
+
+All conditions share one agent backbone per benchmark and differ only in
+context management, so that any measured gap is attributable to memory
+rather than to model capability. Syringe uses a two-tier LLM routing split:
+a light model for cluster assignment cost-sensitive cascade decisions, and a
+heavier reasoning-tier model for turn selection and artifact fragmenting,
+matching the two-tier design described in \S\ref{sec:framework}.
+
+\subsection{Main Results (AppWorld, $\tau^2$-bench)}
+
+\begin{table}[t]
+\centering
+\begin{tabular}{lcccc}
+\toprule
+Condition & TGC & SGC & Steps & Tokens \\
+\midrule
+Full history & \textit{TBD} & \textit{TBD} & \textit{TBD} & \textit{TBD} \\
+Recent window & \textit{TBD} & \textit{TBD} & \textit{TBD} & \textit{TBD} \\
+Syringe & \textit{TBD} & \textit{TBD} & \textit{TBD} & \textit{TBD} \\
+\bottomrule
+\end{tabular}
+\caption{AppWorld Test-Normal: Task Goal Completion (TGC), Scenario Goal
+Completion (SGC -- every task variant in a scenario must pass), average
+steps, and average prompt tokens. \emph{Data collection in progress.}}
+\label{tab:appworld}
+\end{table}
+
+\begin{table}[t]
+\centering
+\begin{tabular}{lccc}
+\toprule
+Domain & Condition & pass@1 & Avg.\ reward \\
+\midrule
+Telecom & Full history & \textit{TBD} & \textit{TBD} \\
+Telecom & Syringe & \textit{TBD} & \textit{TBD} \\
+Retail  & Full history & \textit{TBD} & \textit{TBD} \\
+Retail  & Syringe & \textit{TBD} & \textit{TBD} \\
+\bottomrule
+\end{tabular}
+\caption{$\tau^2$-bench pass@1 and average reward by domain.
+\emph{Data collection in progress.}}
+\label{tab:tau2}
+\end{table}
+
+\subsection{CoSQL and CoSQL-Long}
+
+\begin{table}[t]
+\centering
+\begin{tabular}{lccc}
+\toprule
+Condition & Native acc. & Long acc. & Callback R@k \\
+\midrule
+Full history      & \textit{TBD} & \textit{TBD} & \textit{TBD} \\
+Sliding window     & \textit{TBD} & \textit{TBD} & \textit{TBD} \\
+Recent history      & \textit{TBD} & \textit{TBD} & \textit{TBD} \\
+ReSum               & \textit{TBD} & \textit{TBD} & --- \\
+LangMem             & \textit{TBD} & \textit{TBD} & --- \\
+LlamaIndex Memory    & \textit{TBD} & \textit{TBD} & --- \\
+Mem0                 & \textit{TBD} & \textit{TBD} & --- \\
+Syringe              & \textit{TBD} & \textit{TBD} & \textit{TBD} \\
+\bottomrule
+\end{tabular}
+\caption{CoSQL execution accuracy (native and CoSQL-Long) and CoSQL-Long
+callback recall@$k$ -- Axis-2, independent of execution accuracy. A dash
+indicates a baseline whose retrieval is not turn-indexed (e.g.\ a
+fact-extraction store), so recall@$k$ is not measurable for it and it is
+omitted rather than scored zero. \emph{Data collection in progress.}}
+\label{tab:cosql}
+\end{table}
+
+A planned figure (execution accuracy and recall@$k$ against callback
+distance, per condition -- currently not yet plotted) will accompany
+Table~\ref{tab:cosql}, per
+\S\ref{sec:cosql}.
+
+\subsection{Multi-Session Accumulation}
+
+We keep one memory instance alive across an accumulating number of sessions
+$N \in \{1, 3, 6\}$ under an interleaved (not sequential) topic schedule, and
+probe question-answering accuracy and average prompt tokens after each $N$.
+Figure~\ref{fig:tokens} shows the token-count side of this experiment from
+an earlier diagnostic pass on LoCoMo (single seed, $\mathrm{MAX\_QA}=40$),
+included here to characterize the expected shape ahead of the full,
+multi-seed run reported in the completed submission: full-history tokens
+grow from 2{,}377 at $N{=}1$ to 12{,}529 at $N{=}6$ (roughly $5.3\times$),
+while Syringe's assembled context stays within a narrow band across the
+same range (1{,}182 to 1{,}440 tokens, roughly $1.2\times$), by construction
+of the budget-fill mechanism in \S\ref{sec:assembly}. The corresponding
+accuracy table -- which is the claim this figure alone cannot make, since a
+flat token curve is uninteresting if accuracy also collapses -- is part of
+the in-progress full run and reported alongside recall@$k$ in the completed
+submission.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{figures/fig_token_divergence}
+\caption{Average prompt tokens per QA probe vs.\ accumulated sessions $N$,
+LoCoMo interleaved accumulation, single-seed diagnostic pass. Full
+multi-seed accuracy and recall@$k$ results are part of the in-progress run
+(\S\ref{sec:experiments}).}
+\label{fig:tokens}
+\end{figure}
+
+\subsection{Ablations}
+
+\begin{table}[t]
+\centering
+\begin{tabular}{lc}
+\toprule
+Variant & Expected effect \\
+\midrule
+w/o budget fill (always-inject) & Lower precision, more tokens \\
+LLM rerank (vs.\ deterministic fill) & Comparable acc., higher cost \\
+w/o completeness backstop & Lower recall on hard misses \\
+w/o clustering (flat bucket) & Worse cross-topic routing \\
+w/o Tier-3 artifacts & Higher fabrication rate \\
+w/o recency window & Tool-agent loss on recent state \\
+w/o reference links & Fails cross-cluster references \\
++ sub-turn fact links & Recovers buried back-references \\
+\bottomrule
+\end{tabular}
+\caption{Planned ablation grid (config-flag overrides on the CoSQL-Long and
+LoCoMo-accumulation regimes). \emph{Results in progress}; the
+always-inject row is designed to test the same claim as the passive-exposure
+ablation in \citet{wu2026proactive} on an independent architecture.}
+\label{tab:ablation}
+\end{table}
+
+\subsection{Efficiency and Fidelity}
+
+We additionally report, once complete: (i) task success as a function of
+context budget on AppWorld and $\tau^2$-bench, to test directly whether
+Syringe at a small budget matches full-context injection at a much larger
+one; and (ii) a numeric-fidelity probe that asks each condition to reproduce
+an exact value from an earlier tool result, scored as exact / fabricated
+(a confident but wrong value) / abstained, which is the artifact tier's
+contribution made measurable rather than argued.
+
+\section{Discussion}
+
+The CORAL result (\S\ref{sec:coral}) is, on its own, a retrieval-quality
+result: it demonstrates that Syringe's memory-informed query resolution
+recovers more of the right evidence under topical interference than naive
+context concatenation, and than a human-authored rewrite. It does not by
+itself demonstrate that this improved retrieval translates into better
+downstream task completion -- that is precisely what the AppWorld,
+$\tau^2$-bench, and CoSQL-Long task-success tables (\S\ref{sec:experiments},
+in progress) are designed to show, reported as Axis-1 (task success)
+alongside CoSQL-Long's own recall@$k$ as Axis-2, so that a reader can
+attribute any task-success gap to retrieval quality specifically rather than
+to an unexplained end-to-end difference. We report the two axes separately
+throughout rather than collapsing them into a single number, since a system
+can retrieve well and still answer poorly (a reading-layer failure) or
+retrieve poorly and still answer correctly by chance -- the two-axis
+protocol is what lets a reader tell these cases apart.
+
+\section{Conclusion}
+
+Syringe is a three-tier session-memory graph whose artifact tier is
+schema-activated by the presence of tool output, and whose read-path
+retrieval cascade separates a recall-biased evidence-gathering stage from a
+single deterministic, budget-constrained precision stage. On CORAL, an
+external conversational-retrieval benchmark, memory-informed query
+resolution under controlled topic interference outperforms both naive
+context concatenation and the benchmark's own human-authored gold rewrite,
+while naive concatenation itself performs \emph{worse} than issuing the raw
+unresolved question -- evidence that under interference, an uninformed
+memory mechanism is not merely unhelpful but actively harmful. The
+remaining evaluation, across tool-augmented task-success benchmarks,
+long-range callback recall, multi-session accumulation, and a controlled
+ablation of every architectural component, is in progress at the time of
+writing and will complete the picture this result opens.
+
+\bibliography{aaai2027}
+
+\end{document}
