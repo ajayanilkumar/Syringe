@@ -61,9 +61,28 @@ def load_condition(path: str, condition: str) -> dict:
         data = [data]
     for item in data:
         if item.get("condition") == condition:
-            return item
+            return _require_recall_shape(item, path)
     have = ", ".join(sorted(x.get("condition", "?") for x in data))
     raise SystemExit(f"condition {condition!r} not found in {path} (have: {have})")
+
+
+def _require_recall_shape(item: dict, path: str) -> dict:
+    """This tool triages RECALL runs (per-draw gold/rank). A task-completion file
+    (e.g. AppWorld: `tasks:[{tgc, steps...}]`, no `details`/`gold`/`rank`) has nothing
+    to triage — fail with a clear message instead of a KeyError deep in the reducer."""
+    if "details" in item:
+        return item
+    if "tasks" in item:
+        raise SystemExit(
+            f"{path} looks like a TASK-COMPLETION run (benchmark="
+            f"{item.get('benchmark', '?')}), not a recall run: it has 'tasks' with "
+            "TGC/steps but no per-draw 'details' with gold/rank. This tool only triages "
+            "retrieval-recall benchmarks (CORAL, LongMemEval). Diagnose AppWorld by "
+            "comparing syringe vs full_history on task success + token cost, and inspect "
+            "per-step doses in the observability UI.")
+    raise SystemExit(
+        f"{path} has no 'details' (per-draw gold/rank) — not a recall results file this "
+        "tool can triage.")
 
 
 def build_db_index(db_path: str) -> dict[str, DrawInfo]:

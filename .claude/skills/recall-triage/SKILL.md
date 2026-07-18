@@ -1,25 +1,36 @@
 ---
-name: coral-triage
-description: Triage a captured Syringe recall run (CORAL / AppWorld / LongMemEval) to classify which gold draws missed and route each miss to the right fix site — resolver (query rewrite), config (budget/threshold), or adapter (ingest shaping). Use after an --observe run produces a results JSON + observability.db, when recall looks low or a dataset "doesn't feel fit". Wraps scripts/triage_draws.py with the judgment the deterministic helper can't do.
+name: recall-triage
+description: Triage a captured Syringe RECALL run (CORAL, LongMemEval, or any gold-passage retrieval harness) to classify which gold draws missed and route each miss to the right fix site — resolver (query rewrite), config (budget/threshold), or adapter (ingest shaping). Use after an --observe recall run produces a results JSON with per-draw gold/rank + observability.db, when recall looks low or a dataset "doesn't feel fit". Wraps scripts/triage_draws.py with the judgment the deterministic helper can't do. Does NOT apply to task-completion benchmarks like AppWorld (no gold turns / no retrieval rank).
 origin: project
 ---
 
-# CORAL / recall-run draw triage
+# Recall-run draw triage
 
 Turn "half the gold turns missed" into "N resolver, M retriever-ceiling, K fit bugs"
 so you know where **not** to spend time. The expensive generation already ran and is
 banked in `results/*.json` + `.syringe/observability.db`; triage only reads it — **no
 API, no re-run.**
 
-## When to use
+## What this is designed for
 
-- After a captured `--observe` recall run (`results/coral_smoke.json` or similar) when
-  recall is lower than expected, or you suspect a dataset isn't shaped right for Syringe.
-- Before touching any adapter/config/resolver code — triage tells you *which* of the
-  three it is, and whether a fix is even owed.
+Benchmarks scored by **retrieval recall against gold turns/passages** — the results file
+has per-draw `details` with `gold` ids, a retrieved `top10`/`top-k`, and a `rank`
+(`null` = miss). Concretely:
 
-Do **not** reach for this to re-run evals or judge answer quality with an LLM — it is a
-read-only structural triage of already-captured draws.
+- **CORAL** — conversational-retrieval recall@k (the reference case).
+- **LongMemEval** — long-haystack answer-turn retrieval.
+- Any custom harness producing the same `{condition, details:[{gold, top10, rank}]}` shape.
+
+## What this will NOT work for
+
+- **Task-completion benchmarks — e.g. AppWorld.** These score **task success**
+  (TGC / SGC / test_pass_rate), not retrieval. Their results carry `tasks:[{tgc, steps…}]`
+  with **no `gold`, no `rank`, no "missed turn"** — there is nothing for a recall triage to
+  reduce. `triage_draws.py` detects this shape and exits with a clear message rather than
+  pretending. Diagnose AppWorld differently: compare `syringe` vs `full_history` on task
+  success + prompt-token cost, and eyeball the per-step dose in the observability UI.
+- Re-running evals or LLM answer-quality judging — this is a read-only *structural* triage
+  of already-captured draws.
 
 ## Step 1 — run the deterministic reducer
 

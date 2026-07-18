@@ -200,7 +200,9 @@ fires on every turn but a draw fires only on gold-annotated turns.)
       recorded baseline run is a portable reference artifact, not only a DB capture.
       **Implemented** — also links captured `session_ids` into the `eval_runs` row.
 - [x] Promote the inline draw-triage into a reusable reducer +
-      skill: `scripts/triage_draws.py` (deterministic, no API) and the `coral-triage`
-      skill that wraps it with the fix-site decision tree.
+      skill: `scripts/triage_draws.py` (deterministic, no API) and the `recall-triage`
+      skill that wraps it with the fix-site decision tree. Scoped to recall benchmarks
+      (CORAL, LongMemEval); it rejects task-completion runs like AppWorld with a clear
+      message (no gold turns / no retrieval rank to triage).
 - [ ] For paper-grade AppWorld baselines, run `full_history` over multiple seeds
       and store the mean (single run = point estimate; see caveat above).
