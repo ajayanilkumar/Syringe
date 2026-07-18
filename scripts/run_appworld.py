@@ -15,7 +15,9 @@ Full test-normal split:
     python examples/run_appworld.py --split test_normal --tasks 168
 """
 import argparse
+import json
 import os
+import time
 
 try:
     from dotenv import load_dotenv, find_dotenv
@@ -44,6 +46,9 @@ def main():
                          "appworld serve environment --port 8123)")
     ap.add_argument("--observe", action="store_true",
                     help="capture Syringe internals into the observability store")
+    ap.add_argument("--out-dir", default="results",
+                    help="where to persist the recorded conversation per condition "
+                         "(results/appworld_{cond}_{split}.json)")
     args = ap.parse_args()
 
     if args.observe:
@@ -76,8 +81,8 @@ def main():
     }
 
     results = []
-    for cond in args.conditions.split(","):
-        cond = cond.strip()
+    conds = [c.strip() for c in args.conditions.split(",")]
+    for cond in conds:
         print(f"=== condition: {cond} ===")
         res = run_tasks(task_ids, llm, factories[cond],
                         experiment_name=f"syringe_{cond}", max_steps=args.max_steps,
@@ -90,24 +95,43 @@ def main():
     for r in results:
         print(r)
 
-    # AAAI ledger: one auditable row per condition (metrics + code identity).
+    # AAAI ledger: one auditable row per condition (metrics + code identity),
+    # plus a standalone transcript file with the recorded conversation. The
+    # ledger row carries the captured observability session_ids so a reviewer
+    # can drill: results table -> eval_runs row -> per-turn sessions -> transcript.
     from statistics import mean as _mean
-    from syringe.observability.evallog import log_eval_run
-    for cond, r in zip([c.strip() for c in args.conditions.split(",")], results):
+    from syringe.observability.evallog import log_eval_run, _git_commit
+    os.makedirs(args.out_dir, exist_ok=True)
+    for cond, r in zip(conds, results):
         rates = [t for t in r.test_pass_rate if t == t]  # drop NaN
-        log_eval_run(
+        metrics = {"TGC": r.task_goal_completion,
+                   "SGC": r.scenario_goal_completion,
+                   "avg_test_pass_rate": _mean(rates) if rates else float("nan"),
+                   "avg_steps": r.avg_steps,
+                   "avg_prompt_tokens": r.mean_prompt_tokens,
+                   "summary": str(r)}
+        params = {"tasks": args.tasks, "budget": args.budget,
+                  "max_steps": args.max_steps,
+                  "ablation": os.getenv("SYRINGE_ABLATION")}
+        models = {"agent": args.model or "provider-default"}
+        run_id = log_eval_run(
             benchmark="appworld", condition=cond, split=args.split,
-            params={"tasks": args.tasks, "budget": args.budget,
-                    "max_steps": args.max_steps,
-                    "ablation": os.getenv("SYRINGE_ABLATION")},
-            models={"agent": args.model or "provider-default"},
-            metrics={"TGC": r.task_goal_completion,
-                     "SGC": r.scenario_goal_completion,
-                     "avg_test_pass_rate": _mean(rates) if rates else float("nan"),
-                     "avg_steps": r.avg_steps,
-                     "avg_prompt_tokens": r.mean_prompt_tokens,
-                     "summary": str(r)},
-            paper_table="T1")
+            params=params, models=models, metrics=metrics,
+            session_ids=r.session_ids, paper_table="T1")
+
+        out_path = os.path.join(args.out_dir,
+                                f"appworld_{cond}_{args.split}.json")
+        with open(out_path, "w") as f:
+            json.dump({
+                "benchmark": "appworld", "condition": cond, "split": args.split,
+                "run_id": run_id, "git_commit": _git_commit(),
+                "created_at": time.time(),
+                "params": params, "models": models, "metrics": metrics,
+                "session_ids": r.session_ids,
+                "tasks": r.transcripts,
+            }, f, indent=1, default=str)
+        print(f"wrote transcript -> {out_path}  (run_id={run_id}, "
+              f"{len(r.transcripts)} tasks)")
 
 
 if __name__ == "__main__":

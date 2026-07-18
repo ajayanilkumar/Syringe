@@ -55,6 +55,17 @@ def test_load_condition_missing_raises(tmp_path):
         triage.load_condition(str(p), "nope")
 
 
+def test_task_completion_file_is_rejected_cleanly(tmp_path):
+    # An AppWorld-shaped run (tasks/tgc, no details/gold/rank) must SystemExit with a
+    # helpful message, not KeyError deep in the reducer.
+    p = tmp_path / "appworld.json"
+    p.write_text(json.dumps({"benchmark": "appworld", "condition": "syringe",
+                             "tasks": [{"task_id": "t1", "tgc": 1.0, "steps": []}]}))
+    with pytest.raises(SystemExit) as ei:
+        triage.load_condition(str(p), "syringe")
+    assert "task-completion" in str(ei.value).lower()
+
+
 def test_db_join_key_matches_runner_query(tmp_path):
     # The runner stores q = f"{resolved} {ents}".strip()[:300]; the DB stores
     # resolved_query + query_entities separately. The index must reconstruct the

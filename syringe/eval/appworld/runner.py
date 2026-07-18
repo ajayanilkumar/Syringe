@@ -36,6 +36,11 @@ class AppWorldRunResult:
     steps: List[int] = field(default_factory=list)
     avg_prompt_tokens: List[float] = field(default_factory=list)
     errors: List[Optional[str]] = field(default_factory=list)
+    # Full per-task conversation (code/output per step) + the observability
+    # session it maps to — persisted to a standalone transcript file so a
+    # recorded baseline run is a portable, diffable reference artifact.
+    transcripts: List[dict] = field(default_factory=list)
+    session_ids: List[str] = field(default_factory=list)
 
     @property
     def task_goal_completion(self) -> float:
@@ -133,6 +138,25 @@ def run_tasks(task_ids: List[str], llm,
         toks = [s.prompt_tokens for s in trace.steps]
         res.avg_prompt_tokens.append(mean(toks) if toks else float("nan"))
         res.errors.append(trace.error)
+        # Capture the recorded conversation + its observability session id (the
+        # Syringe graph exposes session_id; full_history has no graph -> None).
+        sid = getattr(getattr(cm, "sg", None), "session_id", None)
+        if sid:
+            res.session_ids.append(sid)
+        res.transcripts.append({
+            "task_id": tid,
+            "tgc": tgc,
+            "test_pass_rate": test_rate,
+            "completed": trace.completed,
+            "error": trace.error,
+            "session_id": sid,
+            "steps": [
+                {"step": s.step, "code": s.code,
+                 "output": (s.output or "")[:4000],
+                 "prompt_tokens": s.prompt_tokens}
+                for s in trace.steps
+            ],
+        })
         if progress:
             print(f"  [{i+1}/{len(task_ids)}] {tid}: TGC={tgc} "
                   f"steps={len(trace.steps)}" + (f" err={trace.error[:40]}" if trace.error else ""))
