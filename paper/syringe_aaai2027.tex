@@ -26,36 +26,31 @@
 \maketitle
 
 \begin{abstract}
-Agents that pursue tasks across long multi-turn sessions rarely fail for
-lack of context -- they fail because of it. As histories grow, prompts rot:
-exact values sink into the middle of the window where models can no longer
-reliably attend to them, and every turn pays a rising token tax for
-information it does not need. Compression is the standard remedy, but it is
-lossy precisely where agents are most brittle -- a summarized SQL result set
-or API response cannot answer the follow-up that asks about a different
-column -- and no existing memory system treats what tools \emph{returned},
-as opposed to what tools \emph{exist}, as first-class memory. Users compound
-the problem: later turns are elliptical (``compare that to what we saw
-earlier''), under-specified against a context the agent no longer holds. We
-present \textbf{Syringe}, a stateful, interpretable session-memory system
-built on a hierarchical memory graph with three node tiers: topic-cluster
-nodes carrying rolling summaries that route retrieval; turn nodes preserving
-each exchange verbatim alongside an ellipsis-resolved form and its extracted
-entities; and artifact nodes holding raw structured tool outputs, activated
-automatically whenever an exchange contains a tool message and dormant
-otherwise -- one mechanism serving tool-augmented and purely conversational
-sessions alike. Reading memory is a multi-layer retrieval cascade -- cluster
-routing, hybrid turn selection, reference-link expansion, and a
-deterministic relevance-ranked fill -- that draws a precise \emph{dose}:
-never more than the token budget, never a turn the prompt already shows
-verbatim. A benchmark-agnostic harness contract fixes when memory is written
-and drawn, making injected context auditable turn by turn. We report
-empirical evaluations across benchmarks with and without tool calling --
-conversational text-to-SQL, dual-control customer-service tool agents,
-autonomous app-control agents, retrieval under topic interference, and
-long-horizon conversational recall -- measuring task success, retrieval
-quality, and token cost as independent axes against full-history, windowed,
-and state-of-the-art memory-system baselines.
+Agents that pursue tasks across long multi-turn sessions often fail not
+from missing context but from an excess of it. As histories grow, exact
+values sink into the middle of the window where attention degrades, later
+user turns make elliptical references to content the agent no longer holds,
+and every turn pays a rising token cost for information it does not need.
+Existing memory systems compress history into prose summaries that discard
+the very details agents later call back to, and none treats tool
+\emph{outputs}, as opposed to tool \emph{definitions}, as first-class
+memory: a summarized SQL result set cannot answer a follow-up about a
+different column. We present \textbf{Syringe}, a stateful, interpretable
+session-memory system built on a hierarchical memory graph with three node
+tiers: topic-cluster nodes whose rolling summaries route retrieval; turn
+nodes preserving each exchange verbatim alongside a form with its
+elliptical references resolved; and artifact nodes holding raw structured
+tool outputs, created automatically whenever an exchange contains a tool
+message, so one mechanism serves tool-augmented and purely conversational
+sessions alike. At each turn, a multi-layer retrieval cascade of cluster
+routing, hybrid turn selection, link expansion, and deterministic
+budget-ranked filling draws a precise dose of memory that stays within the
+token budget and does not repeat content the prompt already shows.
+Empirical evaluations across benchmarks with and without tool calling,
+spanning conversational text-to-SQL, customer-service and app-control tool
+agents, retrieval under topic interference, and long-horizon conversational
+recall, measure task success, retrieval quality, and token cost against
+full-history, windowed, and state-of-the-art memory baselines.
 \end{abstract}
 
 \section{Introduction}
