@@ -17,7 +17,7 @@
 
 \setcounter{secnumdepth}{2}
 
-\title{Syringe: Hierarchical Graph-Structured Memory for\\Tool-Augmented Multi-Turn Agent Sessions}
+\title{Syringe: Drawing Precise Memory Doses for\\Long-Horizon Multi-Turn Agents}
 \author{Anonymous Submission}
 \affiliations{}
 
@@ -26,31 +26,36 @@
 \maketitle
 
 \begin{abstract}
-LLM agents that use tools across long multi-turn sessions face a memory
-problem existing systems do not solve: retaining exact structured tool
-outputs (SQL result sets, API responses, code output) alongside the
-conversational thread that produced them, under a fixed context budget.
-Prior working-memory systems compress everything to text (losing exact
-values), keep everything verbatim (exceeding the budget), or manage tool
-\emph{definitions} rather than tool \emph{outputs}. We present Syringe, a
-three-tier session-memory graph -- topical clusters, per-turn exchange
-metadata, and raw artifact nodes -- with a budget-constrained retrieval
-cascade that composes cluster routing, hybrid turn selection, reference-link
-traversal, and a deterministic relevance-ranked fill to a token budget. The
-artifact tier activates automatically whenever a tool message is present in
-an exchange and is otherwise dormant, so the same mechanism serves
-tool-augmented and purely conversational sessions without domain-specific
-branching. On CORAL, an external conversational-retrieval benchmark with
-published gold passage annotations, memory-informed query resolution under
-four-way topic interference recovers the referenced passage more reliably
-than the benchmark's own human-authored standalone rewrite (recall@10 0.54
-vs.\ 0.45), while naively concatenating full history or a recent window
-scores \emph{below} the raw, unresolved question (0.11 and 0.07 vs.\ 0.34) --
-demonstrating that under topical interference, uninformed context injection
-actively hurts retrieval. We report this result now and are completing a
-full evaluation across AppWorld, CoSQL-Long, and multi-session conversational
-accumulation at the time of writing; the remaining tables are scaffolded
-with their exact metrics and left for the completed submission.
+Agents that pursue tasks across long multi-turn sessions rarely fail for
+lack of context -- they fail because of it. As histories grow, prompts rot:
+exact values sink into the middle of the window where models can no longer
+reliably attend to them, and every turn pays a rising token tax for
+information it does not need. Compression is the standard remedy, but it is
+lossy precisely where agents are most brittle -- a summarized SQL result set
+or API response cannot answer the follow-up that asks about a different
+column -- and no existing memory system treats what tools \emph{returned},
+as opposed to what tools \emph{exist}, as first-class memory. Users compound
+the problem: later turns are elliptical (``compare that to what we saw
+earlier''), under-specified against a context the agent no longer holds. We
+present \textbf{Syringe}, a stateful, interpretable session-memory system
+built on a hierarchical memory graph with three node tiers: topic-cluster
+nodes carrying rolling summaries that route retrieval; turn nodes preserving
+each exchange verbatim alongside an ellipsis-resolved form and its extracted
+entities; and artifact nodes holding raw structured tool outputs, activated
+automatically whenever an exchange contains a tool message and dormant
+otherwise -- one mechanism serving tool-augmented and purely conversational
+sessions alike. Reading memory is a multi-layer retrieval cascade -- cluster
+routing, hybrid turn selection, reference-link expansion, and a
+deterministic relevance-ranked fill -- that draws a precise \emph{dose}:
+never more than the token budget, never a turn the prompt already shows
+verbatim. A benchmark-agnostic harness contract fixes when memory is written
+and drawn, making injected context auditable turn by turn. We report
+empirical evaluations across benchmarks with and without tool calling --
+conversational text-to-SQL, dual-control customer-service tool agents,
+autonomous app-control agents, retrieval under topic interference, and
+long-horizon conversational recall -- measuring task success, retrieval
+quality, and token cost as independent axes against full-history, windowed,
+and state-of-the-art memory-system baselines.
 \end{abstract}
 
 \section{Introduction}
