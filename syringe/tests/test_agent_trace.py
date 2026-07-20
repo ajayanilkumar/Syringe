@@ -94,3 +94,57 @@ def test_use_tracer_none_suppresses_emission():
         assert len(_exchanges(sink)) == 1
     finally:
         set_tracer(None)
+
+
+def test_second_session_recorder_takes_over_tracer(tmp_path):
+    """Regression: a Recorder-installed tracer from session A must be REPLACED
+    when session B's Recorder binds — otherwise every span after the first
+    session in a process is misattributed to session A."""
+    import os
+    from syringe.observability import current_tracer, set_tracer
+    from syringe.observability.recorder import Recorder, set_store
+    from syringe.observability.store import SQLiteObservabilityStore
+
+    store = SQLiteObservabilityStore(str(tmp_path / "obs.db"))
+    set_store(store)
+    set_tracer(None)
+    try:
+        class _G:  # minimal graph stand-in for Recorder
+            def __init__(self, sid):
+                self.session_id = sid
+                self.config = type("C", (), {"context_budget": 100})()
+        Recorder(_G("ses_A"), store=store)
+        assert current_tracer().session_id == "ses_A"
+        emit_agent_exchange("x", "inA", "outA")
+        Recorder(_G("ses_B"), store=store)
+        assert current_tracer().session_id == "ses_B"     # took over
+        emit_agent_exchange("x", "inB", "outB")
+        a = [s for s in store.get_spans("ses_A") if s["name"] == "agent_exchange"]
+        b = [s for s in store.get_spans("ses_B") if s["name"] == "agent_exchange"]
+        assert len(a) == 1 and len(b) == 1                # no leakage
+    finally:
+        set_tracer(None)
+        set_store(None)
+
+
+def test_caller_scoped_tracer_still_respected(tmp_path):
+    """A tracer the CALLER installed (not recorder-owned) must survive a new
+    Recorder binding — the original 'respect the caller' contract."""
+    from syringe.observability import Tracer, MemorySink, current_tracer, set_tracer
+    from syringe.observability.recorder import Recorder, set_store
+    from syringe.observability.store import SQLiteObservabilityStore
+
+    store = SQLiteObservabilityStore(str(tmp_path / "obs.db"))
+    set_store(store)
+    mine = Tracer(session_id="ses_mine", sink=MemorySink())
+    set_tracer(mine)
+    try:
+        class _G:
+            def __init__(self, sid):
+                self.session_id = sid
+                self.config = type("C", (), {"context_budget": 100})()
+        Recorder(_G("ses_new"), store=store)
+        assert current_tracer() is mine                   # untouched
+    finally:
+        set_tracer(None)
+        set_store(None)

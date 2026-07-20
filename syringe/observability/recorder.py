@@ -150,10 +150,18 @@ class Recorder:
     def _install_tracer(self):
         try:
             from .trace import Tracer, current_tracer, set_tracer
-            if current_tracer() is not None:
-                return  # respect a tracer the caller already scoped
-            set_tracer(Tracer(session_id=self.session_id,
-                              sink=_StoreSpanSink(self.store)))
+            cur = current_tracer()
+            # Respect a tracer the CALLER explicitly scoped (tests, custom
+            # sinks) — but a tracer installed by a PREVIOUS session's Recorder
+            # must be replaced, or every session after the first in a process
+            # would keep emitting spans (cascade decisions, agent_exchange
+            # I/O) into that first session forever.
+            if cur is not None and not getattr(cur, "_recorder_owned", False):
+                return
+            tracer = Tracer(session_id=self.session_id,
+                            sink=_StoreSpanSink(self.store))
+            tracer._recorder_owned = True
+            set_tracer(tracer)
         except Exception:
             pass
 
