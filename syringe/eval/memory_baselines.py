@@ -646,7 +646,10 @@ class ZepGraphitiMemory:
             from graphiti_core.cross_encoder.openai_reranker_client import (
                 OpenAIRerankerClient)
             key = os.environ.get("OPENAI_API_KEY")
-            llm_client = OpenAIClient(config=LLMConfig(api_key=key, model=self._llm_model))
+            # reasoning='auto' resolves to 'minimal' for the gpt-5 family,
+            # which gpt-5.4-* rejects (supported: none/low/medium/high/xhigh).
+            llm_client = OpenAIClient(config=LLMConfig(api_key=key, model=self._llm_model),
+                                      reasoning="low")
             embedder = OpenAIEmbedder(config=OpenAIEmbedderConfig(
                 api_key=key, embedding_model=self._embed_model,
                 embedding_dim=self._embed_dim))
