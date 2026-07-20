@@ -177,11 +177,13 @@ python3 -m venv .venv-appworld
 .venv-appworld/bin/appworld download data --root data/appworld
 ```
 
-Start the sandbox (leave it running; the eval talks to it over REST). Point it
-at the same isolated root:
+Start the sandbox (leave it running; the eval talks to it over REST). Run it
+from the REPO ROOT with no ``--root`` flag — AppWorld resolves its data as
+``./data`` relative to the cwd, and this repo keeps the AppWorld payload
+(``api_docs/ base_dbs/ tasks/ datasets/``) directly under ``data/``:
 
 ```bash
-.venv-appworld/bin/appworld serve environment --root data/appworld --port 8123
+.venv-appworld/bin/appworld serve environment --port 8123 --no-show-usage
 ```
 
 Then, from the MAIN venv (`APPWORLD_DATA_DIR` tells the runner where the
