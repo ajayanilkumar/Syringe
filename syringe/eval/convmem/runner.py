@@ -220,12 +220,19 @@ def answer_question(agent_llm, context: str, question: str,
     turn fell past the old cap of 12 and the reader answered "I don't know").
     Set an int only to deliberately stress a smaller reading window.
     """
+    import time as _time
+    from ...observability import emit_agent_exchange
+
     if not use_chain_of_note:
         prompt = _ANSWER_PROMPT.format(context=context or "(empty)", question=question)
+        _t0 = _time.time()
         try:
-            return agent_llm.generate(prompt, max_tokens=max_tokens).strip()
+            ans = agent_llm.generate(prompt, max_tokens=max_tokens).strip()
         except Exception as e:
-            return f"[answer error: {e}]"
+            ans = f"[answer error: {e}]"
+        emit_agent_exchange("convmem", prompt, ans, started_at=_t0,
+                            question=question, reader="plain")
+        return ans
 
     ctx = context or "(empty)"
     if con_top_k is not None:
@@ -234,38 +241,45 @@ def answer_question(agent_llm, context: str, question: str,
             ctx = "\n".join(lines[:con_top_k])
     prompt = _CON_PROMPT.format(context=ctx, question=question)
 
-    # Structured path (preferred): the model returns a typed ConAnswer, so the
-    # answer arrives in a dedicated field — no free-text parsing, the [Note N]
-    # scratchpad can never leak in. generate_structured is native for
-    # OpenAI/Gemini and degrades to prompt-embedded-JSON for other providers.
-    try:
-        result = agent_llm.generate_structured(prompt, ConAnswer, max_tokens=max_tokens)
-        if isinstance(result, ConAnswer):
-            if result.abstain:
-                return "[abstain]"
-            ans = (result.answer or "").strip()
-            if ans:
-                return ans
-            # Empty answer without abstain -> the model found nothing usable.
-            return "I don't know."
-    except Exception:
-        pass  # fall through to the text path below
+    def _con_answer() -> str:
+        # Structured path (preferred): the model returns a typed ConAnswer, so the
+        # answer arrives in a dedicated field — no free-text parsing, the [Note N]
+        # scratchpad can never leak in. generate_structured is native for
+        # OpenAI/Gemini and degrades to prompt-embedded-JSON for other providers.
+        try:
+            result = agent_llm.generate_structured(prompt, ConAnswer, max_tokens=max_tokens)
+            if isinstance(result, ConAnswer):
+                if result.abstain:
+                    return "[abstain]"
+                ans = (result.answer or "").strip()
+                if ans:
+                    return ans
+                # Empty answer without abstain -> the model found nothing usable.
+                return "I don't know."
+        except Exception:
+            pass  # fall through to the text path below
 
-    # Fallback: plain generate + robust text parse (for LLMs whose structured
-    # mode is unavailable/unreliable, e.g. the offline ExtractiveLLM).
-    try:
-        raw = agent_llm.generate(prompt, max_tokens=max_tokens).strip()
-        answer = _parse_con_answer(raw)
-        if answer is None:
-            retry = agent_llm.generate(
-                prompt + "\n\n" + raw + "\n\n" + _CON_RETRY_PROMPT,
-                max_tokens=64).strip()
-            answer = _parse_con_answer(retry)
+        # Fallback: plain generate + robust text parse (for LLMs whose structured
+        # mode is unavailable/unreliable, e.g. the offline ExtractiveLLM).
+        try:
+            raw = agent_llm.generate(prompt, max_tokens=max_tokens).strip()
+            answer = _parse_con_answer(raw)
             if answer is None:
-                answer = _strip_notes(retry) or _strip_notes(raw) or "I don't know."
-        return answer
-    except Exception as e:
-        return f"[answer error: {e}]"
+                retry = agent_llm.generate(
+                    prompt + "\n\n" + raw + "\n\n" + _CON_RETRY_PROMPT,
+                    max_tokens=64).strip()
+                answer = _parse_con_answer(retry)
+                if answer is None:
+                    answer = _strip_notes(retry) or _strip_notes(raw) or "I don't know."
+            return answer
+        except Exception as e:
+            return f"[answer error: {e}]"
+
+    _t0 = _time.time()
+    ans = _con_answer()
+    emit_agent_exchange("convmem", prompt, ans, started_at=_t0,
+                        question=question, reader="chain_of_note")
+    return ans
 
 
 def run_sample(sample: ConvSample, agent_llm, judge_llm,

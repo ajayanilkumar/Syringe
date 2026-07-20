@@ -151,8 +151,21 @@ class SyringeLLMAgent(LLMAgent):
         recent = [self._compress_tool_body(m)
                   for m in history[self._window_start:]]
         messages = [SystemMessage(role="system", content=sys_content)] + recent
-        return generate(model=self.llm, tools=self.tools, messages=messages,
+        import time as _time
+        _t0 = _time.time()
+        reply = generate(model=self.llm, tools=self.tools, messages=messages,
                         call_name="agent_response", **self.llm_args)
+        from syringe.observability import emit_agent_exchange
+        emit_agent_exchange(
+            "tau2",
+            "\n".join(f"[{m.role}] {m.content or ''}" for m in messages),
+            (reply.content or "") + (
+                " | tool_calls: " + "; ".join(
+                    f"{tc.name}({tc.arguments})" for tc in reply.tool_calls)
+                if getattr(reply, "tool_calls", None) else ""),
+            started_at=_t0, n_messages=len(messages),
+            new_user_turn=new_user_turn)
+        return reply
 
     def _draw_for_turn(self, user_query: str) -> str:
         if self.sg is None or not self.sg.turns:

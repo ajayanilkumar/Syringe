@@ -75,6 +75,13 @@ class Span:
         }
 
 
+# Fields prefixed ``payload_`` carry agent I/O (composed prompts, model
+# output) and keep far more content than ordinary span fields — the whole
+# point of the agent_exchange span is reading them in the UI.
+_PAYLOAD_PREFIX = "payload_"
+_PAYLOAD_MAX_LEN = 20000
+
+
 def _safe_preview(d: Dict[str, Any], max_len: int = 300) -> Dict[str, Any]:
     """Stringify+truncate field values so the sink never chokes on an
     unserializable object (dataframes, LLM clients, etc.)."""
@@ -82,8 +89,9 @@ def _safe_preview(d: Dict[str, Any], max_len: int = 300) -> Dict[str, Any]:
     for k, v in d.items():
         try:
             s = v if isinstance(v, (int, float, bool, type(None))) else str(v)
-            if isinstance(s, str) and len(s) > max_len:
-                s = s[:max_len] + "…"
+            cap = _PAYLOAD_MAX_LEN if k.startswith(_PAYLOAD_PREFIX) else max_len
+            if isinstance(s, str) and len(s) > cap:
+                s = s[:cap] + "…"
             out[k] = s
         except Exception:
             out[k] = "<unrepr>"
@@ -192,3 +200,43 @@ def span(name: str, op_id: Optional[str] = None, **fields: Any) -> Iterator[Any]
         sp.end_ts = time.time()
         _span_stack.reset(token)
         tracer.emit(sp)
+
+
+def emit_agent_exchange(benchmark: str, payload_input: str, payload_output: str,
+                        started_at: Optional[float] = None,
+                        **fields: Any) -> None:
+    """Record ONE agent LLM exchange — the final composed prompt going in and
+    the model's text coming out — as a standalone ``agent_exchange`` span on
+    the active session.
+
+    This is the harness-side complement to the ingest/draw records: draws show
+    what memory was retrieved; this shows exactly what the agent saw (dose +
+    recent window + instructions, post-assembly) and what it produced.
+
+    Imperative (not a context manager) because several harnesses learn the
+    output in a different callback than the one that composed the input
+    (e.g. tau-bench's lib calls the LLM between our messages() and
+    record_assistant()). ``started_at`` back-dates the span start to prompt
+    composition time when the caller tracked it.
+
+    No-op without an active tracer — which also means baseline conditions
+    (no Syringe, no Recorder) never emit. Callers in SHARED runner code must
+    still scope baselines with ``use_tracer(None)`` so a stale tracer from a
+    prior syringe condition cannot misattribute their spans."""
+    tracer = _current_tracer.get()
+    if tracer is None:
+        return
+    sp = Span(
+        name="agent_exchange",
+        span_id=new_id("spn"),
+        op_id=tracer.new_op_id("agent"),
+        session_id=tracer.session_id,
+        fields={"benchmark": benchmark,
+                "payload_input": payload_input,
+                "payload_output": payload_output,
+                **fields},
+    )
+    if started_at is not None:
+        sp.start_ts = started_at
+    sp.end_ts = time.time()
+    tracer.emit(sp)

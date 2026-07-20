@@ -494,8 +494,14 @@ class ReactCodeAgent:
                 + "Decide the next step and return its Python code."
             )
             prompt_tokens = count_tokens(prompt)
+            import time as _time
+            _t0 = _time.time()
             # Structured output -> a validated {plan, code}; no regex parse failure.
             code = next_code(self.llm, prompt, max_tokens=1024)
+            from ...observability import emit_agent_exchange
+            emit_agent_exchange("appworld", prompt, code or "[no code emitted]",
+                                started_at=_t0, step=step,
+                                prompt_tokens=prompt_tokens)
 
             if not code:
                 no_code_streak += 1

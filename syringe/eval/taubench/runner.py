@@ -100,8 +100,14 @@ def run_tau_checkpointed(checkpoint, conditions: dict, env_name: str,
             if checkpoint.is_done(cond_name, ti):
                 done_count += 1
                 continue
-            from ...observability import span
-            with span("eval.taubench.task", condition=cond_name, task_id=ti) as _sp:
+            from contextlib import nullcontext
+            from ...observability import span, use_tracer
+            # Stale-tracer guard: baseline spans must not attach to a previous
+            # syringe condition's session (same pattern as cosql/appworld).
+            _scope = (nullcontext() if cond_name.startswith("syringe")
+                      else use_tracer(None))
+            with _scope, span("eval.taubench.task", condition=cond_name,
+                              task_id=ti) as _sp:
                 try:
                     trace = run_one(env_name, ti, agent_model, agent_provider, factory,
                                     user_model=user_model, user_provider=user_provider,

@@ -519,6 +519,7 @@ class SyringeTauContext(TauContextManager):
         self._window_start = 0             # frozen at each user-turn start
         self._dose_text = ""               # cached; stale only after ingest
         self._needs_draw = False           # set by record_user
+        self._pending_exchange = None      # (composed_input, t0) awaiting reply
 
     # -- message assembly --
 
@@ -538,7 +539,15 @@ class SyringeTauContext(TauContextManager):
                    f"{self._dose_text}")
         recent = [self._compress_tool_body(m)
                   for m in self._history[self._window_start:]]
-        return [{"role": "system", "content": sys}] + recent
+        composed = [{"role": "system", "content": sys}] + recent
+        # Agent I/O trace, phase 1: tau-bench's lib calls the LLM between our
+        # messages() and record_assistant(), so stash the composed input here
+        # and emit the exchange when the response comes back.
+        import time as _time
+        self._pending_exchange = (
+            "\n".join(f"[{m.get('role')}] {_msg_text(m)}" for m in composed),
+            _time.time())
+        return composed
 
     def _draw_for_turn(self) -> str:
         if not self.sg.turns:
@@ -639,6 +648,13 @@ class SyringeTauContext(TauContextManager):
 
     def record_assistant(self, message):
         self._history.append(message)
+        # Agent I/O trace, phase 2: pair the response with the stashed input.
+        pending = getattr(self, "_pending_exchange", None)
+        if pending is not None:
+            from ...observability import emit_agent_exchange
+            emit_agent_exchange("taubench", pending[0], _msg_text(message),
+                                started_at=pending[1])
+            self._pending_exchange = None
 
     def record_tool_result(self, tool_name, tool_call_id, args, content):
         self._history.append({

@@ -496,6 +496,8 @@ class CoSQLAgent:
             prompt = _PROMPT.format(schema=schema, history_block=history_block,
                                     question=turn.utterance)
             prompt_tokens = count_tokens(prompt)
+            import time as _time
+            _t0 = _time.time()
             try:
                 # Structured output (validated {sql}) -> deterministic, no regex
                 # parse failure; GeminiLLM retries transient errors internally.
@@ -503,6 +505,10 @@ class CoSQLAgent:
             except Exception as e:
                 trace.error = f"gen error: {e}"
                 pred_sql = ""
+            from ...observability import emit_agent_exchange
+            emit_agent_exchange("cosql", prompt, pred_sql, started_at=_t0,
+                                turn_index=len(trace.turns),
+                                prompt_tokens=prompt_tokens)
 
             correct = False
             if turn.query:  # only score turns that have a gold SQL

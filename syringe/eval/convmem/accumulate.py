@@ -294,10 +294,18 @@ def run_accumulation_checkpointed(
             if checkpoint.is_done(cond_name, tid):
                 done += 1
                 continue
+            from contextlib import nullcontext
+            from ...observability import use_tracer
+            # Baselines install no tracer of their own; scope them to None so
+            # their agent_exchange spans can't attach to a stale syringe
+            # session left in the contextvar by a prior condition.
+            _scope = (nullcontext() if cond_name.startswith("syringe")
+                      else use_tracer(None))
             try:
-                m = run_block(samples[:n], agent_llm, judge_llm, factory(),
-                              mode=mode, n_probe_samples=n_probe_samples,
-                              max_qa=max_qa, max_turns=max_turns)
+                with _scope:
+                    m = run_block(samples[:n], agent_llm, judge_llm, factory(),
+                                  mode=mode, n_probe_samples=n_probe_samples,
+                                  max_qa=max_qa, max_turns=max_turns)
                 checkpoint.append(CheckpointRecord(cond_name, tid, metrics=m))
             except Exception as e:
                 checkpoint.append(CheckpointRecord(

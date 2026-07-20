@@ -127,10 +127,17 @@ def run_tasks(task_ids: List[str], llm,
     a fresh ContextManager per task."""
     cm = context_manager_factory()
     res = AppWorldRunResult(condition=cm.name)
+    from contextlib import nullcontext
+    from ...observability import use_tracer
+    # Baselines install no tracer; without this guard their spans (incl. the
+    # agent_exchange I/O trace) would attach to a stale syringe session left
+    # in the tracer contextvar by a previous condition in the same process.
+    _is_syringe = cm.name.startswith("syringe")
     for i, tid in enumerate(task_ids):
         cm = context_manager_factory()
-        tgc, trace, test_rate = run_task(tid, llm, cm, experiment_name=experiment_name,
-                                         max_steps=max_steps, server_url=server_url)
+        with (nullcontext() if _is_syringe else use_tracer(None)):
+            tgc, trace, test_rate = run_task(tid, llm, cm, experiment_name=experiment_name,
+                                             max_steps=max_steps, server_url=server_url)
         res.task_ids.append(tid)
         res.tgc.append(tgc)
         res.test_pass_rate.append(test_rate)
@@ -185,8 +192,14 @@ def run_appworld_checkpointed(checkpoint, conditions: dict, task_ids: List[str],
             if checkpoint.is_done(cond_name, tid):
                 done_count += 1
                 continue
-            from ...observability import span
-            with span("eval.appworld.task", condition=cond_name, task_id=tid) as _sp:
+            from contextlib import nullcontext
+            from ...observability import span, use_tracer
+            # Same stale-tracer guard as run_tasks: baseline spans must not
+            # attach to a previous syringe condition's session.
+            _scope = (nullcontext() if cond_name.startswith("syringe")
+                      else use_tracer(None))
+            with _scope, span("eval.appworld.task", condition=cond_name,
+                              task_id=tid) as _sp:
                 try:
                     cm = factory()
                     tgc, trace, test_rate = run_task(
