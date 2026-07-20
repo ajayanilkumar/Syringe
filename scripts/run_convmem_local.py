@@ -103,9 +103,14 @@ def main():
     print(f"[data] {args.dataset}: {len(samples)} samples", flush=True)
 
     def _syringe():
+        # rerank defaults OFF (deterministic budget-trim) so the T5
+        # SYRINGE_ABLATION='{"rerank": true}' row is a real comparison
+        # against this baseline, not a no-op (see AAAI_EXECUTION_SCOPE.md's
+        # rerank-ablation-audit note; this used to hardcode rerank=True,
+        # same bug as run_cosql.py had).
         return SyringeConvContext(
             embed,
-            SyringeConfig(context_budget=args.budget, rerank=True,
+            SyringeConfig(context_budget=args.budget,
                           rerank_min_score=0.3, generate_summaries=True,
                           always_include_recent_k=4, use_reference_links=True,
                           reference_link_m=3, reference_link_threshold=0.5,

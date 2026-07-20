@@ -75,9 +75,15 @@ def main():
     else:
         embed = GeminiEmbeddingModel()
     from syringe.core.config import apply_env_ablation
+    # rerank defaults OFF (deterministic budget-trim, matching every other
+    # benchmark's runner) so the T5 SYRINGE_ABLATION='{"rerank": true}' row
+    # is a real comparison against this baseline, not a no-op — it used to
+    # hardcode rerank=True here, which silently made that ablation row
+    # identical to the un-ablated syringe condition (see AAAI_EXECUTION_
+    # SCOPE.md's rerank-ablation-audit note).
     cfg = apply_env_ablation(
         SyringeConfig(context_budget=args.budget, generate_summaries=True,
-                      cluster_threshold=0.5, rerank=True,
+                      cluster_threshold=0.5,
                       completeness_trigger_ratio=args.completeness_ratio))
     label = f"cosql {args.mode} · {args.provider}" if args.observe else None
     from syringe.eval.cosql.agent import (LangMemCoSQLContext,

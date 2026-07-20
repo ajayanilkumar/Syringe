@@ -34,6 +34,19 @@
 >   T2/T3); LongMemEval pipeline validated end to end (loader/ingest/draw/judge)
 >   but unscored — still cut for the paper per §9 unless a gemma/Colab run is
 >   free.
+> - **T5 ablation audit (Jul 20): `rerank=True` row was a no-op.** Both
+>   `run_cosql.py` and `run_convmem_local.py` hardcoded `rerank=True` into the
+>   syringe condition's base config, so `SYRINGE_ABLATION='{"rerank":true}'`
+>   (§1's "LLM trim vs deterministic" row) set a value that was already true —
+>   the ablation result would have been byte-identical to the un-ablated
+>   `syringe` row, silently. Fixed: both runners now default `rerank=False`
+>   (deterministic budget-trim, matching every other benchmark's runner); the
+>   T5 row now produces a real behavioral difference (verified offline). This
+>   also changes the syringe condition's DEFAULT behavior on CoSQL/CoSQL-Long/
+>   convmem going forward — intentional, confirmed with the user, not a
+>   silent side effect. The other 7 T5 flags were audited the same way
+>   (apply_env_ablation exercised + a live offline behavioral check on
+>   enforce_budget) and are genuinely wired; no other no-ops found.
 
 Companion assets: `notebooks/aaai_evals/` (one runner notebook per table, each
 with a COST GATE header) and the `eval_runs` ledger (`/api/runs` +
