@@ -281,11 +281,29 @@ def run_accumulation_checkpointed(
     the SAME early questions are scored at every N, so the accuracy curve isolates
     interference, not question-count growth — and cost stays bounded (without this,
     N=10 on LoCoMo probes ~2000 QA = ~10x the calls of N=1).
+
+    CAUTION: for the probe set to actually be the same at every N (the
+    documented invariant), ``n_probe_samples`` must be <= min(n_grid), since
+    ``run_block`` reads ``samples[:n_probe_samples]`` but is called with only
+    ``samples[:n]`` in scope for point N. This function clamps
+    ``n_probe_samples`` to ``min(n_grid)`` and warns rather than passing a
+    value that would silently shrink the probe set at small N — e.g. calling
+    with n_probe_samples=6 and n_grid=[1,3,6] would probe just 1 sample's QA
+    at N=1, 3 samples' at N=3, and only the full 6 at N=6, so the "curve"
+    would partly measure a growing QUESTION set, not growing interference.
     """
     from ..checkpoint import CheckpointRecord
 
     n_grid = n_grid or [1, 5, 10, 15]
     n_grid = [n for n in n_grid if n <= len(samples)]
+    if n_grid and n_probe_samples > min(n_grid):
+        import warnings
+        warnings.warn(
+            f"[convmem accumulate] n_probe_samples={n_probe_samples} > "
+            f"min(n_grid)={min(n_grid)}: clamping to {min(n_grid)} so the "
+            f"probe set is identical at every N (see run_block's docstring "
+            f"on why a per-N-varying probe set invalidates the curve).")
+        n_probe_samples = min(n_grid)
     total = len(conditions) * len(n_grid)
     done = 0
     for cond_name, factory in conditions.items():

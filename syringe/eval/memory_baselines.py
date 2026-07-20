@@ -730,6 +730,7 @@ class ZepGraphitiMemory:
         from graphiti_core.search.search_config_recipes import (
             EDGE_HYBRID_SEARCH_RRF, NODE_HYBRID_SEARCH_RRF)
         lines: List[str] = []
+        errors: List[str] = []
         try:
             ecfg = EDGE_HYBRID_SEARCH_RRF.model_copy(deep=True); ecfg.limit = self._top_k
             er = await self._graphiti.search_(query, config=ecfg)
@@ -737,8 +738,8 @@ class ZepGraphitiMemory:
                 fact = getattr(e, "fact", "")
                 if fact and fact.strip():
                     lines.append(f"- {fact.strip()}")
-        except Exception:
-            pass
+        except Exception as e:
+            errors.append(f"edge search: {type(e).__name__}: {e}")
         try:
             ncfg = NODE_HYBRID_SEARCH_RRF.model_copy(deep=True); ncfg.limit = self._top_k
             nr = await self._graphiti.search_(query, config=ncfg)
@@ -747,8 +748,19 @@ class ZepGraphitiMemory:
                 summary = (getattr(n, "summary", "") or "").strip()
                 if name:
                     lines.append(f"- {name}: {summary}" if summary else f"- {name}")
-        except Exception:
-            pass
+        except Exception as e:
+            errors.append(f"node search: {type(e).__name__}: {e}")
+        # Surface real failures instead of returning empty text indistinguishable
+        # from "graph genuinely has nothing relevant" (smoke-found: this used to
+        # be a bare `except Exception: pass`, so a broken search call and a truly
+        # empty graph produced the SAME zero-recall result — a measurement bug,
+        # not just a quality one). Only warn if BOTH searches failed; one failing
+        # while the other returns real hits is not evidence of a broken run.
+        if errors and not lines:
+            import warnings
+            warnings.warn(f"[ZepGraphitiMemory] search returned nothing AND "
+                          f"errored: {'; '.join(errors)}")
+        self.last_search_errors = errors
         return "\n".join(lines)
 
     def add_turns(self, messages: List[Dict[str, Any]]) -> None:
@@ -760,7 +772,16 @@ class ZepGraphitiMemory:
     def context(self, query: Optional[str] = None) -> str:
         try:
             return self._run(self._search_async(query or ""))
-        except Exception:
+        except Exception as e:
+            # Outer layer: covers _ensure_ready() / the async bridge itself,
+            # not just the two per-search-type excepts inside _search_async.
+            # Same rationale as there — a crash here previously looked
+            # identical to "no relevant memory," which is a correctness bug
+            # for anyone reading recall@0 as a real number.
+            import warnings
+            warnings.warn(f"[ZepGraphitiMemory] context() crashed: "
+                          f"{type(e).__name__}: {e}")
+            self.last_search_errors = [f"context(): {type(e).__name__}: {e}"]
             return ""
 
     def _run(self, coro):

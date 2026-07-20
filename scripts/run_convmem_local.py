@@ -35,6 +35,16 @@ def main():
     ap.add_argument("--conditions", default="syringe,full_history",
                     help="comma list: syringe,full_history,recent_history,resum,"
                          "langmem,llamaindex,mem0,zep,amem")
+    ap.add_argument("--n-probe-samples", type=int, default=None,
+                    help="how many of the loaded samples' QA form the FIXED "
+                         "probe set (run_block's n_probe_samples; see its "
+                         "docstring). Default: 1 for locomo (each sample "
+                         "carries ~200 QA, so --max-qa already controls probe "
+                         "size) but ALL loaded samples for longmemeval (each "
+                         "sample carries exactly 1 QA, so n_probe_samples=1 "
+                         "would silently cap every run at n=1 regardless of "
+                         "--max-qa/--n-grid — pass explicitly to override "
+                         "either default).")
     ap.add_argument("--provider", default="gguf",
                     help="LLM provider: gguf (local) | openai | gemini | anthropic")
     ap.add_argument("--observe", action="store_true",
@@ -125,8 +135,17 @@ def main():
     }
     want = [c.strip() for c in args.conditions.split(",")]
     conditions = {k: all_conditions[k] for k in want if k in all_conditions}
+    n_probe_samples = args.n_probe_samples
+    if n_probe_samples is None:
+        # LME: 1 QA/sample -> probe min(n_grid) samples (the largest count
+        # that's still present at EVERY N point) or small-N scores would be
+        # starved to n=1 while large-N gets more QA, breaking "same probe set
+        # at every N". LoCoMo: ~200 QA/sample -> 1 sample + --max-qa already
+        # sizes the probe set (original default).
+        n_probe_samples = min(args.n_grid) if args.dataset != "locomo" else 1
     print(f"[run] conditions={list(conditions)} n_grid={args.n_grid} "
-          f"max_qa={args.max_qa} max_turns={args.max_turns}", flush=True)
+          f"max_qa={args.max_qa} max_turns={args.max_turns} "
+          f"n_probe_samples={n_probe_samples}", flush=True)
 
     MODE = "interleave"
     AGENT_MODEL = agent_llm.model.replace("/", "-") if args.provider != "gguf" else "gemma-4-local"
@@ -143,7 +162,7 @@ def main():
 
     run_accumulation_checkpointed(
         ckpt, conditions, samples, agent_llm, judge_llm,
-        n_grid=args.n_grid, mode=MODE, n_probe_samples=1,
+        n_grid=args.n_grid, mode=MODE, n_probe_samples=n_probe_samples,
         max_qa=args.max_qa, max_turns=args.max_turns, progress=True)
     print("\n[done] resumable at the same run_id.", flush=True)
 
