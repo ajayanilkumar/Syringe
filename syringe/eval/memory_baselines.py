@@ -155,8 +155,30 @@ class LangMemSummarizer:
         content = m.get("content") or ""
         mid = str(uuid.uuid4())
         if role == "assistant":
-            return AIMessage(content=content, id=mid,
-                             tool_calls=m.get("tool_calls") or [])
+            # LangChain wants {name, args, id} tool calls; tool-calling
+            # harnesses (tau-bench) carry OpenAI-shape entries with a nested
+            # "function" key — convert, parsing arguments JSON when present.
+            tool_calls = []
+            for tc in m.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                if "function" in tc:
+                    fn = tc.get("function") or {}
+                    raw_args = fn.get("arguments")
+                    if isinstance(raw_args, str):
+                        try:
+                            import json as _json
+                            raw_args = _json.loads(raw_args or "{}")
+                        except Exception:
+                            raw_args = {"_raw": raw_args}
+                    tool_calls.append({"name": fn.get("name") or "",
+                                       "args": raw_args or {},
+                                       "id": tc.get("id") or str(uuid.uuid4())})
+                else:  # already langchain-shaped
+                    tool_calls.append({"name": tc.get("name") or "",
+                                       "args": tc.get("args") or {},
+                                       "id": tc.get("id") or str(uuid.uuid4())})
+            return AIMessage(content=content, id=mid, tool_calls=tool_calls)
         if role == "system":
             return SystemMessage(content=content, id=mid)
         if role == "tool":
