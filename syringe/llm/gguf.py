@@ -12,6 +12,7 @@ scripts/download_local_models.py). Point ``model_path`` at a local .gguf file.
 from __future__ import annotations
 
 import json
+import os
 from typing import Optional
 
 from .base import LLMInterface, parse_json_into
@@ -21,9 +22,13 @@ class GGUFLocalLLM(LLMInterface):
     """llama.cpp-backed local chat model.
 
     ``model_path``: path to a local .gguf file.
-    ``n_ctx``: context window. Default 4096 — the KV cache scales with n_ctx, so
-    a smaller window meaningfully cuts RAM; Syringe Doses are typically ~2-4K
-    tokens, so this is ample. Raise it for very long single prompts.
+    ``n_ctx``: context window. Default 4096 (env-overridable via
+    ``SYRINGE_GGUF_N_CTX``) — the KV cache scales with n_ctx, so a smaller
+    window meaningfully cuts RAM; Syringe Doses are typically ~2-4K tokens.
+    Raise it for long-context work: a cascade prompt over a 60-turn session
+    exceeds 4096 (smoke-found: 'Requested tokens (4562) exceed context
+    window'), and eval scripts can't reach this constructor — the env var is
+    the knob.
     ``n_gpu_layers``: -1 offloads all layers to Metal/GPU (fastest); 0 = CPU.
     Llama instances are cached per (path, n_ctx) so repeated construction in a
     run reuses the loaded weights.
@@ -32,13 +37,13 @@ class GGUFLocalLLM(LLMInterface):
     _INSTANCES: dict = {}
 
     def __init__(self, model_path: str, model: Optional[str] = None,
-                 n_ctx: int = 4096, n_gpu_layers: int = -1,
+                 n_ctx: Optional[int] = None, n_gpu_layers: int = -1,
                  temperature: float = 0.0, chat_format: Optional[str] = None,
                  verbose: bool = False):
         self.model_path = model_path
         # ``model`` kept for registry/interface symmetry (label only).
         self.model = model or model_path
-        self.n_ctx = n_ctx
+        self.n_ctx = n_ctx or int(os.getenv("SYRINGE_GGUF_N_CTX", "4096"))
         self.n_gpu_layers = n_gpu_layers
         self.temperature = temperature
         self.chat_format = chat_format
