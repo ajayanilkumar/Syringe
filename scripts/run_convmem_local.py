@@ -33,7 +33,8 @@ def main():
     ap.add_argument("--max-turns", type=int, default=60)
     ap.add_argument("--budget", type=int, default=4000)
     ap.add_argument("--conditions", default="syringe,full_history",
-                    help="comma list: syringe,full_history,mem0")
+                    help="comma list: syringe,full_history,recent_history,resum,"
+                         "langmem,llamaindex,mem0,zep,amem")
     ap.add_argument("--provider", default="gguf",
                     help="LLM provider: gguf (local) | openai | gemini | anthropic")
     ap.add_argument("--observe", action="store_true",
@@ -53,7 +54,11 @@ def main():
     from syringe.eval import JSONLCheckpoint
     from syringe.eval.run_id import new_run_id, resume_run_id, latest_run_id, ckpt_path
     from syringe.eval.convmem import (load_locomo, load_longmemeval, default_path,
-                                     FullHistoryConvContext, SyringeConvContext,
+                                     FullHistoryConvContext, RecentHistoryConvContext,
+                                     LangMemConvContext, ReSumConvContext,
+                                     LlamaIndexConvContext, Mem0ConvContext,
+                                     ZepConvContext, AMemConvContext,
+                                     SyringeConvContext,
                                      run_accumulation_checkpointed)
 
     print(f"[setup] provider={args.provider} observe={args.observe} ...", flush=True)
@@ -99,9 +104,23 @@ def main():
             summary_llm=summary_llm, reasoning_llm=reasoning_llm,
             observe_label=f"convmem syringe · {args.provider}")
 
+    # Framework baselines run their own internal LLM — match it to the run's
+    # provider (same pattern as run_cosql.py; gpt-* names dispatch to OpenAI
+    # inside memory_baselines, gemini names keep the legacy path). Each
+    # baseline probe-constructs at startup and skips loudly if its package
+    # is missing — no silent absence.
+    baseline_model = ("gpt-5.4-nano" if args.provider == "openai"
+                      else "gemini-3.1-flash-lite")
     all_conditions = {
         "syringe": _syringe,
         "full_history": lambda: FullHistoryConvContext(),
+        "recent_history": lambda: RecentHistoryConvContext(budget_tokens=args.budget),
+        "resum": lambda: ReSumConvContext(agent_llm),
+        "langmem": lambda: LangMemConvContext(model_name=baseline_model),
+        "llamaindex": lambda: LlamaIndexConvContext(llm_model=baseline_model),
+        "mem0": lambda: Mem0ConvContext(llm_model=baseline_model),
+        "zep": lambda: ZepConvContext(llm_model=baseline_model),
+        "amem": lambda: AMemConvContext(llm_backend="openai", llm_model=baseline_model),
     }
     want = [c.strip() for c in args.conditions.split(",")]
     conditions = {k: all_conditions[k] for k in want if k in all_conditions}

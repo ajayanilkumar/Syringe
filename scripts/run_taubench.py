@@ -28,7 +28,10 @@ if os.getenv("GOOGLE_API_KEY") and not os.getenv("GEMINI_API_KEY"):
 
 from syringe import SyringeConfig
 from syringe.embeddings import GeminiEmbeddingModel
-from syringe.eval.taubench import FullHistoryTauContext, SyringeTauContext
+from syringe.eval.taubench import (FullHistoryTauContext, RecentHistoryTauContext,
+                                   LangMemTauContext, ReSumTauContext,
+                                   LlamaIndexTauContext, Mem0TauContext,
+                                   SyringeTauContext)
 from syringe.eval.taubench.runner import run_tau_tasks
 
 
@@ -48,7 +51,9 @@ def main():
                     help="User simulator stays fixed (cheaper) so the agent "
                          "comparison is clean.")
     ap.add_argument("--user-provider", default="openai")
-    ap.add_argument("--conditions", default="full_history,syringe")
+    ap.add_argument("--conditions", default="full_history,syringe",
+                    help="comma list: full_history,recent_history,resum,langmem,"
+                         "llamaindex,mem0,syringe,syringe_no_recency")
     ap.add_argument("--observe", action="store_true",
                     help="capture Syringe internals into the observability store")
     args = ap.parse_args()
@@ -71,8 +76,17 @@ def main():
     # gpt-5.4-nano summaries / gpt-5.4-mini reasoning).
     from syringe.llm import make_tier_llms
     summary_llm, reasoning_llm = make_tier_llms(syringe_config)
+    # Framework baselines run their own internal LLM — match it to the run's
+    # provider (gpt-* names dispatch to OpenAI inside memory_baselines).
+    baseline_model = ("gpt-5.4-nano" if args.agent_provider == "openai"
+                      else "gemini-3.1-flash-lite")
     factories = {
         "full_history": lambda: FullHistoryTauContext(),
+        "recent_history": lambda: RecentHistoryTauContext(budget_tokens=args.budget),
+        "resum": lambda: ReSumTauContext(summary_llm),
+        "langmem": lambda: LangMemTauContext(model_name=baseline_model),
+        "llamaindex": lambda: LlamaIndexTauContext(llm_model=baseline_model),
+        "mem0": lambda: Mem0TauContext(llm_model=baseline_model),
         "syringe": lambda: SyringeTauContext(embed, syringe_config,
                                              summary_llm=summary_llm,
                                              reasoning_llm=reasoning_llm,
