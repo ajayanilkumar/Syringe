@@ -515,15 +515,30 @@ class Mem0Memory:
         unstoreable turn must not crash the whole sample, so we treat ``add`` as
         best-effort and swallow that specific embed error.
         """
-        lc = [{"role": _norm_msg_role(m.get("role", "user")), "content": m.get("content") or ""}
-              for m in messages if (m.get("content") or "").strip()]
+        # Mem0's parse_messages only reads user/assistant entries — tool and
+        # system roles are silently dropped, and a batch that parses to
+        # nothing embeds an empty string (OpenAI 400: "input cannot be an
+        # empty string"). Represent tool results as user-visible text so the
+        # fact extractor actually sees them, and skip system entries.
+        lc = []
+        for m in messages:
+            content = (m.get("content") or "").strip()
+            if not content:
+                continue
+            role = _norm_msg_role(m.get("role", "user"))
+            if role == "system":
+                continue
+            if role == "tool":
+                role, content = "user", f"[tool result] {content}"
+            lc.append({"role": role, "content": content})
         if not lc:
             return
         try:
             self._mem.add(lc, run_id=self._session)
         except Exception as e:
             msg = str(e).lower()
-            if "empty part" in msg or "empty content" in msg or "invalid_argument" in msg:
+            if ("empty part" in msg or "empty content" in msg
+                    or "empty string" in msg or "invalid_argument" in msg):
                 return  # best-effort: drop this turn's memory, keep going
             raise
 
@@ -774,6 +789,38 @@ class AMemMemory:
         self._top_k = top_k
         self._mem = AgenticMemorySystem(
             model_name=model_name, llm_backend=llm_backend, llm_model=llm_model)
+        self._shim_openai_params()
+
+    def _shim_openai_params(self):
+        """A-Mem's OpenAIController hardcodes ``max_tokens=1000``, which
+        current OpenAI models (gpt-5.x) reject in favor of
+        ``max_completion_tokens`` — every note-evolution call then 400s and
+        the Zettelkasten linking silently degrades to plain storage. Patch
+        the controller's client instance (not the openai library) to
+        translate the parameter."""
+        try:
+            ctrl = getattr(self._mem, "llm_controller", None)
+            inner = getattr(ctrl, "llm", None)
+            client = getattr(inner, "client", None)
+            if client is None:
+                return
+            orig = client.chat.completions.create
+
+            def _create(*args, **kwargs):
+                if "max_tokens" in kwargs:
+                    kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
+                try:
+                    return orig(*args, **kwargs)
+                except Exception as e:
+                    # gpt-5.x also rejects non-default temperature; retry bare.
+                    if "temperature" in kwargs and "temperature" in str(e):
+                        kwargs.pop("temperature")
+                        return orig(*args, **kwargs)
+                    raise
+
+            client.chat.completions.create = _create
+        except Exception:
+            pass  # best-effort: the baseline still runs, evolution degraded
 
     def add_turns(self, messages: List[Dict[str, Any]]) -> None:
         """Add each non-empty turn as an A-Mem note (its add_note runs the LLM
