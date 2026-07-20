@@ -172,19 +172,24 @@ tau2 prompts interactively to resume — move it aside for scripted runs.
 python3 -m venv .venv-appworld
 .venv-appworld/bin/pip install -r requirements/appworld.txt
 .venv-appworld/bin/appworld install
-.venv-appworld/bin/appworld download data        # ~180MB into data/
+# --root data/appworld: keeps AppWorld's data under data/appworld/ so its
+# download can't clobber other datasets (see §9 trap 7). ~180MB.
+.venv-appworld/bin/appworld download data --root data/appworld
 ```
 
-Start the sandbox (leave it running; the eval talks to it over REST):
+Start the sandbox (leave it running; the eval talks to it over REST). Point it
+at the same isolated root:
 
 ```bash
-.venv-appworld/bin/appworld serve environment --port 8123
+.venv-appworld/bin/appworld serve environment --root data/appworld --port 8123
 ```
 
-Then, from the MAIN venv:
+Then, from the MAIN venv (`APPWORLD_DATA_DIR` tells the runner where the
+isolated data lives — it reads task ids locally, not just over REST):
 
 ```bash
 source .venv/bin/activate
+export APPWORLD_DATA_DIR=$PWD/data/appworld/data
 python scripts/run_appworld.py --tasks 3 --split train \
     --conditions full_history,syringe --observe
 ```
@@ -228,3 +233,9 @@ python -m syringe.observability.validate        # expect all [OK]
    (production-realistic). The paper's budget sweep varies this deliberately.
 6. **macOS + python3.13**: tau2 needs `audioop-lts` (already in
    `requirements/tau2.txt`) because stdlib `audioop` was removed in 3.13.
+7. **`appworld download data` wipes its whole root's `data/`**: it removes and
+   recreates `<root>/data`, not just an AppWorld subfolder. Run bare (root = `.`)
+   it nukes the top-level `data/` — deleting any CoSQL/convmem/CORAL data there.
+   The §7 commands avoid this by passing `--root data/appworld` on both
+   `download` and `serve` (and `APPWORLD_DATA_DIR` on the run), so the wipe is
+   confined to `data/appworld/data`. Keep those flags if you copy the commands.
