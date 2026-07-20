@@ -3,6 +3,38 @@
 **Written 2026-07-12. Deadline Jul 28. Hard budget: $250 API (out of pocket) +
 208 Google Colab Pro compute units. No Gemini/OpenAI credits remain.**
 
+> **2026-07-20 STATUS UPDATE (supersedes budget + wiring rows below):**
+> - **OpenAI balance: ~$4 remaining.** The §4 allocation table is no longer
+>   executable as written. Zero-OpenAI-cost paths now carry the load: the
+>   **gemma HuggingFace provider (E2B only)** is approved for smoke/dev runs,
+>   and Colab (208 units, §5) remains the scale backbone. Remaining OpenAI
+>   dollars are reserved for single targeted reruns only — nothing speculative.
+> - **Full smoke matrix passed (Jul 20):** every benchmark × every wired
+>   baseline ran on OpenAI end to end — CoSQL native+Long 8/8 conds, tau2 2/2,
+>   tau-bench 7/7, AppWorld 2/2, CORAL 6/6, LoCoMo 9/9. CORAL's 2-session smoke
+>   reproduces the headline interference ordering (syringe r@10 .491 >
+>   gold_rewrite .468 > raw .336 ≫ full .121 / recent .088).
+> - **Baseline connectors hardened (all committed):** LangMem OpenAI-shape
+>   tool_calls fix; Mem0 tool-role mapping (tool results now visible to its
+>   fact extractor) + fastembed for its BM25 hybrid; A-Mem
+>   max_tokens→max_completion_tokens shim; **Zep/Graphiti gained an OpenAI
+>   provider** (OpenAIClient/Embedder/Reranker, reasoning effort pinned) —
+>   §6b's "Gemini-named defaults" caveats are resolved.
+> - **Harness knobs that the paid runs MUST use:** tau2 `--recent-budget`
+>   (default 1500; the old 0.7×budget window swallowed whole conversations →
+>   empty doses) and CoSQL `--completeness-ratio` (default 0.15; 0.5 let the
+>   completeness pass re-add everything rerank trimmed).
+> - **Observability upgrades for the reviewer artifact:** per-call
+>   `agent_exchange` spans (full composed prompt in / model output out, 20k
+>   payload caps) on every benchmark agent; fixed tracer takeover so spans
+>   attribute to the correct session; baselines scoped to no-tracer.
+> - **Open flags:** zep scores 0 on LoCoMo despite a working pipeline
+>   (extraction quality vs. our wrapper — probe on gemma before spending API);
+>   mem0 recall@k semantics (no turn identity → excluded vs. zero, decide for
+>   T2/T3); LongMemEval pipeline validated end to end (loader/ingest/draw/judge)
+>   but unscored — still cut for the paper per §9 unless a gemma/Colab run is
+>   free.
+
 Companion assets: `notebooks/aaai_evals/` (one runner notebook per table, each
 with a COST GATE header) and the `eval_runs` ledger (`/api/runs` +
 `results/aaai_runs.jsonl`) — every final number is logged with params, models,
@@ -131,13 +163,13 @@ a reviewer question we don't need.
 | baseline | philosophy | convmem (T3) | CoSQL (T2/T5) | tau/tau2 + AppWorld (T1) | CORAL (T4) |
 |---|---|---|---|---|---|
 | full_history | oracle ceiling | ✅ run | ✅ run | ✅ run | ✅ run |
-| recent/sliding window | truncation | ✅ run | ✅ wired (both k-window + token-budget) | ✅ wired (tau) | ✅ run |
-| ReSum | summarize + reset | ✅ run | ✅ wired | — (not built; cite) | — |
-| LangMem | reflection/summary | ✅ run | ✅ wired | — | — |
-| LlamaIndex Memory | block memory | ✅ built | ✅ wired | — | — |
-| Mem0 | fact store + retrieve | ✅ run | ✅ wired (check model cfg: adapters default to Gemini names — point at OpenAI/Colab before running) | — | — |
-| Zep/Graphiti | temporal KG | ✅ built (convmem-only by design) | — | — | — |
-| A-Mem | link-based memory | ✅ built (needs OPENAI_API_KEY; ~cents) | — | — | — |
+| recent/sliding window | truncation | ✅ run | ✅ run | ✅ run (tau) | ✅ run |
+| ReSum | summarize + reset | ✅ run | ✅ run | ✅ run (tau v1) | — |
+| LangMem | reflection/summary | ✅ run | ✅ run | ✅ run (tau v1; tool_calls fix) | — |
+| LlamaIndex Memory | block memory | ✅ run | ✅ run | ✅ run (tau v1) | — |
+| Mem0 | fact store + retrieve | ✅ run | ✅ run (OpenAI cfg verified) | ✅ run (tau v1; tool-role fix) | — |
+| Zep/Graphiti | temporal KG | ✅ run (convmem-only; OpenAI provider added; scores 0 — quality probe pending) | — | — | — |
+| A-Mem | link-based memory | ✅ run (max_tokens shim; evolution now live) | — | — | — |
 | gold_rewrite | human upper bound | — | — | — | ✅ run |
 
 T2 gains 5 conditions for free (adapters existed, now wired into
@@ -177,15 +209,17 @@ NOT restructure any agentic run to chase the discount.
    already in longify's metadata).
 3. F1 probe generator (gold values come from captured Tier-3 `raw_content` —
    already stored by the observability layer).
-4. `run_convmem` provider plumb-through for `OPENAI_BASE_URL` (Colab endpoint) —
-   verify the registry honors it end-to-end with one stub call.
+4. ~~`run_convmem` provider plumb-through~~ **DONE for --provider openai**
+   (Jul 20 all-9-condition LoCoMo run); `OPENAI_BASE_URL` (Colab endpoint)
+   still needs one stub-call verification.
 5. ~~Wire `log_eval_run(...)` into script tails~~ **DONE** for
    run_appworld/run_tau2 (CORAL notebook logs from result JSON; run_cosql's
    checkpointed summary is printed by the runner — log from the T2 notebook).
 6. ~~OpenAI Batch helper~~ **DONE** (`syringe/llm/openai_batch.py`, §6c).
-7. ~~Extra CoSQL baselines~~ **DONE** (§6b; verify mem0/llamaindex model
-   config against OpenAI before the paid run — their adapter defaults are
-   Gemini-named).
+7. ~~Extra CoSQL baselines~~ **DONE** (§6b; mem0/llamaindex OpenAI model
+   config verified in the Jul 20 smokes).
+8. ~~convmem + taubench runner condition wiring~~ **DONE** (Jul 20: all 9
+   convmem conds and all 7 taubench conds exposed via CLI).
 
 ## 8. Execution order (Jul 13 → freeze Jul 22)
 
@@ -202,7 +236,9 @@ NOT restructure any agentic run to chase the discount.
 ## 9. Honest scope cuts already decided
 
 - LongMemEval full run: **cut** (LoCoMo carries the conversational axis;
-  LME cited + loader kept for camera-ready).
+  LME cited + loader kept for camera-ready). *Jul 20: loader/pipeline now
+  smoke-validated end to end; a full LME table stays out of scope unless a
+  gemma/Colab run is effectively free.*
 - ToolTurnBench: **cut** (CoSQL-Long + CORAL interleave protocol released
   as the benchmark artifact instead).
 - A-Mem/Zep as live baselines: convmem-only if reserve allows, else cited.
