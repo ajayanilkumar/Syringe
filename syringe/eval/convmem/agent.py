@@ -249,17 +249,22 @@ class Mem0ConvContext(ConvContextManager):
 
 
 class ZepConvContext(ConvContextManager):
-    """Zep / Graphiti temporal knowledge graph (embedded Kuzu, all-Gemini).
-    The graph-memory baseline on its home turf (conversational memory)."""
+    """Zep / Graphiti temporal knowledge graph (embedded Kuzu; OpenAI or
+    Gemini clients per ``provider``). The graph-memory baseline on its home
+    turf (conversational memory)."""
     name = "zep"
 
-    def __init__(self, llm_model: str = "gemini-2.5-flash", top_k: int = 15):
+    def __init__(self, llm_model: str = None, top_k: int = 15,
+                 provider: str = "openai"):
         self._llm_model = llm_model
         self._top_k = top_k
+        self._provider = provider
 
     def reset(self):
         from ..memory_baselines import ZepGraphitiMemory
-        self._mem = ZepGraphitiMemory(llm_model=self._llm_model, top_k=self._top_k)
+        self._mem = ZepGraphitiMemory(llm_model=self._llm_model,
+                                      top_k=self._top_k,
+                                      provider=self._provider)
 
     def record(self, role, content, dia_id=None, date=None):
         self._mem.add_turns([{"role": role, "content": content}])

@@ -609,39 +609,64 @@ class ZepGraphitiMemory:
 
     _EMBED_DIM = 768  # gemini-embedding-001
 
-    def __init__(self, llm_model: str = "gemini-2.5-flash",
-                 reranker_model: str = "gemini-2.5-flash-lite",
-                 embed_model: str = "models/gemini-embedding-001",
-                 top_k: int = 15, db_path: Optional[str] = None):
+    def __init__(self, llm_model: Optional[str] = None,
+                 reranker_model: Optional[str] = None,
+                 embed_model: Optional[str] = None,
+                 top_k: int = 15, db_path: Optional[str] = None,
+                 provider: str = "openai"):
         import tempfile
         self._top_k = top_k
         self._db_path = db_path or os.path.join(
             tempfile.mkdtemp(prefix="zep_kuzu_"), "g.kuzu")
         self._graphiti = None
-        self._llm_model = llm_model
-        self._reranker_model = reranker_model
-        self._embed_model = embed_model
+        self._provider = provider
+        if provider == "openai":
+            self._llm_model = llm_model or "gpt-5.4-nano"
+            self._reranker_model = reranker_model or "gpt-5.4-nano"
+            self._embed_model = embed_model or "text-embedding-3-small"
+            self._embed_dim = 1536
+        else:  # gemini (legacy path)
+            self._llm_model = llm_model or "gemini-2.5-flash"
+            self._reranker_model = reranker_model or "gemini-2.5-flash-lite"
+            self._embed_model = embed_model or "models/gemini-embedding-001"
+            self._embed_dim = self._EMBED_DIM
         self._ready = False
 
     def _build(self):
         from graphiti_core import Graphiti
         from graphiti_core.driver.kuzu_driver import KuzuDriver
-        from graphiti_core.llm_client.gemini_client import GeminiClient
         from graphiti_core.llm_client.config import LLMConfig
-        from graphiti_core.embedder.gemini import GeminiEmbedder, GeminiEmbedderConfig
-        from graphiti_core.cross_encoder.gemini_reranker_client import GeminiRerankerClient
 
-        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         driver = KuzuDriver(db=self._db_path)
         self._driver = driver
-        self._graphiti = Graphiti(
-            graph_driver=driver,
-            llm_client=GeminiClient(config=LLMConfig(api_key=key, model=self._llm_model)),
-            embedder=GeminiEmbedder(config=GeminiEmbedderConfig(
-                api_key=key, embedding_model=self._embed_model, embedding_dim=self._EMBED_DIM)),
-            cross_encoder=GeminiRerankerClient(config=LLMConfig(
-                api_key=key, model=self._reranker_model)),
-        )
+        if self._provider == "openai":
+            from graphiti_core.llm_client.openai_client import OpenAIClient
+            from graphiti_core.embedder.openai import (OpenAIEmbedder,
+                                                       OpenAIEmbedderConfig)
+            from graphiti_core.cross_encoder.openai_reranker_client import (
+                OpenAIRerankerClient)
+            key = os.environ.get("OPENAI_API_KEY")
+            llm_client = OpenAIClient(config=LLMConfig(api_key=key, model=self._llm_model))
+            embedder = OpenAIEmbedder(config=OpenAIEmbedderConfig(
+                api_key=key, embedding_model=self._embed_model,
+                embedding_dim=self._embed_dim))
+            cross_encoder = OpenAIRerankerClient(config=LLMConfig(
+                api_key=key, model=self._reranker_model))
+        else:
+            from graphiti_core.llm_client.gemini_client import GeminiClient
+            from graphiti_core.embedder.gemini import (GeminiEmbedder,
+                                                       GeminiEmbedderConfig)
+            from graphiti_core.cross_encoder.gemini_reranker_client import (
+                GeminiRerankerClient)
+            key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+            llm_client = GeminiClient(config=LLMConfig(api_key=key, model=self._llm_model))
+            embedder = GeminiEmbedder(config=GeminiEmbedderConfig(
+                api_key=key, embedding_model=self._embed_model,
+                embedding_dim=self._embed_dim))
+            cross_encoder = GeminiRerankerClient(config=LLMConfig(
+                api_key=key, model=self._reranker_model))
+        self._graphiti = Graphiti(graph_driver=driver, llm_client=llm_client,
+                                  embedder=embedder, cross_encoder=cross_encoder)
 
     async def _ensure_ready(self):
         if self._ready:

@@ -119,11 +119,8 @@ def main():
         "langmem": lambda: LangMemConvContext(model_name=baseline_model),
         "llamaindex": lambda: LlamaIndexConvContext(llm_model=baseline_model),
         "mem0": lambda: Mem0ConvContext(llm_model=baseline_model),
-        # Zep/Graphiti is wired Gemini-only (GeminiClient/GeminiEmbedder/
-        # GeminiReranker inside ZepGraphitiMemory) — passing an OpenAI model
-        # name just makes every Graphiti call fail with an empty error. Use
-        # its Gemini defaults; requires GEMINI_API_KEY/GOOGLE_API_KEY.
-        "zep": lambda: ZepConvContext(),
+        "zep": lambda: ZepConvContext(llm_model=baseline_model,
+                                      provider=args.provider),
         "amem": lambda: AMemConvContext(llm_backend="openai", llm_model=baseline_model),
     }
     want = [c.strip() for c in args.conditions.split(",")]
