@@ -49,8 +49,9 @@ def main():
     from syringe.eval.coral import load_coral, interleave_sessions
     from syringe.eval.coral.loader import load_corpus
     from syringe.eval.coral.runner import (
-        BM25Index, FullHistory, GoldRewrite, RawQuestion, RecentWindow,
-        SyringeQuery, run_condition)
+        BM25Index, FrameworkQuery, FullHistory, GoldRewrite, RawQuestion,
+        RecentWindow, SyringeQuery, _LangMemAdapter, _ReSumAdapter,
+        run_condition)
 
     print("loading conversations...")
     base = load_coral(args.data_dir)
@@ -81,6 +82,33 @@ def main():
             conditions[name] = FullHistory()
         elif name == "gold_rewrite":
             conditions[name] = GoldRewrite()
+        elif name in ("mem0", "langmem", "llamaindex", "zep", "amem", "resum"):
+            # Framework baselines as query-formers (FrameworkQuery): same
+            # explicit memory-informed resolution step Syringe gets natively;
+            # the variable is what each memory system retrieved. Provider-
+            # matched models (same pattern as run_cosql/run_convmem).
+            from syringe.llm import make_summary_llm
+            _resolver = make_summary_llm()   # light tier; provider via env
+            _bm = "gpt-5.4-nano"
+            if name == "mem0":
+                from syringe.eval.memory_baselines import Mem0Memory
+                _factory = (lambda: Mem0Memory(llm_model=_bm, query_mode=True))
+            elif name == "langmem":
+                _factory = (lambda: _LangMemAdapter(model_name=_bm))
+            elif name == "llamaindex":
+                from syringe.eval.memory_baselines import LlamaIndexMemory
+                _factory = (lambda: LlamaIndexMemory(llm_model=_bm))
+            elif name == "zep":
+                from syringe.eval.memory_baselines import ZepGraphitiMemory
+                _factory = (lambda: ZepGraphitiMemory(llm_model=_bm,
+                                                      provider="openai"))
+            elif name == "amem":
+                from syringe.eval.memory_baselines import AMemMemory
+                _factory = (lambda: AMemMemory(llm_backend="openai",
+                                               llm_model=_bm))
+            else:  # resum
+                _factory = (lambda: _ReSumAdapter(_resolver))
+            conditions[name] = FrameworkQuery(_factory, _resolver, name=name)
         elif name in ("syringe", "syringe_no_entities"):
             from syringe import SyringeConfig
             from syringe.embeddings import OpenAIEmbeddingModel

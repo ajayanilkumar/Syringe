@@ -166,6 +166,121 @@ class GoldRewrite(QueryContext):
         return turn.gold_rewrite or turn.question
 
 
+_FRAMEWORK_RESOLVE_PROMPT = """You are resolving a conversational question into a \
+self-contained search query.
+
+The question below may use pronouns or ellipsis referring to earlier parts of a \
+conversation. MEMORY holds what a memory system retrieved about that earlier \
+conversation. Rewrite the question so it stands alone: replace pronouns and \
+vague references with the specific entities/topics they refer to, based ONLY on \
+MEMORY. Keep it one sentence. If MEMORY does not disambiguate the question, \
+return the question unchanged. Output ONLY the rewritten query, no preamble.
+
+MEMORY:
+{memory}
+
+QUESTION: {question}
+
+Standalone query:"""
+
+
+class FrameworkQuery(QueryContext):
+    """A memory FRAMEWORK as the query-former — the missing baseline arm.
+
+    Parity design: SyringeQuery's retrieval query comes from memory-informed
+    resolution (the router resolves the question over the routed memory).
+    Frameworks don't resolve queries natively, so each gets the SAME explicit
+    resolution step: ingest every exchange into the framework; at question
+    time, fetch its memory context for the raw question and have a resolver
+    LLM rewrite the question standalone from that context. The only variable
+    left is WHAT each memory system retrieved — which is the comparison.
+
+    ``make_memory``: zero-arg factory -> object with add_turns(messages) and
+    context(query=...) (the memory_baselines wrappers). ``resolver_llm``: an
+    LLMInterface for the rewrite (match the run's provider). Failure of either
+    piece degrades to the raw question — never crashes the sweep."""
+
+    def __init__(self, make_memory, resolver_llm, name: str = "framework"):
+        self._make_memory = make_memory
+        self._llm = resolver_llm
+        self.name = name
+        self._mem = None
+
+    def reset(self):
+        self._mem = self._make_memory()
+
+    def query(self, turn: CoralTurn) -> str:
+        try:
+            try:
+                ctx = self._mem.context(query=turn.question) or ""
+            except TypeError:  # recall-first stores expose context() w/o query
+                ctx = self._mem.context() or ""
+        except Exception:
+            ctx = ""
+        if not ctx.strip():
+            return turn.question
+        try:
+            resolved = self._llm.generate(
+                _FRAMEWORK_RESOLVE_PROMPT.format(memory=ctx[:6000],
+                                                 question=turn.question),
+                max_tokens=128).strip()
+            # Guard against chatty models: a resolution is one shortish line.
+            if resolved and len(resolved) < 500 and "\n\n" not in resolved:
+                return resolved
+        except Exception:
+            pass
+        return turn.question
+
+    def record(self, turn: CoralTurn):
+        try:
+            self._mem.add_turns([
+                {"role": "user", "content": turn.question},
+                {"role": "assistant", "content": turn.response or ""},
+            ])
+        except Exception:
+            pass  # a failed ingest must not kill the sweep
+
+
+class _LangMemAdapter:
+    """LangMemSummarizer -> add_turns/context shape for FrameworkQuery.
+    LangMem is a running-summary system: context = its summary of everything
+    ingested so far (query-independent, like its other harness adapters)."""
+
+    def __init__(self, model_name: str, max_tokens: int = 3000):
+        from ..memory_baselines import LangMemSummarizer
+        self._s = LangMemSummarizer(model_name=model_name, max_tokens=max_tokens)
+        self._messages: list = []
+
+    def add_turns(self, messages):
+        self._messages.extend(messages)
+
+    def context(self, query=None):
+        if not self._messages:
+            return ""
+        return self._s.summarize_to_text(self._messages)
+
+
+class _ReSumAdapter:
+    """ReSumSummarizer -> add_turns/context shape. ReSum is query-aware by
+    design (summarize(question, conversation)), so it gets the query."""
+
+    def __init__(self, llm, max_summary_tokens: int = 512):
+        from ..memory_baselines import ReSumSummarizer
+        self._s = ReSumSummarizer(llm, max_summary_tokens)
+        self._lines: list = []
+
+    def add_turns(self, messages):
+        for m in messages:
+            c = (m.get("content") or "").strip()
+            if c:
+                self._lines.append(f"{m.get('role', 'user')}: {c}")
+
+    def context(self, query=None):
+        if not self._lines:
+            return ""
+        return self._s.summarize(query or "", "\n".join(self._lines))
+
+
 class SyringeQuery(QueryContext):
     """Syringe as the query-former: ingest the stream; at question time the v4
     router resolves the question to self-contained form over the routed memory.
