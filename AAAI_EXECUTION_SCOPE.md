@@ -164,13 +164,24 @@ a reviewer question we don't need.
 |---|---|---|---|---|---|
 | full_history | oracle ceiling | ✅ run | ✅ run | ✅ run | ✅ run |
 | recent/sliding window | truncation | ✅ run | ✅ run | ✅ run (tau) | ✅ run |
-| ReSum | summarize + reset | ✅ run | ✅ run | ✅ run (tau v1) | — |
-| LangMem | reflection/summary | ✅ run | ✅ run | ✅ run (tau v1; tool_calls fix) | — |
-| LlamaIndex Memory | block memory | ✅ run | ✅ run | ✅ run (tau v1) | — |
-| Mem0 | fact store + retrieve | ✅ run | ✅ run (OpenAI cfg verified) | ✅ run (tau v1; tool-role fix) | — |
-| Zep/Graphiti | temporal KG | ✅ run (convmem-only; OpenAI provider added; scores 0 — quality probe pending) | — | — | — |
-| A-Mem | link-based memory | ✅ run (max_tokens shim; evolution now live) | — | — | — |
+| ReSum | summarize + reset | ✅ run | ✅ run | ✅ run (tau v1) | ✅ wired (FrameworkQuery) |
+| LangMem | reflection/summary | ✅ run | ✅ run | ✅ run (tau v1; tool_calls fix) | ✅ wired (FrameworkQuery) |
+| LlamaIndex Memory | block memory | ✅ run | ✅ run | ✅ run (tau v1) | ✅ wired (FrameworkQuery) |
+| Mem0 | fact store + retrieve | ✅ run | ✅ run (OpenAI cfg verified) | ✅ run (tau v1; tool-role fix) | ✅ wired (FrameworkQuery) |
+| Zep/Graphiti | temporal KG | ✅ run (OpenAI provider added; scores 0 — quality probe pending) | — | — | ✅ wired (FrameworkQuery) |
+| A-Mem | link-based memory | ✅ run (max_tokens shim; evolution now live) | — | — | ✅ wired (FrameworkQuery) |
 | gold_rewrite | human upper bound | — | — | — | ✅ run |
+
+**Jul 20 addition — CORAL framework arms (`FrameworkQuery`,
+`syringe/eval/coral/runner.py`):** every framework baseline is now a CORAL
+query-former via a shared memory-informed resolution step (framework
+retrieves; a resolver LLM rewrites the question standalone from that
+context — the same power Syringe's router has natively). Wired in
+run_coral.py as conditions mem0/langmem/llamaindex/zep/amem/resum;
+offline-tested, NOT yet live-run (framework internal LLM calls + resolver ≈
+syringe-arm cost per session per framework → run on Colab endpoint or with
+explicit sign-off; T4's locked headline row stays the query-forming set,
+framework arms are an appendix/camera-ready table).
 
 T2 gains 5 conditions for free (adapters existed, now wired into
 `run_cosql.py`: recent_history, resum, langmem, llamaindex, mem0 — with
