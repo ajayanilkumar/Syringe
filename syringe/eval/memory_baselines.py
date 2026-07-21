@@ -310,11 +310,20 @@ class LlamaIndexMemory:
         if block_mode not in ("facts", "vector"):
             raise ValueError("block_mode must be 'facts' or 'vector'")
         self.block_mode = block_mode
-        # Provider by model-name prefix: gpt-* -> OpenAI (honors OPENAI_BASE_URL,
-        # incl. a Colab vLLM endpoint); else Gemini (legacy default).
+        # Provider by model-name prefix: gpt-* -> OpenAI; else Gemini (legacy
+        # default). Unlike langchain's ChatOpenAI, LIOpenAI does NOT read
+        # OPENAI_BASE_URL from the environment on its own (confirmed live: it
+        # silently falls back to the real OpenAI API and 401s on a fake local
+        # key) -- api_base must be passed explicitly for a Colab vLLM
+        # endpoint or a local llama.cpp server to actually be used.
         if llm_model.startswith("gpt"):
+            import os as _os
             from llama_index.llms.openai import OpenAI as LIOpenAI
-            llm = LIOpenAI(model=llm_model)
+            kw = {}
+            base = _os.getenv("OPENAI_BASE_URL")
+            if base:
+                kw["api_base"] = base
+            llm = LIOpenAI(model=llm_model, **kw)
         else:
             from llama_index.llms.google_genai import GoogleGenAI
             llm = GoogleGenAI(model=llm_model)
@@ -457,7 +466,14 @@ class Mem0Memory:
             from ..utils.model_cache import resolve_gguf_path
             from ..utils.llama_server import get_llama_server
             from sentence_transformers import SentenceTransformer
-            srv = get_llama_server(resolve_gguf_path(local_gguf))
+            # mem0's own fact-extraction prompt (running summary + recent
+            # turns + up to 2000 completion tokens) can exceed
+            # get_llama_server's 8192 default (seen live: 10210 tokens
+            # requested -> context_length_exceeded). Same env var
+            # run_convmem_local.py already uses for the main gguf LLM, so
+            # one knob controls both instead of silently disagreeing.
+            n_ctx = int(os.getenv("SYRINGE_GGUF_N_CTX", "8192"))
+            srv = get_llama_server(resolve_gguf_path(local_gguf), n_ctx=n_ctx)
             # embedding dim must match the local embedder (bge-large = 1024)
             dims = SentenceTransformer(local_embed).get_sentence_embedding_dimension()
             cfg = {

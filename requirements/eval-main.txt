@@ -63,6 +63,26 @@ graphiti-core==0.29.2
 #     OPENAI_API_KEY at runtime) ---
 agentic-memory @ git+https://github.com/agiresearch/A-mem.git
 
+# --- local gguf inference (Colab/offline baseline runs, scripts/
+#     run_convmem_local.py --provider gguf) ---
+llama-cpp-python[server]==0.3.32  # [server] extra is REQUIRED for
+                                   # syringe.utils.llama_server's OpenAI-
+                                   # compatible local endpoint (used to route
+                                   # framework baselines -- mem0/langmem/
+                                   # llamaindex -- through a local model
+                                   # instead of a real API call under
+                                   # --provider gguf). Without the extra,
+                                   # `python -m llama_cpp.server` fails at
+                                   # import with ModuleNotFoundError for
+                                   # sse_starlette then starlette_context —
+                                   # both missing, found live while wiring
+                                   # this session.
+sse-starlette==3.0.3
+starlette-context==0.3.6
+pydantic-settings==2.14.1
+PyYAML==6.0.3
+# (sentence-transformers already pinned above — Mem0's backend="local" mode reuses it)
+
 # --- dev / tests ---
 pytest==8.4.2
 pytest-asyncio==1.4.0

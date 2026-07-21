@@ -132,8 +132,34 @@ def main():
     # inside memory_baselines, gemini names keep the legacy path). Each
     # baseline probe-constructs at startup and skips loudly if its package
     # is missing — no silent absence.
-    baseline_model = ("gpt-5.4-nano" if args.provider == "openai"
-                      else "gemini-3.1-flash-lite")
+    #
+    # gguf is the ONE case that needs special handling: it used to fall into
+    # the "else" (Gemini) branch below, silently making every framework
+    # baseline call Gemini's real API (needs GEMINI_API_KEY, NOT free/local)
+    # under a provider whose whole point is $0/offline. mem0 already has a
+    # first-class local backend (backend="local" -> llama.cpp server +
+    # local embedder, see memory_baselines.Mem0Memory) — just never wired
+    # through here. langmem/llamaindex have no local-backend PARAMETER, but
+    # their OpenAI clients (ChatOpenAI / LIOpenAI) both honor OPENAI_BASE_URL
+    # for real, so pointing that at the SAME local llama.cpp server + a
+    # gpt-*-prefixed model name (so they dispatch to their OpenAI branch,
+    # not Gemini) routes them local too, with zero new per-framework code.
+    if args.provider == "gguf":
+        baseline_model = "gpt-5.4-nano"   # dispatch to the OpenAI branch in each wrapper
+        mem0_backend = "local"
+        from syringe.utils.model_cache import resolve_gguf_path
+        from syringe.utils.llama_server import get_llama_server
+        _srv = get_llama_server(resolve_gguf_path(
+            os.getenv("SYRINGE_AGENT_MODEL", "gemma-4-e4b-it-qat-q4_0.gguf")))
+        os.environ["OPENAI_BASE_URL"] = _srv.base_url
+        os.environ.setdefault("OPENAI_API_KEY", "sk-local")   # SDKs require a non-empty key
+        print(f"[gguf] framework baselines routed to local llama-server "
+              f"at {_srv.base_url} (mem0 via backend='local', langmem/llamaindex "
+              f"via OPENAI_BASE_URL) — NOT Gemini, NOT the real OpenAI API.",
+              flush=True)
+    else:
+        baseline_model = "gpt-5.4-nano" if args.provider == "openai" else "gemini-3.1-flash-lite"
+        mem0_backend = "openai" if args.provider == "openai" else "gemini"
     all_conditions = {
         "syringe": _syringe,
         "full_history": lambda: FullHistoryConvContext(),
@@ -141,7 +167,7 @@ def main():
         "resum": lambda: ReSumConvContext(agent_llm),
         "langmem": lambda: LangMemConvContext(model_name=baseline_model),
         "llamaindex": lambda: LlamaIndexConvContext(llm_model=baseline_model),
-        "mem0": lambda: Mem0ConvContext(llm_model=baseline_model),
+        "mem0": lambda: Mem0ConvContext(llm_model=baseline_model, backend=mem0_backend),
         "zep": lambda: ZepConvContext(llm_model=baseline_model,
                                       provider=args.provider),
         "amem": lambda: AMemConvContext(llm_backend="openai", llm_model=baseline_model),
