@@ -48,7 +48,11 @@ def main():
     ap.add_argument("--agent-model", default="gpt-5.4-mini")
     ap.add_argument("--user-model", default="gpt-5.4-mini")
     ap.add_argument("--conditions", default="syringe_agent",
-                    help="comma list: llm_agent,syringe_agent")
+                    help="comma list: llm_agent,syringe_agent,recent_history,"
+                         "resum,langmem")
+    ap.add_argument("--langmem-model", default="gpt-5.4-nano",
+                    help="model for the langmem baseline's own internal "
+                         "summarizer LLM (independent of --agent-model)")
     ap.add_argument("--max-steps", type=int, default=200,
                     help="tau2's own default; telecom troubleshooting needs "
                          "the headroom (40 was hitting MAX_STEPS)")
@@ -66,7 +70,8 @@ def main():
     from syringe import SyringeConfig
     from syringe.embeddings import OpenAIEmbeddingModel
     from syringe.eval.tau2 import register_syringe_agent
-    from syringe.llm import make_tier_llms
+    from syringe.eval.tau2.agent import register_baseline_agents
+    from syringe.llm import make_tier_llms, make_summary_llm
 
     from syringe.core.config import apply_env_ablation
     cfg = apply_env_ablation(
@@ -78,6 +83,12 @@ def main():
         summary_llm=summary_llm, reasoning_llm=reasoning_llm,
         recent_token_budget=args.recent_budget,
         observe_label=f"tau2 · {args.domain}")
+    # B3 baselines (recent_history/resum/langmem) — registered unconditionally
+    # (cheap, no API calls at registration time) so any subset of
+    # --conditions can include them without a separate code path.
+    register_baseline_agents(
+        summary_llm=make_summary_llm(), langmem_model=args.langmem_model,
+        recent_token_budget=args.recent_budget)
 
     tasks = registry.get_tasks_loader(args.domain)()[: args.tasks]
     print(f"tau2 {args.domain}: {len(tasks)} tasks | agent {args.agent_model} | "

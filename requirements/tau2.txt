@@ -16,3 +16,11 @@ audioop-lts==0.2.2       # tau2's voice module imports audioop, removed in py3.1
 openai==2.45.0
 python-dotenv==1.0.1
 pytest==9.1.1            # run syringe/tests/test_tau2_agent.py in THIS venv
+
+# B3 baseline agents (LangMemLLMAgent, syringe/eval/tau2/agent.py) — dry-run
+# verified 2026-07-21: no conflicts with tau2's litellm/fastapi pins, safe to
+# coexist in this venv (unlike the eval-main <-> tau2 conflict this venv
+# exists to avoid).
+langmem==0.0.30
+langchain==1.3.9
+langchain-openai==1.3.2

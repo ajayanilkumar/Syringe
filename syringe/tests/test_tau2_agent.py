@@ -212,3 +212,146 @@ def test_agent_greeting_never_becomes_a_memory_turn():
     queries = [t.user_query for t in agent.sg.turns.values()]
     assert len(agent.sg.turns) == 2
     assert not any("How can I help" in q for q in queries), queries
+
+
+# --------------------------------------------------------------------------- #
+# B3 baseline agents (RecentHistoryLLMAgent, ResumLLMAgent, LangMemLLMAgent)
+# --------------------------------------------------------------------------- #
+
+from syringe.eval.tau2.agent import (  # noqa: E402
+    LangMemLLMAgent, RecentHistoryLLMAgent, ResumLLMAgent,
+    _lc_to_tau2_message, register_baseline_agents)
+
+
+def _env():
+    return registry.get_env_constructor("telecom")()
+
+
+def test_register_baseline_agents_installs_all_three():
+    names = register_baseline_agents()
+    assert set(names) == {"recent_history", "resum", "langmem"}
+    assert {"recent_history", "resum", "langmem"} <= set(registry.get_agents())
+
+
+def test_recent_history_drops_old_exchanges_keeps_recent_verbatim():
+    """Tiny budget forces truncation; must snap to a user-message boundary
+    (never orphan a tool result / assistant reply from its user turn) and
+    must always retain at least the latest exchange."""
+    env = _env()
+    agent = RecentHistoryLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
+                                  llm="stub-model", llm_args={}, recent_token_budget=15)
+    state = agent.get_init_state()
+    msgs = [
+        UserMessage(role="user", content="first user message with enough padding text " * 3),
+        UserMessage(role="user", content="second user message also padded out quite a bit " * 3),
+        UserMessage(role="user", content="third short one"),
+    ]
+    calls = []
+
+    def fake_generate(model, tools, messages, call_name, **kw):
+        calls.append(messages)
+        return AssistantMessage(role="assistant", content="ok")
+
+    with patch("syringe.eval.tau2.agent.generate", fake_generate):
+        for m in msgs:
+            _, state = agent.generate_next_message(m, state)
+
+    last_call = calls[-1]
+    non_system = [m for m in last_call if not isinstance(m, SystemMessage)]
+    assert isinstance(non_system[0], UserMessage)          # snapped to a user boundary
+    assert non_system[-1].content == "third short one"     # latest exchange always present
+    assert "first user message" not in " ".join(
+        getattr(m, "content", "") or "" for m in non_system)  # oldest genuinely dropped
+
+
+def test_resum_triggers_fresh_summary_each_over_budget_turn():
+    """ReSum re-summarizes the FULL history fresh at every trigger (not an
+    incremental fold) -- Wu et al. 2026 Algorithm 1, same contract as every
+    other benchmark's ReSum arm."""
+    env = _env()
+    calls = {"n": 0}
+
+    class _StubSummarizer:
+        def summarize(self, question, conversation):
+            calls["n"] += 1
+            return f"summary #{calls['n']}"
+
+    agent = ResumLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
+                          llm="stub-model", llm_args={},
+                          summary_llm=None, summary_trigger_tokens=5)
+    agent._summarizer = _StubSummarizer()  # swap in the stub post-construction
+    state = agent.get_init_state()
+
+    def fake_generate(model, tools, messages, call_name, **kw):
+        return AssistantMessage(role="assistant", content="ok")
+
+    msgs = [
+        UserMessage(role="user", content="first task, long enough to exceed the tiny trigger budget"),
+        UserMessage(role="user", content="second message, also comfortably over budget"),
+    ]
+    with patch("syringe.eval.tau2.agent.generate", fake_generate):
+        for m in msgs:
+            _, state = agent.generate_next_message(m, state)
+
+    assert calls["n"] == 2, "must re-summarize on every over-budget turn, not just the first"
+
+
+def test_langmem_conversion_never_mislabels_plain_reply_as_summary():
+    """Regression: an early version of _lc_to_tau2_message treated ANY
+    ai-typed message with no tool_calls as langmem's summary injection,
+    silently prefixing every ordinary assistant reply with
+    '[Earlier conversation summary]'. Only genuinely system-typed messages
+    (langmem's actual summary) should get that treatment."""
+    from langchain_core.messages import AIMessage, SystemMessage as LCSystemMessage
+
+    plain = _lc_to_tau2_message(AIMessage(content="just a normal reply"))
+    assert isinstance(plain, AssistantMessage)
+    assert plain.content == "just a normal reply"
+    assert "[Earlier conversation summary]" not in plain.content
+
+    summary = _lc_to_tau2_message(LCSystemMessage(content="the running summary"))
+    assert isinstance(summary, AssistantMessage)
+    assert "[Earlier conversation summary]" in summary.content
+
+
+def test_langmem_conversion_never_returns_none():
+    """Regression: the original fallthrough had no terminal return for a
+    plain ai-typed message with no tool_calls -- silently returned None,
+    which would crash downstream when treated as a message object."""
+    from langchain_core.messages import AIMessage
+
+    r = _lc_to_tau2_message(AIMessage(content="reply with no tool calls"))
+    assert r is not None
+    assert isinstance(r, AssistantMessage)
+
+
+def test_langmem_agent_runs_end_to_end_with_stubbed_summarizer():
+    """Full generate_next_message loop through LangMemLLMAgent with langmem's
+    summarize_messages call itself stubbed (offline: no LLM call needed to
+    verify the message-shape round-trip and history feed work)."""
+    env = _env()
+    agent = LangMemLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
+                            llm="stub-model", llm_args={})
+
+    def fake_summarize(messages):
+        # identity passthrough via the real _to_lc converter, proving the
+        # dict -> LangChain -> tau2 round trip survives real conversion.
+        return [agent._summarizer._to_lc(m) for m in messages]
+    agent._summarizer.summarize = fake_summarize
+
+    state = agent.get_init_state()
+    calls = []
+
+    def fake_generate(model, tools, messages, call_name, **kw):
+        calls.append(messages)
+        return AssistantMessage(role="assistant", content="ok")
+
+    msgs = [UserMessage(role="user", content="hello, my line is down")]
+    with patch("syringe.eval.tau2.agent.generate", fake_generate):
+        for m in msgs:
+            _, state = agent.generate_next_message(m, state)
+
+    assert calls, "generate must have been invoked"
+    non_system = [m for m in calls[-1] if not isinstance(m, SystemMessage)]
+    assert any(isinstance(m, UserMessage) and "line is down" in (m.content or "")
+              for m in non_system)

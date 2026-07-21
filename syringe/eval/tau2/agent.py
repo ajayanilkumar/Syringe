@@ -39,6 +39,7 @@ from tau2.data_model.message import (
     AssistantMessage,
     MultiToolMessage,
     SystemMessage,
+    ToolCall,
     ToolMessage,
     UserMessage,
 )
@@ -272,3 +273,236 @@ def register_syringe_agent(embedding_model=None, config=None, summary_llm=None,
 
     registry.register_agent_factory(factory, name)
     return name
+
+
+# --------------------------------------------------------------------------- #
+# Baseline agents (B3 notebook — tau2 needs real context-management baselines
+# beyond the built-in llm_agent (full-history); tau-bench v1 has
+# RecentHistoryTauContext/ReSumTauContext/LangMemTauContext but those are
+# built on a different interface (TauContextManager.messages()/record_*),
+# not tau2's LLMAgent. These three port the SAME mechanisms onto tau2's
+# actual API: get_init_state + _generate_next_message, same as
+# SyringeLLMAgent above — the only variable across all conditions (including
+# the built-in llm_agent) is how much/what of the history the agent sees.
+# --------------------------------------------------------------------------- #
+
+def _emit_and_return(reply, messages, t0, new_user_turn, benchmark_tag):
+    from syringe.observability import emit_agent_exchange
+    emit_agent_exchange(
+        benchmark_tag,
+        "\n".join(f"[{m.role}] {m.content or ''}" for m in messages),
+        (reply.content or "") + (
+            " | tool_calls: " + "; ".join(
+                f"{tc.name}({tc.arguments})" for tc in reply.tool_calls)
+            if getattr(reply, "tool_calls", None) else ""),
+        started_at=t0, n_messages=len(messages), new_user_turn=new_user_turn)
+    return reply
+
+
+class RecentHistoryLLMAgent(LLMAgent):
+    """Truncation baseline: keep only the most recent ``recent_token_budget``
+    tokens of history (snapped to a user-message boundary so tool-call
+    threading stays valid), drop everything older. No summary, no memory —
+    isolates "just forget the old stuff" from Syringe/ReSum/LangMem's
+    compress-instead-of-drop mechanisms. Mirrors
+    ``taubench.agent.RecentHistoryTauContext`` on tau2's interface."""
+
+    def __init__(self, tools, domain_policy: str, llm: str,
+                 llm_args: Optional[dict] = None,
+                 recent_token_budget: int = 4000):
+        super().__init__(tools=tools, domain_policy=domain_policy,
+                         llm=llm, llm_args=llm_args)
+        self._recent_token_budget = recent_token_budget
+
+    def _generate_next_message(self, message, state: LLMAgentState) -> AssistantMessage:
+        if isinstance(message, MultiToolMessage):
+            state.messages.extend(message.tool_messages)
+        else:
+            state.messages.append(message)
+        history = state.messages
+        start = self._recent_start(history)
+        recent = history[start:]
+        messages = [SystemMessage(role="system", content=self.system_prompt)] + recent
+        import time as _time
+        t0 = _time.time()
+        reply = generate(model=self.llm, tools=self.tools, messages=messages,
+                         call_name="agent_response", **self.llm_args)
+        return _emit_and_return(reply, messages, t0,
+                                isinstance(message, UserMessage), "tau2_recent_history")
+
+    def _recent_start(self, history: List[Any]) -> int:
+        last_user = None
+        for i in range(len(history) - 1, -1, -1):
+            if isinstance(history[i], UserMessage):
+                last_user = i
+                break
+        if last_user is None:
+            return 0
+        used, start = 0, len(history)
+        for i in range(len(history) - 1, -1, -1):
+            t = _msg_tokens(history[i])
+            if i >= last_user or used + t <= self._recent_token_budget:
+                start = i
+                used += t
+            else:
+                break
+        while start < last_user and not isinstance(history[start], UserMessage):
+            start += 1
+        return start
+
+
+class ResumLLMAgent(LLMAgent):
+    """ReSum baseline (Wu et al., 2026) on tau2: append-all until the history
+    approaches the trigger budget, then summarize the FULL accumulated
+    history fresh and hard-reset to (task, summary) — no verbatim-recent
+    window (that's RecentHistoryLLMAgent's job, not ReSum's). Reuses
+    ``memory_baselines.ReSumSummarizer`` so the summarization prompt is
+    identical to every other benchmark's ReSum arm."""
+
+    def __init__(self, tools, domain_policy: str, llm: str,
+                 llm_args: Optional[dict] = None,
+                 summary_llm=None, summary_trigger_tokens: int = 3000):
+        super().__init__(tools=tools, domain_policy=domain_policy,
+                         llm=llm, llm_args=llm_args)
+        from ..memory_baselines import ReSumSummarizer
+        self._summarizer = ReSumSummarizer(summary_llm)
+        self._trigger = summary_trigger_tokens
+        self._task_content: Optional[str] = None
+        self._summary: Optional[str] = None
+
+    def get_init_state(self, message_history=None) -> LLMAgentState:
+        state = super().get_init_state(message_history)
+        self._task_content = None
+        self._summary = None
+        return state
+
+    def _generate_next_message(self, message, state: LLMAgentState) -> AssistantMessage:
+        if isinstance(message, MultiToolMessage):
+            state.messages.extend(message.tool_messages)
+        else:
+            state.messages.append(message)
+        history = state.messages
+        if isinstance(message, UserMessage) and self._task_content is None:
+            self._task_content = message.content or ""
+
+        total_tok = sum(_msg_tokens(m) for m in history)
+        if total_tok > self._trigger:
+            convo_text = "\n".join(f"[{m.role}] {getattr(m, 'content', '') or ''}"
+                                   for m in history)
+            self._summary = self._summarizer.summarize(
+                self._task_content or "", convo_text)
+
+        if self._summary:
+            sys_content = (f"{self.system_prompt}\n\n"
+                           f"# Summary of progress so far\n{self._summary}")
+            last_user = None
+            for i in range(len(history) - 1, -1, -1):
+                if isinstance(history[i], UserMessage):
+                    last_user = i
+                    break
+            tail = history[last_user:] if last_user is not None else history[-1:]
+            messages = [SystemMessage(role="system", content=sys_content)] + tail
+        else:
+            messages = [SystemMessage(role="system", content=self.system_prompt)] + history
+
+        import time as _time
+        t0 = _time.time()
+        reply = generate(model=self.llm, tools=self.tools, messages=messages,
+                         call_name="agent_response", **self.llm_args)
+        return _emit_and_return(reply, messages, t0,
+                                isinstance(message, UserMessage), "tau2_resum")
+
+
+class LangMemLLMAgent(LLMAgent):
+    """LangMem baseline on tau2: real ``langmem.summarize_messages`` — a
+    running summary once history exceeds budget, verbatim recent turns
+    otherwise. Reuses ``memory_baselines.LangMemSummarizer`` so the
+    summarization mechanism is identical to every other benchmark's LangMem
+    arm; only the message-shape adapter (tau2 pydantic <-> dict) differs."""
+
+    def __init__(self, tools, domain_policy: str, llm: str,
+                 llm_args: Optional[dict] = None,
+                 model_name: str = "gpt-5.4-nano", max_tokens: int = 3000):
+        super().__init__(tools=tools, domain_policy=domain_policy,
+                         llm=llm, llm_args=llm_args)
+        from ..memory_baselines import LangMemSummarizer
+        self._summarizer = LangMemSummarizer(model_name=model_name, max_tokens=max_tokens)
+
+    def _generate_next_message(self, message, state: LLMAgentState) -> AssistantMessage:
+        if isinstance(message, MultiToolMessage):
+            state.messages.extend(message.tool_messages)
+        else:
+            state.messages.append(message)
+        history = state.messages
+        dicts = [_to_openai_dict(m) for m in history]
+        lc = self._summarizer.summarize(dicts)
+        recent = [_lc_to_tau2_message(m) for m in lc]
+        messages = [SystemMessage(role="system", content=self.system_prompt)] + recent
+        import time as _time
+        t0 = _time.time()
+        reply = generate(model=self.llm, tools=self.tools, messages=messages,
+                         call_name="agent_response", **self.llm_args)
+        return _emit_and_return(reply, messages, t0,
+                                isinstance(message, UserMessage), "tau2_langmem")
+
+
+def _lc_to_tau2_message(m):
+    """LangChain message -> tau2 pydantic message (inverse of _to_openai_dict
+    -> LangMemSummarizer's internal _to_lc). Summary messages arrive as
+    SystemMessage/AIMessage from langmem; recent verbatim turns round-trip
+    through their original type where distinguishable."""
+    role = getattr(m, "type", None)
+    content = getattr(m, "content", "") or ""
+    if role == "system":
+        # ONLY langmem's injected running-summary message is "system"-typed
+        # here (this function never sees the real tau2 system prompt, which
+        # is prepended separately) -- it has no clean tau2 role mapping, so
+        # surface it as an assistant note rather than impersonating a real
+        # tool-calling turn. A genuine "ai"-typed message with no tool_calls
+        # is an ordinary assistant reply and must NOT get this treatment.
+        return AssistantMessage(role="assistant", content=f"[Earlier conversation summary]\n{content}")
+    if role == "human":
+        return UserMessage(role="user", content=content)
+    if role == "tool":
+        return ToolMessage(role="tool", id=getattr(m, "tool_call_id", "unknown"), content=content)
+    tool_calls = getattr(m, "tool_calls", None)
+    if tool_calls:
+        return AssistantMessage(role="assistant", content=content or None, tool_calls=[
+            ToolCall(id=tc.get("id", "unknown"), name=tc.get("name", ""),
+                     arguments=tc.get("args", {})) for tc in tool_calls])
+    # Ordinary assistant reply, no tool calls, not a summary injection.
+    return AssistantMessage(role="assistant", content=content)
+    return AssistantMessage(role="assistant", content=content)
+
+
+def register_baseline_agents(summary_llm=None, langmem_model: str = "gpt-5.4-nano",
+                             recent_token_budget: int = 4000,
+                             resum_trigger_tokens: int = 3000):
+    """Register the three tau2 baseline agents (B3 notebook) under
+    'recent_history', 'resum', 'langmem'. ``summary_llm`` powers ReSum's
+    summarization call (an LLMInterface, matching every other ReSum arm);
+    LangMem drives its own internal model via ``langmem_model``."""
+    from tau2.registry import registry
+
+    def recent_factory(tools, domain_policy, **kwargs):
+        return RecentHistoryLLMAgent(
+            tools=tools, domain_policy=domain_policy,
+            llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"),
+            recent_token_budget=recent_token_budget)
+
+    def resum_factory(tools, domain_policy, **kwargs):
+        return ResumLLMAgent(
+            tools=tools, domain_policy=domain_policy,
+            llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"),
+            summary_llm=summary_llm, summary_trigger_tokens=resum_trigger_tokens)
+
+    def langmem_factory(tools, domain_policy, **kwargs):
+        return LangMemLLMAgent(
+            tools=tools, domain_policy=domain_policy,
+            llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"),
+            model_name=langmem_model)
+
+    registry.register_agent_factory(recent_factory, "recent_history")
+    registry.register_agent_factory(resum_factory, "resum")
+    registry.register_agent_factory(langmem_factory, "langmem")
+    return ["recent_history", "resum", "langmem"]
