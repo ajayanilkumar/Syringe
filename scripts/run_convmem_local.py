@@ -28,6 +28,14 @@ except Exception:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", default="locomo")
+    ap.add_argument("--mode", default="interleave", choices=["interleave", "stack"],
+                    help="interleave: N samples' sessions woven round-robin "
+                         "(the interference regime — topics scatter, testing "
+                         "whether a condition can still find an old thread "
+                         "amid unrelated ones). stack: sample 1 in full, then "
+                         "sample 2, ... in arrival order (the native/control "
+                         "regime — no cross-topic interference, isolates "
+                         "whether raw session LENGTH alone causes collapse).")
     ap.add_argument("--n-grid", type=int, nargs="+", default=[1, 3, 6])
     ap.add_argument("--max-qa", type=int, default=40)
     ap.add_argument("--max-turns", type=int, default=60)
@@ -152,7 +160,7 @@ def main():
           f"max_qa={args.max_qa} max_turns={args.max_turns} "
           f"n_probe_samples={n_probe_samples}", flush=True)
 
-    MODE = "interleave"
+    MODE = args.mode
     AGENT_MODEL = agent_llm.model.replace("/", "-") if args.provider != "gguf" else "gemma-4-local"
     # Encode max_qa in the checkpoint tag: the probe set size is part of the
     # experiment identity, so a 5-QA smoke and a 20-QA run never collide under
