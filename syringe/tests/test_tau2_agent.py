@@ -227,10 +227,10 @@ def _env():
     return registry.get_env_constructor("telecom")()
 
 
-def test_register_baseline_agents_installs_all_three():
+def test_register_baseline_agents_installs_all_four():
     names = register_baseline_agents()
-    assert set(names) == {"recent_history", "resum", "langmem"}
-    assert {"recent_history", "resum", "langmem"} <= set(registry.get_agents())
+    assert set(names) == {"full_history", "recent_history", "resum", "langmem"}
+    assert set(names) <= set(registry.get_agents())
 
 
 def test_recent_history_drops_old_exchanges_keeps_recent_verbatim():
@@ -355,3 +355,45 @@ def test_langmem_agent_runs_end_to_end_with_stubbed_summarizer():
     non_system = [m for m in calls[-1] if not isinstance(m, SystemMessage)]
     assert any(isinstance(m, UserMessage) and "line is down" in (m.content or "")
               for m in non_system)
+
+
+def test_baseline_agents_start_an_observability_session():
+    """Every baseline agent (full_history/recent_history/resum/langmem) gets
+    a real observability session via get_init_state -> start_baseline_session
+    -- these have no Syringe graph, so without this hook their
+    agent_exchange spans would silently no-op (no active tracer)."""
+    import os
+    import tempfile
+    from syringe.observability import current_tracer, set_tracer
+    from syringe.observability.recorder import set_store
+    from syringe.observability.store import SQLiteObservabilityStore
+    from syringe.eval.tau2.agent import (ObservedFullHistoryLLMAgent,
+                                          RecentHistoryLLMAgent, ResumLLMAgent,
+                                          LangMemLLMAgent)
+
+    os.environ["SYRINGE_OBSERVE"] = "1"
+    set_tracer(None)
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = SQLiteObservabilityStore(os.path.join(tmpdir, "obs.db"))
+            set_store(store)
+            env = registry.get_env_constructor("telecom")()
+
+            agents = [
+                ObservedFullHistoryLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
+                                            llm="stub-model", llm_args={}),
+                RecentHistoryLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
+                                      llm="stub-model", llm_args={}),
+                ResumLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
+                             llm="stub-model", llm_args={}, summary_llm=None),
+                LangMemLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
+                               llm="stub-model", llm_args={}),
+            ]
+            for agent in agents:
+                set_tracer(None)
+                agent.get_init_state()
+                assert current_tracer() is not None, f"{type(agent).__name__} started no session"
+    finally:
+        os.environ.pop("SYRINGE_OBSERVE", None)
+        set_store(None)
+        set_tracer(None)

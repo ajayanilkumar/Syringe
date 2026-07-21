@@ -120,6 +120,86 @@ class _StoreSpanSink:
         pass
 
 
+def observed_baseline_session(label: str, benchmark: Optional[str] = None,
+                              store: Optional[SQLiteObservabilityStore] = None):
+    """Give a BASELINE condition (no Syringe graph) its own real observability
+    session — a session row in the store plus a tracer, so its
+    ``emit_agent_exchange`` calls actually land instead of silently no-op'ing.
+
+    Baselines never construct a ``Syringe``/``Recorder``, so without this
+    there is nothing to install a tracer and nowhere for a session row to
+    come from — every shared runner (cosql/appworld/tau-bench) deliberately
+    scopes non-syringe conditions to ``use_tracer(None)`` (so a stale tracer
+    left by a PRIOR syringe condition in the same process can't misattribute
+    their spans), which correctly means zero capture, by design, for a
+    baseline run today.
+
+    Use as a context manager around one baseline condition's work:
+        with observed_baseline_session("cosql long · mem0", benchmark="cosql"):
+            ... run the condition, calling emit_agent_exchange as usual ...
+
+    Not a no-op unless observability is off: mirrors ``observe_enabled()`` so
+    a call site can use this unconditionally and it costs nothing when
+    SYRINGE_OBSERVE is unset."""
+    from contextlib import contextmanager
+    from .ids import new_id
+    from .trace import Tracer, use_tracer
+
+    @contextmanager
+    def _cm():
+        if not observe_enabled():
+            yield None
+            return
+        st = store or get_store()
+        session_id = new_id("ses")
+        st.upsert_session(session_id, label=label,
+                          metadata={"benchmark": benchmark, "kind": "baseline"})
+        tracer = Tracer(session_id=session_id, sink=_StoreSpanSink(st))
+        with use_tracer(tracer):
+            yield session_id
+
+    return _cm()
+
+
+def start_baseline_session(label: str, benchmark: Optional[str] = None,
+                           store: Optional[SQLiteObservabilityStore] = None
+                           ) -> Optional[str]:
+    """Long-lived variant of ``observed_baseline_session`` for a conversation
+    that spans many separate calls with no single enclosing ``with`` block
+    (e.g. tau2's ``LLMAgent.get_init_state()`` fires once per conversation,
+    then ``_generate_next_message`` fires many times afterward — there is no
+    natural place to close a context manager between them).
+
+    Installs a tracer directly via ``set_tracer`` (never restored), marked
+    ``_recorder_owned`` — same ownership contract as ``Recorder._install_tracer``,
+    so the NEXT session's ``start_baseline_session`` or ``Recorder`` correctly
+    takes over instead of respecting a stale tracer from THIS one (the exact
+    bug fixed earlier for Syringe-side sessions: every conversation after the
+    first in a process was silently misattributed onto it). A caller-scoped
+    tracer (tests, a `with use_tracer(...)` block) is still respected and
+    left untouched.
+
+    Call once per conversation (typically from ``get_init_state``). Returns
+    the session_id, or None when observability is off — check for None if
+    the caller wants to skip other observability work."""
+    from .ids import new_id
+    from .trace import Tracer, current_tracer, set_tracer
+
+    if not observe_enabled():
+        return None
+    cur = current_tracer()
+    if cur is not None and not getattr(cur, "_recorder_owned", False):
+        return getattr(cur, "session_id", None)  # respect a caller-scoped tracer
+    st = store or get_store()
+    session_id = new_id("ses")
+    st.upsert_session(session_id, label=label,
+                      metadata={"benchmark": benchmark, "kind": "baseline"})
+    tracer = Tracer(session_id=session_id, sink=_StoreSpanSink(st))
+    tracer._recorder_owned = True
+    set_tracer(tracer)
+    return session_id
+
+
 class Recorder:
     """Bound to one SessionGraph; writes its history to the shared store."""
 

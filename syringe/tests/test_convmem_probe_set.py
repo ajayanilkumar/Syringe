@@ -98,3 +98,54 @@ def test_locomo_shaped_samples_unaffected_by_lme_fix(tmp_path):
     questions_per_n = [set(c.asked) for c in contexts]
     assert questions_per_n[0] == questions_per_n[1] == questions_per_n[2]
     assert questions_per_n[0] == {"q0_0", "q0_1", "q0_2", "q0_3"}
+
+
+def test_baseline_conditions_get_their_own_observability_session(tmp_path):
+    """Regression: baseline conditions used to be scoped to use_tracer(None)
+    (correct to avoid misattributing onto a stale syringe tracer, but zero
+    capture as a side effect). Now they get a real per-(condition,N) session
+    via observed_baseline_session, matching syringe's own per-block
+    Syringe()-construction granularity."""
+    import os
+    from syringe.observability import current_tracer, emit_agent_exchange, set_tracer
+    from syringe.observability.recorder import set_store
+    from syringe.observability.store import SQLiteObservabilityStore
+
+    os.environ["SYRINGE_OBSERVE"] = "1"
+    set_tracer(None)
+    try:
+        store = SQLiteObservabilityStore(str(tmp_path / "obs.db"))
+        set_store(store)
+
+        class _EmittingContext(_RecordingContext):
+            def context(self, query):
+                emit_agent_exchange("convmem", f"prompt for {query}", "answer")
+                return super().context(query)
+
+        samples = [_sample(i, n_qa=1) for i in range(2)]
+        ckpt = JSONLCheckpoint(str(tmp_path / "ckpt.jsonl"))
+        run_accumulation_checkpointed(
+            ckpt, {"mem0": _EmittingContext}, samples, _StubLLM(), _StubLLM(),
+            n_grid=[1], mode="interleave", n_probe_samples=1,
+            max_qa=None, max_turns=None, progress=False)
+
+        assert current_tracer() is None  # scope exited cleanly
+
+        import sqlite3
+        conn = sqlite3.connect(str(tmp_path / "obs.db"))
+        rows = conn.execute(
+            "SELECT session_id, label FROM sessions WHERE label LIKE 'convmem%'").fetchall()
+        assert len(rows) == 1
+        session_id, label = rows[0]
+        assert label == "convmem interleave · mem0 · N1"
+        # TWO distinct agent_exchange spans land in this one session: the
+        # context-assembly call (this test's _EmittingContext.context
+        # override) AND runner.answer_question's own real emit_agent_exchange
+        # call for the actual answer generation -- both belong to the same
+        # (condition, N) block, so both correctly share one session.
+        spans = [s for s in store.get_spans(session_id) if s["name"] == "agent_exchange"]
+        assert len(spans) == 2
+    finally:
+        os.environ.pop("SYRINGE_OBSERVE", None)
+        set_store(None)
+        set_tracer(None)

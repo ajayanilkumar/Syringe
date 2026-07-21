@@ -313,12 +313,17 @@ def run_accumulation_checkpointed(
                 done += 1
                 continue
             from contextlib import nullcontext
-            from ...observability import use_tracer
-            # Baselines install no tracer of their own; scope them to None so
-            # their agent_exchange spans can't attach to a stale syringe
-            # session left in the contextvar by a prior condition.
+            from ...observability.recorder import observed_baseline_session
+            # Syringe conditions get a session per (condition, N) block via
+            # their own Syringe() construction inside run_block's cm.reset().
+            # Baselines have no Syringe graph, so give them the same
+            # granularity explicitly — one real observability session per
+            # block, labeled to match, instead of the stale-tracer-avoidance
+            # use_tracer(None) this used to be (which correctly prevented
+            # misattribution but also meant zero capture for baselines).
             _scope = (nullcontext() if cond_name.startswith("syringe")
-                      else use_tracer(None))
+                      else observed_baseline_session(
+                          f"convmem {mode} · {cond_name} · N{n}", benchmark="convmem"))
             try:
                 with _scope:
                     m = run_block(samples[:n], agent_llm, judge_llm, factory(),

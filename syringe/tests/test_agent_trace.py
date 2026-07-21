@@ -14,6 +14,7 @@ import time
 from syringe.observability import (
     MemorySink,
     Tracer,
+    current_tracer,
     emit_agent_exchange,
     set_tracer,
     use_tracer,
@@ -148,3 +149,159 @@ def test_caller_scoped_tracer_still_respected(tmp_path):
     finally:
         set_tracer(None)
         set_store(None)
+
+
+# --------------------------------------------------------------------------- #
+# observed_baseline_session — gives a BASELINE condition (no Syringe graph)
+# its own real session + tracer, so its agent_exchange calls actually land.
+# --------------------------------------------------------------------------- #
+
+import json
+
+from syringe.observability.recorder import observed_baseline_session, set_store
+from syringe.observability.store import SQLiteObservabilityStore
+
+
+def test_baseline_session_captures_a_real_span(tmp_path):
+    import os
+    os.environ["SYRINGE_OBSERVE"] = "1"
+    try:
+        store = SQLiteObservabilityStore(str(tmp_path / "obs.db"))
+        set_store(store)
+        with observed_baseline_session("cosql long · mem0", benchmark="cosql") as sid:
+            assert sid is not None
+            emit_agent_exchange("cosql", "test prompt", "test output")
+        spans = [s for s in store.get_spans(sid) if s["name"] == "agent_exchange"]
+        assert len(spans) == 1
+        fields = json.loads(spans[0]["fields"])
+        assert fields["payload_input"] == "test prompt"
+        assert fields["payload_output"] == "test output"
+    finally:
+        os.environ.pop("SYRINGE_OBSERVE", None)
+        set_store(None)
+
+
+def test_baseline_session_is_true_noop_when_observe_disabled(tmp_path):
+    import os
+    os.environ.pop("SYRINGE_OBSERVE", None)
+    set_store(None)
+    with observed_baseline_session("cosql long · mem0") as sid:
+        assert sid is None
+        assert current_tracer() is None
+        emit_agent_exchange("cosql", "x", "y")   # must not raise
+
+
+def test_sequential_baseline_sessions_do_not_cross_contaminate(tmp_path):
+    import os
+    os.environ["SYRINGE_OBSERVE"] = "1"
+    try:
+        store = SQLiteObservabilityStore(str(tmp_path / "obs.db"))
+        set_store(store)
+        with observed_baseline_session("cosql · full_history") as sid_a:
+            emit_agent_exchange("cosql", "A prompt", "A output")
+        with observed_baseline_session("cosql · mem0") as sid_b:
+            emit_agent_exchange("cosql", "B prompt", "B output")
+        assert sid_a != sid_b
+        fa = json.loads([s for s in store.get_spans(sid_a)
+                         if s["name"] == "agent_exchange"][0]["fields"])
+        fb = json.loads([s for s in store.get_spans(sid_b)
+                         if s["name"] == "agent_exchange"][0]["fields"])
+        assert fa["payload_input"] == "A prompt"
+        assert fb["payload_input"] == "B prompt"
+    finally:
+        os.environ.pop("SYRINGE_OBSERVE", None)
+        set_store(None)
+
+
+def test_baseline_session_tracer_scope_exits_cleanly(tmp_path):
+    import os
+    os.environ["SYRINGE_OBSERVE"] = "1"
+    try:
+        store = SQLiteObservabilityStore(str(tmp_path / "obs.db"))
+        set_store(store)
+        assert current_tracer() is None
+        with observed_baseline_session("x") as sid:
+            assert current_tracer() is not None
+            assert current_tracer().session_id == sid
+        assert current_tracer() is None
+    finally:
+        os.environ.pop("SYRINGE_OBSERVE", None)
+        set_store(None)
+
+
+# --------------------------------------------------------------------------- #
+# start_baseline_session — long-lived variant for a conversation spanning
+# many separate calls (tau2's get_init_state / _generate_next_message split)
+# --------------------------------------------------------------------------- #
+
+from syringe.observability.recorder import start_baseline_session
+
+
+def test_start_baseline_session_captures_across_multiple_calls(tmp_path):
+    import os
+    os.environ["SYRINGE_OBSERVE"] = "1"
+    try:
+        store = SQLiteObservabilityStore(str(tmp_path / "obs.db"))
+        set_store(store)
+        set_tracer(None)
+        sid = start_baseline_session("tau2 recent_history")
+        assert sid is not None
+        emit_agent_exchange("tau2", "turn 1", "out 1")
+        emit_agent_exchange("tau2", "turn 2", "out 2")
+        spans = [s for s in store.get_spans(sid) if s["name"] == "agent_exchange"]
+        assert len(spans) == 2
+    finally:
+        os.environ.pop("SYRINGE_OBSERVE", None)
+        set_store(None)
+        set_tracer(None)
+
+
+def test_start_baseline_session_takes_over_from_prior_conversation(tmp_path):
+    """Same ownership contract as Recorder._install_tracer: a second
+    conversation's session must REPLACE the first's recorder-owned tracer,
+    or every conversation after the first in a process gets misattributed."""
+    import os
+    os.environ["SYRINGE_OBSERVE"] = "1"
+    try:
+        store = SQLiteObservabilityStore(str(tmp_path / "obs.db"))
+        set_store(store)
+        set_tracer(None)
+        sid_a = start_baseline_session("conv A")
+        emit_agent_exchange("tau2", "A", "A-out")
+        sid_b = start_baseline_session("conv B")
+        assert sid_b != sid_a
+        assert current_tracer().session_id == sid_b
+        emit_agent_exchange("tau2", "B", "B-out")
+        a_spans = [s for s in store.get_spans(sid_a) if s["name"] == "agent_exchange"]
+        b_spans = [s for s in store.get_spans(sid_b) if s["name"] == "agent_exchange"]
+        assert len(a_spans) == 1 and len(b_spans) == 1
+    finally:
+        os.environ.pop("SYRINGE_OBSERVE", None)
+        set_store(None)
+        set_tracer(None)
+
+
+def test_start_baseline_session_respects_caller_scoped_tracer(tmp_path):
+    import os
+    os.environ["SYRINGE_OBSERVE"] = "1"
+    try:
+        store = SQLiteObservabilityStore(str(tmp_path / "obs.db"))
+        set_store(store)
+        mine = Tracer(session_id="ses_mine", sink=MemorySink())
+        set_tracer(mine)
+        start_baseline_session("should not replace mine")
+        assert current_tracer() is mine
+    finally:
+        os.environ.pop("SYRINGE_OBSERVE", None)
+        set_store(None)
+        set_tracer(None)
+
+
+def test_start_baseline_session_returns_none_when_observe_disabled():
+    import os
+    os.environ.pop("SYRINGE_OBSERVE", None)
+    set_tracer(None)
+    set_store(None)
+    sid = start_baseline_session("x")
+    assert sid is None
+    assert current_tracer() is None

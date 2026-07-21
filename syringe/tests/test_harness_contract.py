@@ -239,3 +239,69 @@ def test_tau_v1_eager_ingest_and_draw_once_per_user_turn():
     cm.messages()                       # intra-turn step -> cached
     assert len(draw_calls) == 1
     assert draw_calls[0] == "also check order w456"
+
+
+# ------------------------------------------------------ cosql baseline observability
+
+def test_cosql_checkpointed_gives_baseline_conditions_their_own_session():
+    """Regression: baseline conditions (no Syringe graph) used to be scoped to
+    use_tracer(None) -- correct to prevent misattributing onto a stale
+    syringe tracer, but it also meant zero observability capture for
+    baselines. run_cosql_checkpointed now wraps each baseline dialogue in
+    observed_baseline_session, giving it the SAME per-dialogue session
+    granularity syringe gets natively via its own reset()."""
+    import os
+    from unittest.mock import patch
+
+    from syringe.eval.checkpoint import JSONLCheckpoint
+    from syringe.eval.cosql.loader import CoSQLDialogue, CoSQLTurn
+    from syringe.eval.cosql.agent import DialogueTrace, TurnResult
+    from syringe.eval.cosql import runner as cosql_runner
+    from syringe.observability import current_tracer, emit_agent_exchange
+    from syringe.observability.recorder import set_store
+    from syringe.observability.store import SQLiteObservabilityStore
+
+    os.environ["SYRINGE_OBSERVE"] = "1"
+    try:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = SQLiteObservabilityStore(os.path.join(tmpdir, "obs.db"))
+            set_store(store)
+
+            dialogue = CoSQLDialogue(
+                database_id="car_1", dialogue_id="d0",
+                turns=[CoSQLTurn(utterance="how many cars?", query="SELECT COUNT(*) FROM cars")])
+
+            def fake_run_dialogue(d, llm, ctx, cosql_dir=None):
+                # Emit an agent_exchange the way CoSQLAgent.run really does,
+                # so the test proves the SESSION plumbing works end-to-end,
+                # not just that a session row gets created.
+                emit_agent_exchange("cosql", "fake prompt", "SELECT COUNT(*) FROM cars")
+                return DialogueTrace(db=d.database_id, turns=[
+                    TurnResult(question="how many cars?", pred_sql="SELECT COUNT(*) FROM cars",
+                              correct=True, prompt_tokens=42)])
+
+            checkpoint = JSONLCheckpoint(os.path.join(tmpdir, "ckpt.jsonl"))
+            with patch.object(cosql_runner, "run_dialogue", fake_run_dialogue):
+                cosql_runner.run_cosql_checkpointed(
+                    checkpoint, {"mem0": lambda: object()}, [dialogue], llm=None,
+                    progress=False)
+
+            assert current_tracer() is None  # scope exited cleanly, nothing leaked
+
+            sessions = store.list_sessions() if hasattr(store, "list_sessions") else None
+            # Find the session via its recorded span instead of relying on a
+            # possibly-absent list_sessions() helper.
+            import sqlite3
+            conn = sqlite3.connect(os.path.join(tmpdir, "obs.db"))
+            rows = conn.execute(
+                "SELECT session_id, label FROM sessions WHERE label LIKE 'cosql mem0%'").fetchall()
+            assert len(rows) == 1
+            session_id, label = rows[0]
+            assert label == "cosql mem0 · car_1"
+
+            spans = [s for s in store.get_spans(session_id) if s["name"] == "agent_exchange"]
+            assert len(spans) == 1
+    finally:
+        os.environ.pop("SYRINGE_OBSERVE", None)
+        set_store(None)

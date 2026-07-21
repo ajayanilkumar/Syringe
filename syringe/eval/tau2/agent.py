@@ -309,10 +309,17 @@ class RecentHistoryLLMAgent(LLMAgent):
 
     def __init__(self, tools, domain_policy: str, llm: str,
                  llm_args: Optional[dict] = None,
-                 recent_token_budget: int = 4000):
+                 recent_token_budget: int = 4000,
+                 observe_label: Optional[str] = None):
         super().__init__(tools=tools, domain_policy=domain_policy,
                          llm=llm, llm_args=llm_args)
         self._recent_token_budget = recent_token_budget
+        self._observe_label = observe_label or "tau2 · recent_history"
+
+    def get_init_state(self, message_history=None) -> LLMAgentState:
+        from syringe.observability.recorder import start_baseline_session
+        start_baseline_session(self._observe_label, benchmark="tau2")
+        return super().get_init_state(message_history)
 
     def _generate_next_message(self, message, state: LLMAgentState) -> AssistantMessage:
         if isinstance(message, MultiToolMessage):
@@ -361,7 +368,8 @@ class ResumLLMAgent(LLMAgent):
 
     def __init__(self, tools, domain_policy: str, llm: str,
                  llm_args: Optional[dict] = None,
-                 summary_llm=None, summary_trigger_tokens: int = 3000):
+                 summary_llm=None, summary_trigger_tokens: int = 3000,
+                 observe_label: Optional[str] = None):
         super().__init__(tools=tools, domain_policy=domain_policy,
                          llm=llm, llm_args=llm_args)
         from ..memory_baselines import ReSumSummarizer
@@ -369,8 +377,11 @@ class ResumLLMAgent(LLMAgent):
         self._trigger = summary_trigger_tokens
         self._task_content: Optional[str] = None
         self._summary: Optional[str] = None
+        self._observe_label = observe_label or "tau2 · resum"
 
     def get_init_state(self, message_history=None) -> LLMAgentState:
+        from syringe.observability.recorder import start_baseline_session
+        start_baseline_session(self._observe_label, benchmark="tau2")
         state = super().get_init_state(message_history)
         self._task_content = None
         self._summary = None
@@ -422,11 +433,18 @@ class LangMemLLMAgent(LLMAgent):
 
     def __init__(self, tools, domain_policy: str, llm: str,
                  llm_args: Optional[dict] = None,
-                 model_name: str = "gpt-5.4-nano", max_tokens: int = 3000):
+                 model_name: str = "gpt-5.4-nano", max_tokens: int = 3000,
+                 observe_label: Optional[str] = None):
         super().__init__(tools=tools, domain_policy=domain_policy,
                          llm=llm, llm_args=llm_args)
         from ..memory_baselines import LangMemSummarizer
         self._summarizer = LangMemSummarizer(model_name=model_name, max_tokens=max_tokens)
+        self._observe_label = observe_label or "tau2 · langmem"
+
+    def get_init_state(self, message_history=None) -> LLMAgentState:
+        from syringe.observability.recorder import start_baseline_session
+        start_baseline_session(self._observe_label, benchmark="tau2")
+        return super().get_init_state(message_history)
 
     def _generate_next_message(self, message, state: LLMAgentState) -> AssistantMessage:
         if isinstance(message, MultiToolMessage):
@@ -475,14 +493,48 @@ def _lc_to_tau2_message(m):
     return AssistantMessage(role="assistant", content=content)
 
 
+class ObservedFullHistoryLLMAgent(LLMAgent):
+    """tau2's built-in ``llm_agent`` (plain append-all, no truncation/summary)
+    is entirely tau2 library code (``create_llm_agent`` -> a bare
+    ``LLMAgent``) — nothing to hook without monkeypatching the library. This
+    is functionally identical (no override of ``_generate_next_message``,
+    same behavior as the base class) with ONLY a ``get_init_state`` hook
+    added, so it gets the same observability session every other baseline
+    gets. Registered under 'full_history', NOT 'llm_agent' — the real
+    ``llm_agent`` name stays untouched and un-observed; use this name when
+    you want the observed variant."""
+
+    def __init__(self, tools, domain_policy: str, llm: str,
+                 llm_args: Optional[dict] = None,
+                 observe_label: Optional[str] = None):
+        super().__init__(tools=tools, domain_policy=domain_policy,
+                         llm=llm, llm_args=llm_args)
+        self._observe_label = observe_label or "tau2 · full_history"
+
+    def get_init_state(self, message_history=None) -> LLMAgentState:
+        from syringe.observability.recorder import start_baseline_session
+        start_baseline_session(self._observe_label, benchmark="tau2")
+        return super().get_init_state(message_history)
+
+
 def register_baseline_agents(summary_llm=None, langmem_model: str = "gpt-5.4-nano",
                              recent_token_budget: int = 4000,
                              resum_trigger_tokens: int = 3000):
-    """Register the three tau2 baseline agents (B3 notebook) under
-    'recent_history', 'resum', 'langmem'. ``summary_llm`` powers ReSum's
-    summarization call (an LLMInterface, matching every other ReSum arm);
-    LangMem drives its own internal model via ``langmem_model``."""
+    """Register the four tau2 baseline agents (B3 notebook) under
+    'full_history', 'recent_history', 'resum', 'langmem'. ``summary_llm``
+    powers ReSum's summarization call (an LLMInterface, matching every other
+    ReSum arm); LangMem drives its own internal model via ``langmem_model``.
+
+    'full_history' is an OBSERVED wrapper around tau2's own bare LLMAgent
+    (see ObservedFullHistoryLLMAgent) — use it instead of the un-observed
+    built-in 'llm_agent' when you want this baseline to show up in the
+    observability UI too."""
     from tau2.registry import registry
+
+    def full_history_factory(tools, domain_policy, **kwargs):
+        return ObservedFullHistoryLLMAgent(
+            tools=tools, domain_policy=domain_policy,
+            llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"))
 
     def recent_factory(tools, domain_policy, **kwargs):
         return RecentHistoryLLMAgent(
@@ -502,7 +554,8 @@ def register_baseline_agents(summary_llm=None, langmem_model: str = "gpt-5.4-nan
             llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"),
             model_name=langmem_model)
 
+    registry.register_agent_factory(full_history_factory, "full_history")
     registry.register_agent_factory(recent_factory, "recent_history")
     registry.register_agent_factory(resum_factory, "resum")
     registry.register_agent_factory(langmem_factory, "langmem")
-    return ["recent_history", "resum", "langmem"]
+    return ["full_history", "recent_history", "resum", "langmem"]

@@ -34,13 +34,20 @@ def run_cosql_checkpointed(checkpoint, conditions: dict,
                 done += 1
                 continue
             from contextlib import nullcontext
-            from ...observability import span, use_tracer
-            # Baseline conditions have no Syringe and install no tracer of
-            # their own — but the tracer contextvar persists from the last
-            # syringe dialogue, so without this guard their spans (and agent
-            # I/O exchanges) would be misattributed to that stale session.
+            from ...observability import span
+            from ...observability.recorder import observed_baseline_session
+            # Syringe conditions get a session per dialogue via their own
+            # Syringe() construction inside run_dialogue (reset() -> a fresh
+            # graph -> a fresh Recorder -> a fresh tracer). Baseline
+            # conditions have no Syringe graph at all, so without this they'd
+            # either get zero capture or (worse) misattribute onto a stale
+            # tracer left by a PRIOR syringe dialogue in the same process —
+            # give them the same per-dialogue session granularity explicitly,
+            # labeled to match syringe's "<condition> · <database_id>" pattern
+            # so both show up consistently in the observability UI.
             _scope = (nullcontext() if cond_name.startswith("syringe")
-                      else use_tracer(None))
+                      else observed_baseline_session(
+                          f"cosql {cond_name} · {d.database_id}", benchmark="cosql"))
             with _scope, span("eval.cosql.dialogue", condition=cond_name,
                               dialogue_id=tid) as _sp:
                 try:
