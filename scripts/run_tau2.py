@@ -109,6 +109,14 @@ def main():
             max_steps=args.max_steps,
             max_concurrency=1,
             save_to=f"syringe_tau2_{cond}_{args.domain}",
+            # Without this, a save_path that already exists (any rerun, or a
+            # growing --tasks N call for per-task early stopping) hits
+            # tau2's interactive "resume? (y/n)" prompt and crashes with
+            # EOFError under a non-interactive caller (subprocess, a
+            # notebook cell) -- auto_resume=True answers "y" and correctly
+            # SKIPS already-completed (trial, task_id, seed) tuples rather
+            # than re-running them (tau2/runner/checkpoint.py try_resume).
+            auto_resume=True,
         )
         from pathlib import Path
         save = Path(f"results/tau2_{cond}_{args.domain}.json")
