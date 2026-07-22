@@ -29,8 +29,14 @@ function SessionRow({ s, active, onClick }) {
         <Id dim>{s.session_id.slice(0, 16)}</Id>
       </div>
       <div className="flex items-center gap-3 mt-1.5 text-[10px] text-muted mono tabular-nums">
-        <span>{s.n_turns} turns</span>
-        <span>{s.n_draws} draws</span>
+        {s.n_turns || s.n_draws ? (
+          <>
+            <span>{s.n_turns} turns</span>
+            <span>{s.n_draws} draws</span>
+          </>
+        ) : (
+          <span className="opacity-70">baseline · see spans</span>
+        )}
       </div>
     </button>
   )

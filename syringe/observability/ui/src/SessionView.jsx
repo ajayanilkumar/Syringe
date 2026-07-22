@@ -256,6 +256,149 @@ function DrawDetail({ draw }) {
   )
 }
 
+// ---- baseline sessions: no turns/draws, only agent_exchange spans (see
+// syringe.observability.trace.emit_agent_exchange). Every baseline harness
+// (cosql/tau2/convmem/taubench/appworld) emits payload_input/payload_output
+// on this span plus a few benchmark-specific extra fields -- render those
+// generically rather than assuming Syringe's turn/draw shape. ----
+function isBaselineSession(bundle) {
+  return (!bundle.turns || !bundle.turns.length) &&
+         (!bundle.draws || !bundle.draws.length) &&
+         bundle.spans && bundle.spans.length > 0
+}
+
+function exchangeSpans(spans) {
+  return (spans || []).filter((s) => s.name === 'agent_exchange')
+    .sort((a, b) => (a.start_ts ?? 0) - (b.start_ts ?? 0))
+}
+
+// fields carried on an agent_exchange span beyond the payload itself --
+// benchmark-specific (turn_index, question, n_messages, ...), shown as a
+// compact KV strip so nothing is hidden even though we don't special-case
+// each baseline's field names.
+function ExchangeExtraFields({ span }) {
+  const skip = new Set(['benchmark', 'payload_input', 'payload_output'])
+  const rows = Object.entries(span.fields || {}).filter(([k]) => !skip.has(k))
+  if (!rows.length) return null
+  return <KV rows={rows} />
+}
+
+function BaselineExchangeDetail({ span, index }) {
+  return (
+    <div className="space-y-3">
+      <Panel eyebrow={`Baseline · ${span.fields?.benchmark || 'exchange'}`}
+        title={`Exchange #${index + 1}`}
+        right={<span className="mono text-[11px] text-muted tabular-nums">
+          {span.duration_ms != null ? `${span.duration_ms.toFixed(0)}ms` : ''}
+        </span>}>
+        {span.status !== 'ok' && <div className="mb-2"><Pill status={span.status === 'error' ? 'error' : 'degraded'} /></div>}
+        <ExchangeExtraFields span={span} />
+      </Panel>
+
+      <Panel eyebrow="Input" title="Prompt sent to the agent model">
+        <Pre>{span.fields?.payload_input || <span className="text-muted">—</span>}</Pre>
+      </Panel>
+
+      <Panel eyebrow="Output" title="Model response">
+        {span.fields?.payload_output
+          ? <Pre>{span.fields.payload_output}</Pre>
+          : <Empty>No output recorded.</Empty>}
+      </Panel>
+
+      {span.error && (
+        <Panel eyebrow="Error" title="span.error">
+          <p className="text-[13px] text-crit mono">{span.error}</p>
+        </Panel>
+      )}
+    </div>
+  )
+}
+
+function BaselineTimelineItem({ span, index, active, onClick }) {
+  const preview = span.fields?.payload_input || ''
+  return (
+    <button onClick={onClick}
+      className={`w-full text-left px-3 py-2 rounded-md border transition-colors
+        ${active ? 'border-accent bg-accent/10' : 'border-line hover:bg-raised'}`}>
+      <div className="flex items-center gap-2">
+        <span className="eyebrow text-accent">Exchange · #{index + 1}</span>
+        {span.status !== 'ok' &&
+          <Pill status={span.status === 'error' ? 'error' : 'degraded'} />}
+        <span className="text-[10px] text-muted mono tabular-nums ml-auto">
+          {span.duration_ms != null ? `${span.duration_ms.toFixed(0)}ms` : ''}
+        </span>
+      </div>
+      <div className="text-[13px] text-ink mt-1 line-clamp-2">
+        {preview || '—'}
+      </div>
+    </button>
+  )
+}
+
+// Baseline session view: same shell (header/tabs/delete), but the timeline
+// tab lists agent_exchange spans directly instead of Syringe turns/draws,
+// and there's no cluster-snapshot column (baselines have no memory clusters).
+function BaselineSessionView({ bundle, sessionId, tab, setTab, onDeleted }) {
+  const spans = React.useMemo(() => exchangeSpans(bundle.spans), [bundle.spans])
+  const [sel, setSel] = React.useState(null)
+  React.useEffect(() => { if (spans.length && sel === null) setSel(spans.length - 1) }, [spans, sel])
+
+  const TabBtn = ({ id, children }) => (
+    <button onClick={() => { setTab(id); window.location.hash = id === 'trace' ? 'trace' : '' }}
+      className={`text-xs px-2.5 py-1 rounded mono transition-colors
+        ${tab === id ? 'bg-accent/15 text-accent' : 'text-muted hover:text-ink'}`}>
+      {children}
+    </button>
+  )
+
+  return (
+    <div className="h-full flex flex-col min-w-0">
+      <div className="px-4 py-2 border-b border-line flex items-center justify-between bg-surface shrink-0">
+        <div className="min-w-0">
+          <Eyebrow>{bundle.session.label || 'Session'}</Eyebrow>
+          <div className="mt-0.5 flex items-center gap-2">
+            <Id dim>{sessionId}</Id>
+            <span className="text-[10px] text-muted mono px-1.5 py-0.5 rounded border border-line">baseline</span>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <TabBtn id="timeline">timeline</TabBtn>
+          <TabBtn id="trace">trace</TabBtn>
+          <button onClick={() => { if (confirm('Delete this run?')) api.del(sessionId).then(onDeleted) }}
+            className="text-[10px] text-muted hover:text-crit mono ml-2">delete</button>
+        </div>
+      </div>
+
+      {tab === 'trace' ? (
+        <div className="flex-1 overflow-y-auto p-4">
+          <TraceView spans={bundle.spans} />
+        </div>
+      ) : (
+        <div className="flex-1 flex min-h-0">
+          <div className="w-80 border-r border-line flex flex-col shrink-0 bg-ground">
+            <div className="px-3 py-2 border-b border-line flex items-center justify-between gap-2">
+              <Eyebrow>Exchanges</Eyebrow>
+              <span className="text-[10px] mono text-muted tabular-nums">{spans.length}</span>
+            </div>
+            <div className="overflow-y-auto flex-1 p-2 space-y-1.5">
+              {spans.length === 0 && <Empty>No agent_exchange spans captured.</Empty>}
+              {spans.map((s, i) => (
+                <BaselineTimelineItem key={s.span_id} span={s} index={i}
+                  active={i === sel} onClick={() => setSel(i)} />
+              ))}
+            </div>
+          </div>
+          <div className="flex-1 min-w-0 overflow-y-auto p-4">
+            {sel !== null && spans[sel]
+              ? <BaselineExchangeDetail span={spans[sel]} index={sel} />
+              : <Empty>Select an exchange.</Empty>}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function MetaBar({ session }) {
   const m = session.metadata || {}
   const items = [
@@ -297,6 +440,10 @@ export function SessionView({ sessionId, onDeleted }) {
 
   if (!bundle) return <Empty>Loading session…</Empty>
   if (bundle.error) return <Empty>Failed to load session.</Empty>
+
+  if (isBaselineSession(bundle)) {
+    return <BaselineSessionView bundle={bundle} sessionId={sessionId} tab={tab} setTab={setTab} onDeleted={onDeleted} />
+  }
 
   const active = timeline.find((e) => e.key === sel)
   // the point in the session this event corresponds to (for the cluster snapshot)
