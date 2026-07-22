@@ -311,6 +311,54 @@ def _emit_and_return(reply, messages, t0, new_user_turn, benchmark_tag):
     return reply
 
 
+class SlidingWindowLLMAgent(LLMAgent):
+    """Truncation baseline: keep only the last ``k`` USER exchanges (each
+    exchange = one UserMessage plus every assistant/tool step that answered
+    it), drop everything older -- a fixed EXCHANGE-COUNT window, distinct
+    from RecentHistoryLLMAgent's TOKEN-BUDGET window. Mirrors
+    ``cosql.agent.SlidingWindowCoSQLContext``'s k-turn semantics onto tau2's
+    interface, so B1 and B3 report the same 8 baselines rather than B3
+    silently missing one (B1: full_history, sliding_window_k3,
+    recent_history, resum, langmem, llamaindex, mem0, amem)."""
+
+    def __init__(self, tools, domain_policy: str, llm: str,
+                 llm_args: Optional[dict] = None, k: int = 3,
+                 observe_label: Optional[str] = None):
+        super().__init__(tools=tools, domain_policy=domain_policy,
+                         llm=llm, llm_args=llm_args)
+        self._k = k
+        self._observe_label = observe_label or f"tau2 · sliding_window_k{k}"
+
+    def get_init_state(self, message_history=None) -> LLMAgentState:
+        from syringe.observability.recorder import start_baseline_session
+        start_baseline_session(self._observe_label, benchmark="tau2")
+        return super().get_init_state(message_history)
+
+    def _generate_next_message(self, message, state: LLMAgentState) -> AssistantMessage:
+        if isinstance(message, MultiToolMessage):
+            state.messages.extend(message.tool_messages)
+        else:
+            state.messages.append(message)
+        history = state.messages
+        start = self._window_start(history)
+        recent = history[start:]
+        messages = [SystemMessage(role="system", content=self.system_prompt)] + recent
+        import time as _time
+        t0 = _time.time()
+        reply = generate(model=self.llm, tools=self.tools, messages=messages,
+                         call_name="agent_response", **self.llm_args)
+        return _emit_and_return(reply, messages, t0,
+                                isinstance(message, UserMessage), "tau2_sliding_window")
+
+    def _window_start(self, history: List[Any]) -> int:
+        """Index of the k-th-from-last UserMessage -- everything before it
+        is dropped. Fewer than k user exchanges so far -> keep everything."""
+        user_idxs = [i for i, m in enumerate(history) if isinstance(m, UserMessage)]
+        if len(user_idxs) <= self._k:
+            return 0
+        return user_idxs[-self._k]
+
+
 class RecentHistoryLLMAgent(LLMAgent):
     """Truncation baseline: keep only the most recent ``recent_token_budget``
     tokens of history (snapped to a user-message boundary so tool-call
@@ -742,6 +790,95 @@ class Mem0LLMAgent(LLMAgent):
                                 isinstance(message, UserMessage), "tau2_mem0")
 
 
+class ZepLLMAgent(LLMAgent):
+    """Zep/Graphiti baseline on tau2 — the temporal-knowledge-graph
+    philosophy, on turf its own docstring never claimed
+    (ZepGraphitiMemory was originally scoped to the conversational-memory
+    harness only): each completed exchange becomes an episode, an LLM
+    extracts entities/facts as graph edges, hybrid search retrieves
+    query-ranked results for the CURRENT user turn. Same recent-window snap
+    as AMemLLMAgent/Mem0LLMAgent so tool_call ids stay threaded. Added for
+    B1/B3 cross-table consistency (all 9 baselines reported identically
+    across benchmarks) rather than because tool-calling is Zep's best fit --
+    expect this to be the weakest-fitting baseline on tau2, same caveat as
+    B1's CoSQL arm."""
+
+    def __init__(self, tools, domain_policy: str, llm: str,
+                 llm_args: Optional[dict] = None,
+                 llm_model: str = "gpt-5.4-nano", top_k: int = 15,
+                 recent_token_budget: int = 2000,
+                 observe_label: Optional[str] = None):
+        super().__init__(tools=tools, domain_policy=domain_policy,
+                         llm=llm, llm_args=llm_args)
+        self._llm_model = llm_model
+        self._top_k = top_k
+        self._recent_token_budget = recent_token_budget
+        self._observe_label = observe_label or "tau2 · zep"
+        self._mem = None
+        self._last_ingested = 0
+
+    def get_init_state(self, message_history=None) -> LLMAgentState:
+        from syringe.observability.recorder import start_baseline_session
+        start_baseline_session(self._observe_label, benchmark="tau2")
+        from ..memory_baselines import ZepGraphitiMemory
+        self._mem = ZepGraphitiMemory(llm_model=self._llm_model, top_k=self._top_k,
+                                      provider="openai")
+        self._last_ingested = 0
+        return super().get_init_state(message_history)
+
+    def _ingest_new(self, history: List[Any]) -> None:
+        new = history[self._last_ingested:]
+        if new:
+            self._mem.add_turns([_to_openai_dict(m) for m in new])
+            self._last_ingested = len(history)
+
+    def _recent_start(self, history: List[Any]) -> int:
+        last_user = None
+        for i in range(len(history) - 1, -1, -1):
+            if isinstance(history[i], UserMessage):
+                last_user = i
+                break
+        if last_user is None:
+            return len(history)
+        used, start = 0, len(history)
+        for i in range(len(history) - 1, -1, -1):
+            t = _msg_tokens(history[i])
+            if i >= last_user or used + t <= self._recent_token_budget:
+                start = i
+                used += t
+            else:
+                break
+        while start < last_user and not isinstance(history[start], UserMessage):
+            start += 1
+        return start
+
+    def _generate_next_message(self, message, state: LLMAgentState) -> AssistantMessage:
+        if isinstance(message, MultiToolMessage):
+            state.messages.extend(message.tool_messages)
+        else:
+            state.messages.append(message)
+        history = state.messages
+
+        start = self._recent_start(history)
+        self._ingest_new(history[:start])
+        recent = history[start:]
+
+        query = message.content if isinstance(message, UserMessage) else (
+            next((m.content for m in reversed(history) if isinstance(m, UserMessage)), ""))
+        facts = self._mem.context(query=query or "")
+        sys_content = self.system_prompt
+        if facts:
+            sys_content = f"{sys_content}\n\n# Relevant graph facts\n{facts}"
+        messages = [SystemMessage(role="system", content=sys_content)] + recent
+
+        import time as _time
+        t0 = _time.time()
+        reply = generate(model=self.llm, tools=self.tools, messages=messages,
+                         call_name="agent_response", **self.llm_args)
+        return _emit_and_return(reply, messages, t0,
+                                isinstance(message, UserMessage), "tau2_zep")
+
+
 def _snap_to_user_boundary(messages: List[Any]) -> List[Any]:
     """langmem's summarize_messages cuts the verbatim tail wherever the token
     budget lands, with no awareness of tool-call/tool-result pairing -- it can
@@ -828,16 +965,22 @@ def register_baseline_agents(summary_llm=None, langmem_model: str = "gpt-5.4-nan
                              resum_trigger_tokens: int = 3000,
                              amem_model: str = "gpt-5.4-nano",
                              llamaindex_model: str = "gpt-5.4-nano",
-                             mem0_model: str = "gpt-5.4-nano"):
-    """Register the seven tau2 baseline agents (B3 notebook) under
-    'full_history', 'recent_history', 'resum', 'langmem', 'amem',
-    'llamaindex', 'mem0'. ``summary_llm`` powers ReSum's summarization call
-    (an LLMInterface, matching every other ReSum arm); LangMem/A-Mem/
-    LlamaIndex/Mem0 each drive their own internal model via
-    ``langmem_model``/``amem_model``/``llamaindex_model``/``mem0_model``.
-    zep (Graphiti) is NOT included -- its own docstring scopes it to the
-    conversational-memory harness only, and its temporal-graph design is a
-    poor fit for tau2's tool-calling turns (same call made for B1/CoSQL).
+                             mem0_model: str = "gpt-5.4-nano",
+                             zep_model: str = "gpt-5.4-nano",
+                             sliding_window_k: int = 3):
+    """Register the nine tau2 baseline agents (B3 notebook) under
+    'full_history', 'sliding_window_k3', 'recent_history', 'resum',
+    'langmem', 'amem', 'llamaindex', 'mem0', 'zep' -- deliberately the SAME
+    9 conditions B1/CoSQL reports (full_history, sliding_window_k3,
+    recent_history, resum, langmem, llamaindex, mem0, amem + zep), so no
+    baseline is silently present in one benchmark's table and absent from
+    another's. ``summary_llm`` powers ReSum's summarization call (an
+    LLMInterface, matching every other ReSum arm); LangMem/A-Mem/
+    LlamaIndex/Mem0/Zep each drive their own internal model via
+    ``langmem_model``/``amem_model``/``llamaindex_model``/``mem0_model``/
+    ``zep_model``. zep is included for cross-table consistency even though
+    its temporal-graph design is a poor fit for tool-calling turns -- expect
+    it to be the weakest baseline here, same caveat noted on its own class.
 
     'full_history' is an OBSERVED wrapper around tau2's own bare LLMAgent
     (see ObservedFullHistoryLLMAgent) — use it instead of the un-observed
@@ -849,6 +992,12 @@ def register_baseline_agents(summary_llm=None, langmem_model: str = "gpt-5.4-nan
         return ObservedFullHistoryLLMAgent(
             tools=tools, domain_policy=domain_policy,
             llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"))
+
+    def sliding_window_factory(tools, domain_policy, **kwargs):
+        return SlidingWindowLLMAgent(
+            tools=tools, domain_policy=domain_policy,
+            llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"),
+            k=sliding_window_k)
 
     def recent_factory(tools, domain_policy, **kwargs):
         return RecentHistoryLLMAgent(
@@ -886,12 +1035,20 @@ def register_baseline_agents(summary_llm=None, langmem_model: str = "gpt-5.4-nan
             llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"),
             llm_model=mem0_model)
 
+    def zep_factory(tools, domain_policy, **kwargs):
+        return ZepLLMAgent(
+            tools=tools, domain_policy=domain_policy,
+            llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"),
+            llm_model=zep_model)
+
     registry.register_agent_factory(full_history_factory, "full_history")
+    registry.register_agent_factory(sliding_window_factory, f"sliding_window_k{sliding_window_k}")
     registry.register_agent_factory(recent_factory, "recent_history")
     registry.register_agent_factory(resum_factory, "resum")
     registry.register_agent_factory(langmem_factory, "langmem")
     registry.register_agent_factory(amem_factory, "amem")
     registry.register_agent_factory(llamaindex_factory, "llamaindex")
     registry.register_agent_factory(mem0_factory, "mem0")
-    return ["full_history", "recent_history", "resum", "langmem", "amem",
-           "llamaindex", "mem0"]
+    registry.register_agent_factory(zep_factory, "zep")
+    return ["full_history", f"sliding_window_k{sliding_window_k}", "recent_history",
+           "resum", "langmem", "amem", "llamaindex", "mem0", "zep"]

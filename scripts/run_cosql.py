@@ -91,7 +91,8 @@ def main():
                                           LlamaIndexCoSQLContext,
                                           Mem0CoSQLContext,
                                           RecentHistoryCoSQLContext,
-                                          ReSumCoSQLContext)
+                                          ReSumCoSQLContext,
+                                          ZepCoSQLContext)
     # Framework baselines run their own internal LLM — match it to the run's
     # provider (gpt-* names dispatch to OpenAI inside memory_baselines, incl.
     # OPENAI_BASE_URL endpoints; gemini names keep the legacy path).
@@ -106,6 +107,7 @@ def main():
         "llamaindex": lambda: LlamaIndexCoSQLContext(llm_model=baseline_model),
         "mem0": lambda: Mem0CoSQLContext(llm_model=baseline_model),
         "amem": lambda: AMemCoSQLContext(llm_backend="openai", llm_model=baseline_model),
+        "zep": lambda: ZepCoSQLContext(llm_model=baseline_model),
         "syringe": lambda: SyringeCoSQLContext(
             embed, cfg, llm, summary_llm=make_summary_llm(),
             reasoning_llm=make_reasoning_llm(), observe_label=label),
@@ -117,7 +119,7 @@ def main():
                          f"available: {sorted(all_conditions)}")
     conditions = {}
     for k in want:
-        if k in ("langmem", "llamaindex", "mem0", "amem"):
+        if k in ("langmem", "llamaindex", "mem0", "amem", "zep"):
             # framework baselines may be uninstalled/misconfigured — probe one
             # construction and skip loudly rather than dying mid-suite. (Not
             # probed for syringe/simple conditions: constructing a Syringe with

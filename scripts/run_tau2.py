@@ -48,8 +48,9 @@ def main():
     ap.add_argument("--agent-model", default="gpt-5.4-mini")
     ap.add_argument("--user-model", default="gpt-5.4-mini")
     ap.add_argument("--conditions", default="syringe_agent",
-                    help="comma list: llm_agent,syringe_agent,recent_history,"
-                         "resum,langmem,amem,llamaindex,mem0")
+                    help="comma list: llm_agent,syringe_agent,full_history,"
+                         "sliding_window_k3,recent_history,resum,langmem,amem,"
+                         "llamaindex,mem0,zep")
     ap.add_argument("--langmem-model", default="gpt-5.4-nano",
                     help="model for the langmem baseline's own internal "
                          "summarizer LLM (independent of --agent-model)")
@@ -62,6 +63,12 @@ def main():
     ap.add_argument("--mem0-model", default="gpt-5.4-nano",
                     help="model for the mem0 baseline's own internal "
                          "fact-extraction LLM (independent of --agent-model)")
+    ap.add_argument("--zep-model", default="gpt-5.4-nano",
+                    help="model for the zep baseline's own internal "
+                         "entity/fact-extraction LLM (independent of --agent-model)")
+    ap.add_argument("--sliding-window-k", type=int, default=3,
+                    help="sliding_window baseline's fixed EXCHANGE-COUNT window "
+                         "size (distinct from --recent-budget's TOKEN budget)")
     ap.add_argument("--max-steps", type=int, default=200,
                     help="tau2's own default; telecom troubleshooting needs "
                          "the headroom (40 was hitting MAX_STEPS)")
@@ -98,7 +105,8 @@ def main():
     register_baseline_agents(
         summary_llm=make_summary_llm(), langmem_model=args.langmem_model,
         recent_token_budget=args.recent_budget, amem_model=args.amem_model,
-        llamaindex_model=args.llamaindex_model, mem0_model=args.mem0_model)
+        llamaindex_model=args.llamaindex_model, mem0_model=args.mem0_model,
+        zep_model=args.zep_model, sliding_window_k=args.sliding_window_k)
 
     tasks = registry.get_tasks_loader(args.domain)()[: args.tasks]
     print(f"tau2 {args.domain}: {len(tasks)} tasks | agent {args.agent_model} | "

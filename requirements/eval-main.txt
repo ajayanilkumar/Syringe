@@ -58,6 +58,9 @@ fastembed==0.8.0                  # mem0's hybrid BM25 keyword search (else disa
 
 # --- baseline: Zep/Graphiti (temporal KG; convmem-only) ---
 graphiti-core==0.29.2
+kuzu==0.11.3                      # embedded graph DB driver (ZepGraphitiMemory._build's
+                                   # KuzuDriver) -- was installed ad-hoc, never pinned here;
+                                   # a fresh venv setup would import-fail without it
 
 # --- baseline: A-Mem (link-based agentic memory; convmem-only, needs
 #     OPENAI_API_KEY at runtime) ---

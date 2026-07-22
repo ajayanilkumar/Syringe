@@ -48,3 +48,15 @@ llama-index-embeddings-openai==0.6.0
 mem0ai==2.0.7
 qdrant-client==1.18.0
 fastembed==0.8.0
+
+# B3 baseline agent (ZepLLMAgent, syringe/eval/tau2/agent.py) — added for
+# cross-table consistency with B1/CoSQL's 8-baseline set (now 9 with zep +
+# sliding_window on both). Same pattern as amem/llamaindex/mem0: only ever
+# installed in the main venv. kuzu (ZepGraphitiMemory's embedded graph DB
+# driver) was ALSO missing from requirements/eval-main.txt despite being
+# installed ad-hoc in the main venv at some point this session -- pinned
+# here from the version actually running there (0.11.3), should be added
+# to eval-main.txt too. No dependency conflicts (dry-run: 3 new packages,
+# no version changes to anything already installed).
+graphiti-core==0.29.2
+kuzu==0.11.3

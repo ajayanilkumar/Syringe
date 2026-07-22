@@ -16,6 +16,7 @@ from syringe.eval.cosql.agent import (
     SQLAction,
     SlidingWindowCoSQLContext,
     SyringeCoSQLContext,
+    ZepCoSQLContext,
     extract_sql,
     next_sql,
 )
@@ -80,6 +81,16 @@ def test_amem_cosql_context_importable_and_named():
     matches test_convmem.py's AMemConvContext precedent."""
     cm = AMemCoSQLContext()
     assert cm.name == "amem"
+    assert hasattr(cm, "reset") and hasattr(cm, "context") and hasattr(cm, "record")
+
+
+def test_zep_cosql_context_importable_and_named():
+    """Zep/Graphiti adapter follows the CoSQLContext contract and is
+    exported. Added for cross-table consistency with B3/tau2's 9-baseline
+    set. Construction is cheap (no graphiti_core/kuzu import until
+    reset())."""
+    cm = ZepCoSQLContext()
+    assert cm.name == "zep"
     assert hasattr(cm, "reset") and hasattr(cm, "context") and hasattr(cm, "record")
 
 

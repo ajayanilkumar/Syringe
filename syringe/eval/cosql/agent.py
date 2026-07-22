@@ -291,6 +291,38 @@ class Mem0CoSQLContext(CoSQLContext):
                              {"role": "assistant", "content": ans}])
 
 
+class ZepCoSQLContext(CoSQLContext):
+    """Zep/Graphiti baseline for CoSQL — the temporal-knowledge-graph
+    philosophy, added for cross-table consistency with B2/convmem's baseline
+    set rather than because CoSQL's short QA-style turns are Zep's best fit
+    (its own docstring originally scoped it to conversational memory only).
+    Each turn maps to (user=question, assistant=SQL+result) and becomes an
+    episode; an LLM extracts entities/facts as graph edges; hybrid search
+    retrieves query-ranked results. ``context(question)`` retrieves the
+    graph facts relevant to the current question."""
+
+    name = "zep"
+
+    def __init__(self, llm_model: str = "gpt-5.4-nano", top_k: int = 20):
+        self._llm_model = llm_model
+        self._top_k = top_k
+
+    def reset(self, database_id, cosql_dir):
+        from ..memory_baselines import ZepGraphitiMemory
+        self._mem = ZepGraphitiMemory(llm_model=self._llm_model, top_k=self._top_k,
+                                      provider="openai")
+
+    def context(self, question):
+        return self._mem.context(query=question)
+
+    def record(self, question, sql, rows):
+        ans = f"SQL: {sql}"
+        if isinstance(rows, (list, tuple)):
+            ans += f"\nResult: {str(rows[:3])[:200]} ({len(rows)} rows)"
+        self._mem.add_turns([{"role": "user", "content": question},
+                             {"role": "assistant", "content": ans}])
+
+
 class AMemCoSQLContext(CoSQLContext):
     """A-Mem baseline for CoSQL — the link-based (Zettelkasten) memory
     philosophy. Each turn maps to (user=question, assistant=SQL+result) and is

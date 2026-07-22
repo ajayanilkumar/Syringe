@@ -219,7 +219,7 @@ def test_agent_greeting_never_becomes_a_memory_turn():
 # --------------------------------------------------------------------------- #
 
 from syringe.eval.tau2.agent import (  # noqa: E402
-    LangMemLLMAgent, RecentHistoryLLMAgent, ResumLLMAgent,
+    LangMemLLMAgent, RecentHistoryLLMAgent, ResumLLMAgent, SlidingWindowLLMAgent,
     _lc_to_tau2_message, register_baseline_agents)
 
 
@@ -227,10 +227,10 @@ def _env():
     return registry.get_env_constructor("telecom")()
 
 
-def test_register_baseline_agents_installs_all_seven():
+def test_register_baseline_agents_installs_all_nine():
     names = register_baseline_agents()
-    assert set(names) == {"full_history", "recent_history", "resum", "langmem", "amem",
-                          "llamaindex", "mem0"}
+    assert set(names) == {"full_history", "sliding_window_k3", "recent_history", "resum",
+                          "langmem", "amem", "llamaindex", "mem0", "zep"}
     assert set(names) <= set(registry.get_agents())
 
 
@@ -263,6 +263,56 @@ def test_recent_history_drops_old_exchanges_keeps_recent_verbatim():
     assert non_system[-1].content == "third short one"     # latest exchange always present
     assert "first user message" not in " ".join(
         getattr(m, "content", "") or "" for m in non_system)  # oldest genuinely dropped
+
+
+def test_sliding_window_keeps_last_k_user_exchanges():
+    """k=2: after 4 user turns, only the last 2 exchanges' worth of history
+    should survive -- an EXCHANGE-COUNT window (mirrors CoSQL's
+    SlidingWindowCoSQLContext), distinct from RecentHistoryLLMAgent's
+    TOKEN-BUDGET window above."""
+    env = _env()
+    agent = SlidingWindowLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
+                                  llm="stub-model", llm_args={}, k=2)
+    state = agent.get_init_state()
+    msgs = [UserMessage(role="user", content=f"turn {i}") for i in range(4)]
+    calls = []
+
+    def fake_generate(model, tools, messages, call_name, **kw):
+        calls.append(messages)
+        return AssistantMessage(role="assistant", content="ok")
+
+    with patch("syringe.eval.tau2.agent.generate", fake_generate):
+        for m in msgs:
+            _, state = agent.generate_next_message(m, state)
+
+    last_call = calls[-1]
+    non_system = [m for m in last_call if not isinstance(m, SystemMessage)]
+    assert isinstance(non_system[0], UserMessage)
+    assert non_system[0].content == "turn 2"   # k=2 back from "turn 3" (the last message)
+    assert non_system[-1].content == "turn 3"
+    assert "turn 0" not in [getattr(m, "content", None) for m in non_system]
+    assert "turn 1" not in [getattr(m, "content", None) for m in non_system]
+
+
+def test_sliding_window_keeps_everything_when_fewer_than_k_exchanges():
+    env = _env()
+    agent = SlidingWindowLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
+                                  llm="stub-model", llm_args={}, k=5)
+    state = agent.get_init_state()
+    msgs = [UserMessage(role="user", content=f"turn {i}") for i in range(2)]
+    calls = []
+
+    def fake_generate(model, tools, messages, call_name, **kw):
+        calls.append(messages)
+        return AssistantMessage(role="assistant", content="ok")
+
+    with patch("syringe.eval.tau2.agent.generate", fake_generate):
+        for m in msgs:
+            _, state = agent.generate_next_message(m, state)
+
+    last_call = calls[-1]
+    non_system = [m for m in last_call if not isinstance(m, SystemMessage)]
+    assert non_system[0].content == "turn 0"   # nothing dropped -- fewer than k exchanges
 
 
 def test_resum_triggers_fresh_summary_each_over_budget_turn():
@@ -359,12 +409,13 @@ def test_langmem_agent_runs_end_to_end_with_stubbed_summarizer():
 
 
 def test_baseline_agents_start_an_observability_session():
-    """Every baseline agent (full_history/recent_history/resum/langmem/amem/
-    llamaindex/mem0) gets a real observability session via get_init_state ->
-    start_baseline_session -- these have no Syringe graph, so without this
-    hook their agent_exchange spans would silently no-op (no active tracer).
-    AMemLLMAgent/LlamaIndexLLMAgent/Mem0LLMAgent's get_init_state also
-    construct a real memory object (embedding model, Qdrant client), so this
+    """Every baseline agent (full_history/sliding_window_k3/recent_history/
+    resum/langmem/amem/llamaindex/mem0/zep) gets a real observability
+    session via get_init_state -> start_baseline_session -- these have no
+    Syringe graph, so without this hook their agent_exchange spans would
+    silently no-op (no active tracer). AMemLLMAgent/LlamaIndexLLMAgent/
+    Mem0LLMAgent/ZepLLMAgent's get_init_state also construct a real memory
+    object (embedding model, Qdrant client, embedded Kuzu graph), so this
     test implicitly covers that construction path too (patched out below via
     a stub to avoid a real network/model dependency)."""
     import os
@@ -374,9 +425,11 @@ def test_baseline_agents_start_an_observability_session():
     from syringe.observability.recorder import set_store
     from syringe.observability.store import SQLiteObservabilityStore
     from syringe.eval.tau2.agent import (ObservedFullHistoryLLMAgent,
+                                          SlidingWindowLLMAgent,
                                           RecentHistoryLLMAgent, ResumLLMAgent,
                                           LangMemLLMAgent, AMemLLMAgent,
-                                          LlamaIndexLLMAgent, Mem0LLMAgent)
+                                          LlamaIndexLLMAgent, Mem0LLMAgent,
+                                          ZepLLMAgent)
 
     os.environ["SYRINGE_OBSERVE"] = "1"
     set_tracer(None)
@@ -389,6 +442,8 @@ def test_baseline_agents_start_an_observability_session():
             agents = [
                 ObservedFullHistoryLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
                                             llm="stub-model", llm_args={}),
+                SlidingWindowLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
+                                      llm="stub-model", llm_args={}),
                 RecentHistoryLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
                                       llm="stub-model", llm_args={}),
                 ResumLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
@@ -426,6 +481,13 @@ def test_baseline_agents_start_an_observability_session():
                 set_tracer(None)
                 mem0_agent.get_init_state()
                 assert current_tracer() is not None, "Mem0LLMAgent started no session"
+
+            with _patch("syringe.eval.memory_baselines.ZepGraphitiMemory"):
+                zep_agent = ZepLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
+                                        llm="stub-model", llm_args={})
+                set_tracer(None)
+                zep_agent.get_init_state()
+                assert current_tracer() is not None, "ZepLLMAgent started no session"
     finally:
         os.environ.pop("SYRINGE_OBSERVE", None)
         set_store(None)
