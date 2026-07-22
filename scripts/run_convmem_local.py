@@ -167,7 +167,14 @@ def main():
         "resum": lambda: ReSumConvContext(agent_llm),
         "langmem": lambda: LangMemConvContext(model_name=baseline_model),
         "llamaindex": lambda: LlamaIndexConvContext(llm_model=baseline_model),
-        "mem0": lambda: Mem0ConvContext(llm_model=baseline_model, backend=mem0_backend),
+        # local_gguf/local_embed come from the SAME env vars the llama-server
+        # resolves, so the local model is configured in exactly one place.
+        # Without them mem0 falls back to its own e4b + bge-large defaults and
+        # dies with FileNotFoundError on a run that downloaded e2b + bge-base.
+        "mem0": lambda: Mem0ConvContext(
+            llm_model=baseline_model, backend=mem0_backend,
+            local_gguf=os.getenv("SYRINGE_AGENT_MODEL"),
+            local_embed=os.getenv("SYRINGE_LOCAL_EMBED", "models/bge-base-en-v1.5")),
         "zep": lambda: ZepConvContext(llm_model=baseline_model,
                                       provider=args.provider),
         "amem": lambda: AMemConvContext(llm_backend="openai", llm_model=baseline_model),

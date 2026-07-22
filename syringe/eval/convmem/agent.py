@@ -231,15 +231,28 @@ class Mem0ConvContext(ConvContextManager):
     name = "mem0"
 
     def __init__(self, llm_model: str = "gemini-2.5-flash", top_k: int = 20,
-                 backend: str = "gemini"):
+                 backend: str = "gemini",
+                 local_gguf: Optional[str] = None,
+                 local_embed: Optional[str] = None):
         self._llm_model = llm_model
         self._top_k = top_k
         self._backend = backend
+        # Mem0Memory's backend="local" defaults are e4b + bge-LARGE. A run that
+        # downloaded a different pair (e.g. e2b + bge-base) must say so, or mem0
+        # hunts for a model that isn't on disk -- and if it were, it would boot a
+        # SECOND llama-server instead of reusing the one already serving.
+        self._local_gguf = local_gguf
+        self._local_embed = local_embed
 
     def reset(self):
         from ..memory_baselines import Mem0Memory
+        kw = {}
+        if self._local_gguf:
+            kw["local_gguf"] = self._local_gguf
+        if self._local_embed:
+            kw["local_embed"] = self._local_embed
         self._mem = Mem0Memory(llm_model=self._llm_model, top_k=self._top_k,
-                               query_mode=True, backend=self._backend)
+                               query_mode=True, backend=self._backend, **kw)
 
     def record(self, role, content, dia_id=None, date=None):
         self._mem.add_turns([{"role": role, "content": content}])
