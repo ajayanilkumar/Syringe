@@ -10,6 +10,7 @@ import pytest
 from syringe.core.types import ArtifactType
 from syringe.embeddings import HashingEmbeddingModel
 from syringe.eval.cosql.agent import (
+    AMemCoSQLContext,
     FullHistoryCoSQLContext,
     RecentHistoryCoSQLContext,
     SQLAction,
@@ -71,6 +72,15 @@ def test_protocol_artifact_and_entities():
     assert art.row_count == 2
     ents = p.extract_entities("which makers produce the most models")
     assert "makers" in ents and "models" in ents
+
+
+def test_amem_cosql_context_importable_and_named():
+    """A-Mem adapter follows the CoSQLContext contract (reset/context/record)
+    and is exported. Construction is cheap (no A-Mem import until reset()) --
+    matches test_convmem.py's AMemConvContext precedent."""
+    cm = AMemCoSQLContext()
+    assert cm.name == "amem"
+    assert hasattr(cm, "reset") and hasattr(cm, "context") and hasattr(cm, "record")
 
 
 def test_syringe_cosql_context_stores_turns():

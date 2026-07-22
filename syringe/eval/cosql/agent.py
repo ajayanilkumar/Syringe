@@ -291,6 +291,37 @@ class Mem0CoSQLContext(CoSQLContext):
                              {"role": "assistant", "content": ans}])
 
 
+class AMemCoSQLContext(CoSQLContext):
+    """A-Mem baseline for CoSQL — the link-based (Zettelkasten) memory
+    philosophy. Each turn maps to (user=question, assistant=SQL+result) and is
+    fed to the real A-Mem, which notes it with LLM-generated keywords/tags and
+    weaves it into a growing linked graph; ``context(question)`` retrieves the
+    query-ranked notes via ``search_agentic``."""
+
+    name = "amem"
+
+    def __init__(self, llm_backend: str = "openai", llm_model: str = "gpt-5.4-nano",
+                 top_k: int = 15):
+        self._llm_backend = llm_backend
+        self._llm_model = llm_model
+        self._top_k = top_k
+
+    def reset(self, database_id, cosql_dir):
+        from ..memory_baselines import AMemMemory
+        self._mem = AMemMemory(llm_backend=self._llm_backend,
+                               llm_model=self._llm_model, top_k=self._top_k)
+
+    def context(self, question):
+        return self._mem.context(query=question)
+
+    def record(self, question, sql, rows):
+        ans = f"SQL: {sql}"
+        if isinstance(rows, (list, tuple)):
+            ans += f"\nResult: {str(rows[:3])[:200]} ({len(rows)} rows)"
+        self._mem.add_turns([{"role": "user", "content": question},
+                             {"role": "assistant", "content": ans}])
+
+
 class ReSumCoSQLContext(CoSQLContext):
     """ReSum baseline (Wu et al., 2026) for CoSQL: append prior turns until the
     rendered block exceeds ``summary_trigger_tokens``, then summarize the FULL

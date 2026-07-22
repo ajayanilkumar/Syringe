@@ -464,6 +464,100 @@ class LangMemLLMAgent(LLMAgent):
                                 isinstance(message, UserMessage), "tau2_langmem")
 
 
+class AMemLLMAgent(LLMAgent):
+    """A-Mem baseline on tau2 — the link-based (Zettelkasten) memory
+    philosophy, on its least favorable turf: tau2's tool-calling loop has no
+    natural "note" unit the way a conversational QA turn does, so each
+    completed exchange (user message + the agent/tool steps that answered it)
+    is stored as one note, query-ranked notes are retrieved for the CURRENT
+    user turn, and injected as a system-prompt addendum ahead of a short
+    verbatim recent window (so tool_call ids stay threaded for the in-flight
+    turn). Reuses ``memory_baselines.AMemMemory`` so the underlying mechanism
+    is identical to every other benchmark's A-Mem arm."""
+
+    def __init__(self, tools, domain_policy: str, llm: str,
+                 llm_args: Optional[dict] = None,
+                 llm_backend: str = "openai", llm_model: str = "gpt-5.4-nano",
+                 top_k: int = 15, recent_token_budget: int = 2000,
+                 observe_label: Optional[str] = None):
+        super().__init__(tools=tools, domain_policy=domain_policy,
+                         llm=llm, llm_args=llm_args)
+        self._llm_backend = llm_backend
+        self._llm_model = llm_model
+        self._top_k = top_k
+        self._recent_token_budget = recent_token_budget
+        self._observe_label = observe_label or "tau2 · amem"
+        self._mem = None
+        self._last_ingested = 0  # index into state.messages already stored as notes
+
+    def get_init_state(self, message_history=None) -> LLMAgentState:
+        from syringe.observability.recorder import start_baseline_session
+        start_baseline_session(self._observe_label, benchmark="tau2")
+        from ..memory_baselines import AMemMemory
+        self._mem = AMemMemory(llm_backend=self._llm_backend,
+                               llm_model=self._llm_model, top_k=self._top_k)
+        self._last_ingested = 0
+        return super().get_init_state(message_history)
+
+    def _ingest_new(self, history: List[Any]) -> None:
+        """Store every message not yet noted (best-effort per exchange, same
+        add_turns() contract every other A-Mem arm uses)."""
+        new = history[self._last_ingested:]
+        if new:
+            self._mem.add_turns([_to_openai_dict(m) for m in new])
+            self._last_ingested = len(history)
+
+    def _recent_start(self, history: List[Any]) -> int:
+        last_user = None
+        for i in range(len(history) - 1, -1, -1):
+            if isinstance(history[i], UserMessage):
+                last_user = i
+                break
+        if last_user is None:
+            return len(history)
+        used, start = 0, len(history)
+        for i in range(len(history) - 1, -1, -1):
+            t = _msg_tokens(history[i])
+            if i >= last_user or used + t <= self._recent_token_budget:
+                start = i
+                used += t
+            else:
+                break
+        while start < last_user and not isinstance(history[start], UserMessage):
+            start += 1
+        return start
+
+    def _generate_next_message(self, message, state: LLMAgentState) -> AssistantMessage:
+        if isinstance(message, MultiToolMessage):
+            state.messages.extend(message.tool_messages)
+        else:
+            state.messages.append(message)
+        history = state.messages
+
+        # Ingest everything up to (not including) the verbatim window we're
+        # about to keep -- notes cover what's about to be dropped, mirroring
+        # RecentHistoryLLMAgent's cut point so nothing is noted AND kept
+        # verbatim, and nothing falls through unrecorded either.
+        start = self._recent_start(history)
+        self._ingest_new(history[:start])
+        recent = history[start:]
+
+        query = message.content if isinstance(message, UserMessage) else (
+            next((m.content for m in reversed(history) if isinstance(m, UserMessage)), ""))
+        notes = self._mem.context(query=query or "")
+        sys_content = self.system_prompt
+        if notes:
+            sys_content = f"{sys_content}\n\n# Relevant prior notes\n{notes}"
+        messages = [SystemMessage(role="system", content=sys_content)] + recent
+
+        import time as _time
+        t0 = _time.time()
+        reply = generate(model=self.llm, tools=self.tools, messages=messages,
+                         call_name="agent_response", **self.llm_args)
+        return _emit_and_return(reply, messages, t0,
+                                isinstance(message, UserMessage), "tau2_amem")
+
+
 def _lc_to_tau2_message(m):
     """LangChain message -> tau2 pydantic message (inverse of _to_openai_dict
     -> LangMemSummarizer's internal _to_lc). Summary messages arrive as
@@ -519,11 +613,13 @@ class ObservedFullHistoryLLMAgent(LLMAgent):
 
 def register_baseline_agents(summary_llm=None, langmem_model: str = "gpt-5.4-nano",
                              recent_token_budget: int = 4000,
-                             resum_trigger_tokens: int = 3000):
-    """Register the four tau2 baseline agents (B3 notebook) under
-    'full_history', 'recent_history', 'resum', 'langmem'. ``summary_llm``
-    powers ReSum's summarization call (an LLMInterface, matching every other
-    ReSum arm); LangMem drives its own internal model via ``langmem_model``.
+                             resum_trigger_tokens: int = 3000,
+                             amem_model: str = "gpt-5.4-nano"):
+    """Register the five tau2 baseline agents (B3 notebook) under
+    'full_history', 'recent_history', 'resum', 'langmem', 'amem'.
+    ``summary_llm`` powers ReSum's summarization call (an LLMInterface,
+    matching every other ReSum arm); LangMem and A-Mem each drive their own
+    internal model via ``langmem_model``/``amem_model``.
 
     'full_history' is an OBSERVED wrapper around tau2's own bare LLMAgent
     (see ObservedFullHistoryLLMAgent) — use it instead of the un-observed
@@ -554,8 +650,15 @@ def register_baseline_agents(summary_llm=None, langmem_model: str = "gpt-5.4-nan
             llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"),
             model_name=langmem_model)
 
+    def amem_factory(tools, domain_policy, **kwargs):
+        return AMemLLMAgent(
+            tools=tools, domain_policy=domain_policy,
+            llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"),
+            llm_backend="openai", llm_model=amem_model)
+
     registry.register_agent_factory(full_history_factory, "full_history")
     registry.register_agent_factory(recent_factory, "recent_history")
     registry.register_agent_factory(resum_factory, "resum")
     registry.register_agent_factory(langmem_factory, "langmem")
-    return ["full_history", "recent_history", "resum", "langmem"]
+    registry.register_agent_factory(amem_factory, "amem")
+    return ["full_history", "recent_history", "resum", "langmem", "amem"]

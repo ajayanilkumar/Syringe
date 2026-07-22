@@ -86,7 +86,8 @@ def main():
                       cluster_threshold=0.5,
                       completeness_trigger_ratio=args.completeness_ratio))
     label = f"cosql {args.mode} · {args.provider}" if args.observe else None
-    from syringe.eval.cosql.agent import (LangMemCoSQLContext,
+    from syringe.eval.cosql.agent import (AMemCoSQLContext,
+                                          LangMemCoSQLContext,
                                           LlamaIndexCoSQLContext,
                                           Mem0CoSQLContext,
                                           RecentHistoryCoSQLContext,
@@ -104,6 +105,7 @@ def main():
         "langmem": lambda: LangMemCoSQLContext(model_name=baseline_model),
         "llamaindex": lambda: LlamaIndexCoSQLContext(llm_model=baseline_model),
         "mem0": lambda: Mem0CoSQLContext(llm_model=baseline_model),
+        "amem": lambda: AMemCoSQLContext(llm_backend="openai", llm_model=baseline_model),
         "syringe": lambda: SyringeCoSQLContext(
             embed, cfg, llm, summary_llm=make_summary_llm(),
             reasoning_llm=make_reasoning_llm(), observe_label=label),
@@ -115,7 +117,7 @@ def main():
                          f"available: {sorted(all_conditions)}")
     conditions = {}
     for k in want:
-        if k in ("langmem", "llamaindex", "mem0"):
+        if k in ("langmem", "llamaindex", "mem0", "amem"):
             # framework baselines may be uninstalled/misconfigured — probe one
             # construction and skip loudly rather than dying mid-suite. (Not
             # probed for syringe/simple conditions: constructing a Syringe with
@@ -131,7 +133,7 @@ def main():
         dialogues = load_dialogues(args.split, cosql=args.cosql_dir, limit=args.tasks)
     else:
         dialogues = build_cosql_long(load_dialogues(args.split, cosql=args.cosql_dir),
-                                     dialogues_per_session=3, callbacks_per_session=2,
+                                     dialogues_per_session=8, callbacks_per_session=4,
                                      max_sessions=args.tasks, seed=0)
     avg_turns = sum(len(d.turns) for d in dialogues) / max(1, len(dialogues))
     print(f"CoSQL {args.mode}: {len(dialogues)} sessions, avg {avg_turns:.1f} turns | "

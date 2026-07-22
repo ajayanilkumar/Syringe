@@ -49,10 +49,13 @@ def main():
     ap.add_argument("--user-model", default="gpt-5.4-mini")
     ap.add_argument("--conditions", default="syringe_agent",
                     help="comma list: llm_agent,syringe_agent,recent_history,"
-                         "resum,langmem")
+                         "resum,langmem,amem")
     ap.add_argument("--langmem-model", default="gpt-5.4-nano",
                     help="model for the langmem baseline's own internal "
                          "summarizer LLM (independent of --agent-model)")
+    ap.add_argument("--amem-model", default="gpt-5.4-nano",
+                    help="model for the amem baseline's own internal "
+                         "note/link LLM (independent of --agent-model)")
     ap.add_argument("--max-steps", type=int, default=200,
                     help="tau2's own default; telecom troubleshooting needs "
                          "the headroom (40 was hitting MAX_STEPS)")
@@ -88,7 +91,7 @@ def main():
     # --conditions can include them without a separate code path.
     register_baseline_agents(
         summary_llm=make_summary_llm(), langmem_model=args.langmem_model,
-        recent_token_budget=args.recent_budget)
+        recent_token_budget=args.recent_budget, amem_model=args.amem_model)
 
     tasks = registry.get_tasks_loader(args.domain)()[: args.tasks]
     print(f"tau2 {args.domain}: {len(tasks)} tasks | agent {args.agent_model} | "
