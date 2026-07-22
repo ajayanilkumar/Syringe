@@ -227,9 +227,10 @@ def _env():
     return registry.get_env_constructor("telecom")()
 
 
-def test_register_baseline_agents_installs_all_five():
+def test_register_baseline_agents_installs_all_seven():
     names = register_baseline_agents()
-    assert set(names) == {"full_history", "recent_history", "resum", "langmem", "amem"}
+    assert set(names) == {"full_history", "recent_history", "resum", "langmem", "amem",
+                          "llamaindex", "mem0"}
     assert set(names) <= set(registry.get_agents())
 
 
@@ -358,13 +359,14 @@ def test_langmem_agent_runs_end_to_end_with_stubbed_summarizer():
 
 
 def test_baseline_agents_start_an_observability_session():
-    """Every baseline agent (full_history/recent_history/resum/langmem/amem)
-    gets a real observability session via get_init_state ->
+    """Every baseline agent (full_history/recent_history/resum/langmem/amem/
+    llamaindex/mem0) gets a real observability session via get_init_state ->
     start_baseline_session -- these have no Syringe graph, so without this
     hook their agent_exchange spans would silently no-op (no active tracer).
-    AMemLLMAgent's get_init_state also constructs a real AMemMemory, so this
+    AMemLLMAgent/LlamaIndexLLMAgent/Mem0LLMAgent's get_init_state also
+    construct a real memory object (embedding model, Qdrant client), so this
     test implicitly covers that construction path too (patched out below via
-    a stub to avoid a real agentic_memory/LLM dependency)."""
+    a stub to avoid a real network/model dependency)."""
     import os
     import tempfile
     from unittest.mock import patch as _patch
@@ -373,7 +375,8 @@ def test_baseline_agents_start_an_observability_session():
     from syringe.observability.store import SQLiteObservabilityStore
     from syringe.eval.tau2.agent import (ObservedFullHistoryLLMAgent,
                                           RecentHistoryLLMAgent, ResumLLMAgent,
-                                          LangMemLLMAgent, AMemLLMAgent)
+                                          LangMemLLMAgent, AMemLLMAgent,
+                                          LlamaIndexLLMAgent, Mem0LLMAgent)
 
     os.environ["SYRINGE_OBSERVE"] = "1"
     set_tracer(None)
@@ -409,6 +412,20 @@ def test_baseline_agents_start_an_observability_session():
                 set_tracer(None)
                 amem_agent.get_init_state()
                 assert current_tracer() is not None, "AMemLLMAgent started no session"
+
+            with _patch("syringe.eval.memory_baselines.LlamaIndexMemory"):
+                li_agent = LlamaIndexLLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
+                                              llm="stub-model", llm_args={})
+                set_tracer(None)
+                li_agent.get_init_state()
+                assert current_tracer() is not None, "LlamaIndexLLMAgent started no session"
+
+            with _patch("syringe.eval.memory_baselines.Mem0Memory"):
+                mem0_agent = Mem0LLMAgent(tools=env.get_tools(), domain_policy=env.get_policy(),
+                                          llm="stub-model", llm_args={})
+                set_tracer(None)
+                mem0_agent.get_init_state()
+                assert current_tracer() is not None, "Mem0LLMAgent started no session"
     finally:
         os.environ.pop("SYRINGE_OBSERVE", None)
         set_store(None)

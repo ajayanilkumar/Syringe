@@ -571,6 +571,177 @@ class AMemLLMAgent(LLMAgent):
                                 isinstance(message, UserMessage), "tau2_amem")
 
 
+class LlamaIndexLLMAgent(LLMAgent):
+    """LlamaIndex ``Memory`` baseline on tau2 — the closest external system to
+    Syringe: a token-limited FIFO chat buffer that flushes overflow into a
+    priority-ranked fact-extraction block. No query ranking (LlamaIndexMemory
+    .context() takes no query — it's system-managed, not retrieval-driven),
+    so unlike amem/mem0 there's no "current turn" bias in what surfaces;
+    everything the buffer currently holds is injected. Same recent-window
+    snap as AMemLLMAgent so tool_call ids stay threaded for the in-flight
+    turn. Reuses ``memory_baselines.LlamaIndexMemory`` so the underlying
+    mechanism is identical to every other benchmark's LlamaIndex arm."""
+
+    def __init__(self, tools, domain_policy: str, llm: str,
+                 llm_args: Optional[dict] = None,
+                 llm_model: str = "gpt-5.4-nano", token_limit: int = 3000,
+                 block_mode: str = "facts", recent_token_budget: int = 2000,
+                 observe_label: Optional[str] = None):
+        super().__init__(tools=tools, domain_policy=domain_policy,
+                         llm=llm, llm_args=llm_args)
+        self._llm_model = llm_model
+        self._token_limit = token_limit
+        self._block_mode = block_mode
+        self._recent_token_budget = recent_token_budget
+        self._observe_label = observe_label or "tau2 · llamaindex"
+        self._mem = None
+        self._last_ingested = 0
+
+    def get_init_state(self, message_history=None) -> LLMAgentState:
+        from syringe.observability.recorder import start_baseline_session
+        start_baseline_session(self._observe_label, benchmark="tau2")
+        from ..memory_baselines import LlamaIndexMemory
+        self._mem = LlamaIndexMemory(llm_model=self._llm_model,
+                                     token_limit=self._token_limit,
+                                     block_mode=self._block_mode)
+        self._last_ingested = 0
+        return super().get_init_state(message_history)
+
+    def _ingest_new(self, history: List[Any]) -> None:
+        new = history[self._last_ingested:]
+        if new:
+            self._mem.add_turns([_to_openai_dict(m) for m in new])
+            self._last_ingested = len(history)
+
+    def _recent_start(self, history: List[Any]) -> int:
+        last_user = None
+        for i in range(len(history) - 1, -1, -1):
+            if isinstance(history[i], UserMessage):
+                last_user = i
+                break
+        if last_user is None:
+            return len(history)
+        used, start = 0, len(history)
+        for i in range(len(history) - 1, -1, -1):
+            t = _msg_tokens(history[i])
+            if i >= last_user or used + t <= self._recent_token_budget:
+                start = i
+                used += t
+            else:
+                break
+        while start < last_user and not isinstance(history[start], UserMessage):
+            start += 1
+        return start
+
+    def _generate_next_message(self, message, state: LLMAgentState) -> AssistantMessage:
+        if isinstance(message, MultiToolMessage):
+            state.messages.extend(message.tool_messages)
+        else:
+            state.messages.append(message)
+        history = state.messages
+
+        start = self._recent_start(history)
+        self._ingest_new(history[:start])
+        recent = history[start:]
+
+        assembled = self._mem.context()
+        sys_content = self.system_prompt
+        if assembled:
+            sys_content = f"{sys_content}\n\n# Memory\n{assembled}"
+        messages = [SystemMessage(role="system", content=sys_content)] + recent
+
+        import time as _time
+        t0 = _time.time()
+        reply = generate(model=self.llm, tools=self.tools, messages=messages,
+                         call_name="agent_response", **self.llm_args)
+        return _emit_and_return(reply, messages, t0,
+                                isinstance(message, UserMessage), "tau2_llamaindex")
+
+
+class Mem0LLMAgent(LLMAgent):
+    """Mem0 baseline on tau2 — the *structured store + retrieve* philosophy:
+    each completed exchange is LLM-fact-extracted (paraphrased facts, not raw
+    tool outputs -- the gap Syringe fills) and stored; query-ranked facts are
+    retrieved for the CURRENT user turn. Same recent-window snap as
+    AMemLLMAgent. Reuses ``memory_baselines.Mem0Memory`` so the underlying
+    mechanism is identical to every other benchmark's Mem0 arm."""
+
+    def __init__(self, tools, domain_policy: str, llm: str,
+                 llm_args: Optional[dict] = None,
+                 llm_model: str = "gpt-5.4-nano", top_k: int = 15,
+                 recent_token_budget: int = 2000,
+                 observe_label: Optional[str] = None):
+        super().__init__(tools=tools, domain_policy=domain_policy,
+                         llm=llm, llm_args=llm_args)
+        self._llm_model = llm_model
+        self._top_k = top_k
+        self._recent_token_budget = recent_token_budget
+        self._observe_label = observe_label or "tau2 · mem0"
+        self._mem = None
+        self._last_ingested = 0
+
+    def get_init_state(self, message_history=None) -> LLMAgentState:
+        from syringe.observability.recorder import start_baseline_session
+        start_baseline_session(self._observe_label, benchmark="tau2")
+        from ..memory_baselines import Mem0Memory
+        self._mem = Mem0Memory(llm_model=self._llm_model, top_k=self._top_k,
+                               query_mode=True)
+        self._last_ingested = 0
+        return super().get_init_state(message_history)
+
+    def _ingest_new(self, history: List[Any]) -> None:
+        new = history[self._last_ingested:]
+        if new:
+            self._mem.add_turns([_to_openai_dict(m) for m in new])
+            self._last_ingested = len(history)
+
+    def _recent_start(self, history: List[Any]) -> int:
+        last_user = None
+        for i in range(len(history) - 1, -1, -1):
+            if isinstance(history[i], UserMessage):
+                last_user = i
+                break
+        if last_user is None:
+            return len(history)
+        used, start = 0, len(history)
+        for i in range(len(history) - 1, -1, -1):
+            t = _msg_tokens(history[i])
+            if i >= last_user or used + t <= self._recent_token_budget:
+                start = i
+                used += t
+            else:
+                break
+        while start < last_user and not isinstance(history[start], UserMessage):
+            start += 1
+        return start
+
+    def _generate_next_message(self, message, state: LLMAgentState) -> AssistantMessage:
+        if isinstance(message, MultiToolMessage):
+            state.messages.extend(message.tool_messages)
+        else:
+            state.messages.append(message)
+        history = state.messages
+
+        start = self._recent_start(history)
+        self._ingest_new(history[:start])
+        recent = history[start:]
+
+        query = message.content if isinstance(message, UserMessage) else (
+            next((m.content for m in reversed(history) if isinstance(m, UserMessage)), ""))
+        facts = self._mem.context(query=query or "")
+        sys_content = self.system_prompt
+        if facts:
+            sys_content = f"{sys_content}\n\n# Relevant stored facts\n{facts}"
+        messages = [SystemMessage(role="system", content=sys_content)] + recent
+
+        import time as _time
+        t0 = _time.time()
+        reply = generate(model=self.llm, tools=self.tools, messages=messages,
+                         call_name="agent_response", **self.llm_args)
+        return _emit_and_return(reply, messages, t0,
+                                isinstance(message, UserMessage), "tau2_mem0")
+
+
 def _snap_to_user_boundary(messages: List[Any]) -> List[Any]:
     """langmem's summarize_messages cuts the verbatim tail wherever the token
     budget lands, with no awareness of tool-call/tool-result pairing -- it can
@@ -655,12 +826,18 @@ class ObservedFullHistoryLLMAgent(LLMAgent):
 def register_baseline_agents(summary_llm=None, langmem_model: str = "gpt-5.4-nano",
                              recent_token_budget: int = 4000,
                              resum_trigger_tokens: int = 3000,
-                             amem_model: str = "gpt-5.4-nano"):
-    """Register the five tau2 baseline agents (B3 notebook) under
-    'full_history', 'recent_history', 'resum', 'langmem', 'amem'.
-    ``summary_llm`` powers ReSum's summarization call (an LLMInterface,
-    matching every other ReSum arm); LangMem and A-Mem each drive their own
-    internal model via ``langmem_model``/``amem_model``.
+                             amem_model: str = "gpt-5.4-nano",
+                             llamaindex_model: str = "gpt-5.4-nano",
+                             mem0_model: str = "gpt-5.4-nano"):
+    """Register the seven tau2 baseline agents (B3 notebook) under
+    'full_history', 'recent_history', 'resum', 'langmem', 'amem',
+    'llamaindex', 'mem0'. ``summary_llm`` powers ReSum's summarization call
+    (an LLMInterface, matching every other ReSum arm); LangMem/A-Mem/
+    LlamaIndex/Mem0 each drive their own internal model via
+    ``langmem_model``/``amem_model``/``llamaindex_model``/``mem0_model``.
+    zep (Graphiti) is NOT included -- its own docstring scopes it to the
+    conversational-memory harness only, and its temporal-graph design is a
+    poor fit for tau2's tool-calling turns (same call made for B1/CoSQL).
 
     'full_history' is an OBSERVED wrapper around tau2's own bare LLMAgent
     (see ObservedFullHistoryLLMAgent) — use it instead of the un-observed
@@ -697,9 +874,24 @@ def register_baseline_agents(summary_llm=None, langmem_model: str = "gpt-5.4-nan
             llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"),
             llm_backend="openai", llm_model=amem_model)
 
+    def llamaindex_factory(tools, domain_policy, **kwargs):
+        return LlamaIndexLLMAgent(
+            tools=tools, domain_policy=domain_policy,
+            llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"),
+            llm_model=llamaindex_model)
+
+    def mem0_factory(tools, domain_policy, **kwargs):
+        return Mem0LLMAgent(
+            tools=tools, domain_policy=domain_policy,
+            llm=kwargs.get("llm"), llm_args=kwargs.get("llm_args"),
+            llm_model=mem0_model)
+
     registry.register_agent_factory(full_history_factory, "full_history")
     registry.register_agent_factory(recent_factory, "recent_history")
     registry.register_agent_factory(resum_factory, "resum")
     registry.register_agent_factory(langmem_factory, "langmem")
     registry.register_agent_factory(amem_factory, "amem")
-    return ["full_history", "recent_history", "resum", "langmem", "amem"]
+    registry.register_agent_factory(llamaindex_factory, "llamaindex")
+    registry.register_agent_factory(mem0_factory, "mem0")
+    return ["full_history", "recent_history", "resum", "langmem", "amem",
+           "llamaindex", "mem0"]
