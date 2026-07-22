@@ -153,6 +153,18 @@ def test_load_dialogues():
 
 
 @_has
+def test_schema_text_includes_column_types():
+    """Columns render as name:type (e.g. 'Id:number') so the SQL-generation
+    agent doesn't have to guess whether a WHERE-clause value needs a string
+    literal or a bare number -- previously only column names were injected."""
+    from syringe.eval.cosql.loader import schema_text
+    text = schema_text("car_1", cosql=_COSQL)
+    assert "Database: car_1" in text
+    assert ":" in text  # at least one col:type pair rendered
+    assert "Id:number" in text or "ContId:number" in text
+
+
+@_has
 def test_execution_match_gold_matches_itself():
     from syringe.eval.cosql import load_dialogues, execution_match
     ds = load_dialogues("dev", cosql=_COSQL, limit=20)

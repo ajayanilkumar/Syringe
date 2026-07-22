@@ -57,30 +57,36 @@ def db_path(database_id: str, cosql: Optional[str] = None) -> str:
 
 @lru_cache(maxsize=8)
 def load_schemas(cosql: Optional[str] = None) -> Dict[str, Dict]:
-    """Map db_id -> a compact schema dict {tables: {name: [cols]}}."""
+    """Map db_id -> a compact schema dict {tables: {name: [(col, type)]}}."""
     base = cosql_dir(cosql)
     with open(os.path.join(base, "tables.json")) as f:
         raw = json.load(f)
     out: Dict[str, Dict] = {}
     for db in raw:
         tnames = db["table_names_original"]
-        tables: Dict[str, List[str]] = {t: [] for t in tnames}
-        for (tbl_idx, col) in db["column_names_original"]:
+        col_types = db.get("column_types") or []
+        tables: Dict[str, List[tuple]] = {t: [] for t in tnames}
+        for i, (tbl_idx, col) in enumerate(db["column_names_original"]):
             if tbl_idx >= 0:
-                tables[tnames[tbl_idx]].append(col)
+                ctype = col_types[i] if i < len(col_types) else ""
+                tables[tnames[tbl_idx]].append((col, ctype))
         out[db["db_id"]] = {"tables": tables}
     return out
 
 
-def schema_text(database_id: str, cosql: Optional[str] = None, max_chars: int = 4000) -> str:
-    """Render a db schema as compact text for the SQL-generation prompt."""
+def schema_text(database_id: str, cosql: Optional[str] = None, max_chars: int = 6000) -> str:
+    """Render a db schema as compact text for the SQL-generation prompt, with
+    each column's type inline (col:type) -- without it the agent has to guess
+    whether e.g. a filter column is comparable numerically or needs a string
+    literal, which showed up as silently wrong WHERE-clause SQL in the UI."""
     schemas = load_schemas(cosql)
     s = schemas.get(database_id)
     if not s:
         return f"(schema for {database_id} unavailable)"
     lines = [f"Database: {database_id}"]
     for tbl, cols in s["tables"].items():
-        lines.append(f"  {tbl}({', '.join(cols)})")
+        col_strs = [f"{c}:{t}" if t else c for c, t in cols]
+        lines.append(f"  {tbl}({', '.join(col_strs)})")
     return "\n".join(lines)[:max_chars]
 
 
