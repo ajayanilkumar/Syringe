@@ -38,11 +38,15 @@ def main():
     ap.add_argument("--budget", type=int, default=2000)
     ap.add_argument("--conditions",
                     default="raw,recent_window,full_history,gold_rewrite,syringe")
+    ap.add_argument("--provider", default="openai",
+                    help="LLM provider: openai | gemini | anthropic | gguf")
     ap.add_argument("--observe", action="store_true",
                     help="capture Syringe internals into the observability store")
     ap.add_argument("--out", default="results/coral_spike.json")
     args = ap.parse_args()
 
+    # provider must be set BEFORE any LLM/embedding factory resolves
+    os.environ["SYRINGE_LLM_PROVIDER"] = args.provider
     if args.observe:
         os.environ["SYRINGE_OBSERVE"] = "1"
 
@@ -52,6 +56,74 @@ def main():
         BM25Index, FrameworkQuery, FullHistory, GoldRewrite, RawQuestion,
         RecentWindow, SyringeQuery, _LangMemAdapter, _ReSumAdapter,
         run_condition)
+
+    # Provider wiring is resolved ONCE, and only when a model-based condition is
+    # actually requested — a deterministic-only sweep (raw/recent_window/
+    # full_history/gold_rewrite) is pure BM25, must stay $0, and must never boot
+    # a llama-server or touch an API. It is warmed BEFORE the ~200K-passage index
+    # build below so a bad provider/model fails in seconds, not a minute in.
+    _provider_state = {}
+    _FRAMEWORK = {"mem0", "langmem", "llamaindex", "zep", "amem", "resum"}
+    _MODEL_BASED = _FRAMEWORK | {"syringe", "syringe_no_entities"}
+
+    def provider_bits():
+        """-> (baseline_model, mem0_backend) for the framework baselines."""
+        if _provider_state:
+            return _provider_state["bm"], _provider_state["mem0_backend"]
+        if args.provider == "gguf":
+            # FULLY LOCAL — nothing here calls a paid API. Reading the lines
+            # below, "gpt-5.4-nano" looks like an OpenAI call; it is not:
+            #
+            #   1. get_llama_server() spawns a llama.cpp subprocess serving the
+            #      local GGUF model at http://127.0.0.1:<port>/v1 — llama.cpp
+            #      implements the OpenAI-compatible wire protocol.
+            #   2. mem0/langmem/llamaindex pick their internal client by
+            #      INSPECTING THE MODEL NAME: "gpt-*" -> their OpenAI-protocol
+            #      client, "gemini-*" -> their Google client. They have no
+            #      "gguf"/"local" concept, so "gpt-5.4-nano" is a ROUTING TOKEN
+            #      chosen to select the OpenAI-*protocol* client — not a request
+            #      to OpenAI, and the name is never sent anywhere but localhost.
+            #   3. OPENAI_BASE_URL then points that protocol at the local server,
+            #      so every framework call lands on our Gemma. OPENAI_API_KEY is
+            #      a dummy: the SDKs refuse to construct with an empty key, and
+            #      the local server never validates it.
+            #
+            # mem0 is the exception — it has a first-class local backend, so it
+            # gets backend="local" rather than the base-URL redirect.
+            # Same pattern as run_convmem_local.py's gguf branch (8989f57),
+            # which fixed these baselines silently calling Gemini's real API.
+            bm, mem0_backend = "gpt-5.4-nano", "local"
+            from syringe.utils.model_cache import resolve_gguf_path
+            from syringe.utils.llama_server import get_llama_server
+            _srv = get_llama_server(resolve_gguf_path(
+                os.getenv("SYRINGE_AGENT_MODEL", "gemma-4-e4b-it-qat-q4_0.gguf")))
+            os.environ["OPENAI_BASE_URL"] = _srv.base_url
+            os.environ.setdefault("OPENAI_API_KEY", "sk-local")
+            print(f"[gguf] framework baselines routed to local llama-server at "
+                  f"{_srv.base_url} (mem0 via backend='local') — NOT Gemini, "
+                  f"NOT the real OpenAI API.", flush=True)
+        elif args.provider == "openai":
+            bm, mem0_backend = "gpt-5.4-nano", "openai"
+        else:
+            bm, mem0_backend = "gemini-3.1-flash-lite", "gemini"
+        _provider_state.update(bm=bm, mem0_backend=mem0_backend)
+        return bm, mem0_backend
+
+    def provider_embedder():
+        """Provider-matched embedder for the syringe conditions. Every other
+        condition retrieves via BM25, so nothing else needs one."""
+        if args.provider == "openai":
+            from syringe.embeddings import OpenAIEmbeddingModel
+            return OpenAIEmbeddingModel()
+        if args.provider == "gguf":
+            from syringe.embeddings import SentenceTransformerEmbeddingModel
+            return SentenceTransformerEmbeddingModel("models/bge-base-en-v1.5")
+        from syringe.embeddings import GeminiEmbeddingModel
+        return GeminiEmbeddingModel()
+
+    _want = [c.strip() for c in args.conditions.split(",")]
+    if any(n in _MODEL_BASED for n in _want):
+        provider_bits()   # fail fast, before the expensive index build
 
     print("loading conversations...")
     base = load_coral(args.data_dir)
@@ -89,29 +161,33 @@ def main():
             # matched models (same pattern as run_cosql/run_convmem).
             from syringe.llm import make_summary_llm
             _resolver = make_summary_llm()   # light tier; provider via env
-            _bm = "gpt-5.4-nano"
+            _bm, _mem0_backend = provider_bits()
             if name == "mem0":
                 from syringe.eval.memory_baselines import Mem0Memory
-                _factory = (lambda: Mem0Memory(llm_model=_bm, query_mode=True))
+                _factory = (lambda m=_bm, b=_mem0_backend:
+                            Mem0Memory(llm_model=m, query_mode=True, backend=b))
             elif name == "langmem":
-                _factory = (lambda: _LangMemAdapter(model_name=_bm))
+                _factory = (lambda m=_bm: _LangMemAdapter(model_name=m))
             elif name == "llamaindex":
                 from syringe.eval.memory_baselines import LlamaIndexMemory
-                _factory = (lambda: LlamaIndexMemory(llm_model=_bm))
+                _factory = (lambda m=_bm: LlamaIndexMemory(llm_model=m))
             elif name == "zep":
+                # NOTE: zep/Graphiti has NO local-server route — its OpenAI
+                # provider is a full separate client that does not honor
+                # OPENAI_BASE_URL. Under --provider gguf this condition still
+                # needs a real endpoint; it is excluded from the local sweeps.
                 from syringe.eval.memory_baselines import ZepGraphitiMemory
-                _factory = (lambda: ZepGraphitiMemory(llm_model=_bm,
-                                                      provider="openai"))
+                _factory = (lambda m=_bm: ZepGraphitiMemory(llm_model=m,
+                                                            provider="openai"))
             elif name == "amem":
                 from syringe.eval.memory_baselines import AMemMemory
-                _factory = (lambda: AMemMemory(llm_backend="openai",
-                                               llm_model=_bm))
+                _factory = (lambda m=_bm: AMemMemory(llm_backend="openai",
+                                                     llm_model=m))
             else:  # resum
-                _factory = (lambda: _ReSumAdapter(_resolver))
+                _factory = (lambda r=_resolver: _ReSumAdapter(r))
             conditions[name] = FrameworkQuery(_factory, _resolver, name=name)
         elif name in ("syringe", "syringe_no_entities"):
             from syringe import SyringeConfig
-            from syringe.embeddings import OpenAIEmbeddingModel
             from syringe.llm import make_tier_llms
             from syringe.core.config import apply_env_ablation
             cfg = apply_env_ablation(
@@ -119,17 +195,27 @@ def main():
                               generate_summaries=True, cluster_threshold=0.55))
             summary_llm, reasoning_llm = make_tier_llms(cfg)
             conditions[name] = SyringeQuery(
-                OpenAIEmbeddingModel(), cfg, summary_llm=summary_llm,
+                provider_embedder(), cfg, summary_llm=summary_llm,
                 reasoning_llm=reasoning_llm,
                 observe_label=f"coral · {name}",
                 use_entities=(name == "syringe"))
         else:
             raise SystemExit(f"unknown condition: {name}")
 
+    # Framework baselines get an explicitly-labeled observability session so
+    # they land in the runs UI exactly like the convmem/cosql baselines do.
+    # SyringeQuery already self-observes via its observe_label; the
+    # deterministic query-formers run no LLM at all, so wrapping those would
+    # only log empty 0-span sessions — deliberately left unwrapped.
     results = []
     for name, ctx in conditions.items():
         print(f"=== condition: {name} ===")
-        res = run_condition(name, ctx, sessions, index)
+        if args.observe and name in _FRAMEWORK:
+            from syringe.observability.recorder import observed_baseline_session
+            with observed_baseline_session(f"coral · {name}", benchmark="coral"):
+                res = run_condition(name, ctx, sessions, index)
+        else:
+            res = run_condition(name, ctx, sessions, index)
         results.append(res)
         print(f"  {res}\n")
 
