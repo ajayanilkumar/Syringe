@@ -164,8 +164,16 @@ def main():
             _bm, _mem0_backend = provider_bits()
             if name == "mem0":
                 from syringe.eval.memory_baselines import Mem0Memory
-                _factory = (lambda m=_bm, b=_mem0_backend:
-                            Mem0Memory(llm_model=m, query_mode=True, backend=b))
+                # Mem0Memory's backend="local" defaults point at e4b + bge-LARGE.
+                # Pin them to the model/embedder this run actually downloaded
+                # (SYRINGE_AGENT_MODEL, e.g. e2b) — otherwise mem0 hunts for a
+                # model that isn't on disk, and if it were, it would boot a
+                # SECOND llama-server and double VRAM instead of reusing ours.
+                _lg = os.getenv("SYRINGE_AGENT_MODEL", "gemma-4-e4b-it-qat-q4_0.gguf")
+                _le = os.getenv("SYRINGE_LOCAL_EMBED", "models/bge-base-en-v1.5")
+                _factory = (lambda m=_bm, b=_mem0_backend, lg=_lg, le=_le:
+                            Mem0Memory(llm_model=m, query_mode=True, backend=b,
+                                       local_gguf=lg, local_embed=le))
             elif name == "langmem":
                 _factory = (lambda m=_bm: _LangMemAdapter(model_name=m))
             elif name == "llamaindex":
