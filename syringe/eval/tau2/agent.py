@@ -51,14 +51,26 @@ from syringe.utils.tokens import count_tokens
 
 
 def _to_openai_dict(m) -> Dict[str, Any]:
-    """tau2 pydantic message -> OpenAI-shape dict for Syringe ingestion."""
+    """tau2 pydantic message -> OpenAI-shape dict.
+
+    Carries the real tool_call id through on both sides (assistant's
+    tool_calls[].id and the paired ToolMessage's tool_call_id) -- omitting
+    these is fine for Syringe's own ingestion (it never re-serializes to a
+    real chat-completions call), but LangMemLLMAgent feeds this dict shape
+    into memory_baselines.LangMemSummarizer, whose _to_lc() falls back to
+    fresh random uuids for any missing id. Two independently-random uuids on
+    the assistant/tool sides can never match, so every tool-calling exchange
+    was structurally broken before it ever reached langmem's summarization
+    logic (OpenAI's "'tool_call_id' ... not found in 'tool_calls' of
+    previous message" error) -- caught live testing B3's langmem condition,
+    100% reproducible even on the very first, unsummarized exchange."""
     if isinstance(m, UserMessage):
         return {"role": "user", "content": m.content or ""}
     if isinstance(m, AssistantMessage):
         d: Dict[str, Any] = {"role": "assistant", "content": m.content or ""}
         if m.tool_calls:
             d["tool_calls"] = [
-                {"name": tc.name, "arguments": tc.arguments}
+                {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
                 for tc in m.tool_calls
             ]
         return d
@@ -66,7 +78,7 @@ def _to_openai_dict(m) -> Dict[str, Any]:
         # tau2 ToolMessage has no tool-name field; leave name unset so
         # inject_messages' positional pairing fills it from the assistant's
         # tool_calls (name = tm.name or raw_calls[i].name).
-        return {"role": "tool", "content": str(m.content or "")}
+        return {"role": "tool", "content": str(m.content or ""), "tool_call_id": m.id}
     return {"role": "user", "content": str(getattr(m, "content", "") or "")}
 
 
@@ -455,6 +467,7 @@ class LangMemLLMAgent(LLMAgent):
         dicts = [_to_openai_dict(m) for m in history]
         lc = self._summarizer.summarize(dicts)
         recent = [_lc_to_tau2_message(m) for m in lc]
+        recent = _snap_to_user_boundary(recent)
         messages = [SystemMessage(role="system", content=self.system_prompt)] + recent
         import time as _time
         t0 = _time.time()
@@ -556,6 +569,34 @@ class AMemLLMAgent(LLMAgent):
                          call_name="agent_response", **self.llm_args)
         return _emit_and_return(reply, messages, t0,
                                 isinstance(message, UserMessage), "tau2_amem")
+
+
+def _snap_to_user_boundary(messages: List[Any]) -> List[Any]:
+    """langmem's summarize_messages cuts the verbatim tail wherever the token
+    budget lands, with no awareness of tool-call/tool-result pairing -- it can
+    keep an AssistantMessage's tool_calls entry while dropping the matching
+    ToolMessage (or vice versa), which OpenAI rejects outright
+    ("'tool_call_id' ... not found in 'tool_calls' of previous message").
+    Snap the verbatim portion forward to the next UserMessage so a partial
+    tool-call sequence never survives at the front -- same fix
+    RecentHistoryLLMAgent/AMemLLMAgent already apply to their own windows.
+
+    The leading synthetic summary message (see _lc_to_tau2_message's "system"
+    role handling) has no tool_calls of its own, so it's always safe to keep
+    regardless of where the verbatim tail gets trimmed."""
+    if not messages:
+        return messages
+    summary_prefix = []
+    i = 0
+    if (isinstance(messages[0], AssistantMessage)
+            and (messages[0].content or "").startswith("[Earlier conversation summary]")):
+        summary_prefix = [messages[0]]
+        i = 1
+    tail = messages[i:]
+    start = 0
+    while start < len(tail) and not isinstance(tail[start], UserMessage):
+        start += 1
+    return summary_prefix + tail[start:]
 
 
 def _lc_to_tau2_message(m):

@@ -24,3 +24,12 @@ pytest==9.1.1            # run syringe/tests/test_tau2_agent.py in THIS venv
 langmem==0.0.30
 langchain==1.3.9
 langchain-openai==1.3.2
+
+# B3 baseline agent (AMemLLMAgent, syringe/eval/tau2/agent.py) — was missing
+# here entirely (only ever installed into the main venv for CoSQL/convmem's
+# amem baselines), so every tau2 amem task failed with
+# ModuleNotFoundError: No module named 'agentic_memory' -- caught live
+# testing B3's full 5-condition smoke run. Pulls in sentence-transformers +
+# chromadb transitively (downgrades tokenizers 0.23.1 -> 0.22.2 for
+# litellm/transformers compat; verified litellm + tau2 still import fine).
+agentic-memory @ git+https://github.com/agiresearch/A-mem.git
