@@ -17,11 +17,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from syringe.utils.model_cache import models_dir  # noqa: E402
 
-# GGUF LLM variants: local_name -> repo. QAT 4-bit, served via llama.cpp.
-#   12b  — highest quality, slower (~7GB)
-#   e4b  — edge 4B, much faster cascade tier (~5GB)
-#   e2b  — edge 2B, fastest (~3GB)
+# GGUF LLM variants: local_name -> repo. Served via llama.cpp.
+#   12b-q8 — near-lossless 8-bit, biggest quality/GPU tier here (~13.6GB) --
+#            needs an L4/A100-class GPU (24GB+), too big for a T4's 15GB.
+#   12b    — QAT 4-bit, highest quality still practical on a T4 (~7GB)
+#   e4b    — edge 4B, much faster cascade tier (~5GB)
+#   e2b    — edge 2B, fastest (~3GB)
 GGUF_MODELS = {
+    "12b-q8": ("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it-UD-Q8_K_XL.gguf"),
     "12b": ("google/gemma-4-12B-it-qat-q4_0-gguf", "gemma-4-12b-it-qat-q4_0.gguf"),
     "e4b": ("google/gemma-4-E4B-it-qat-q4_0-gguf", "gemma-4-e4b-it-qat-q4_0.gguf"),
     "e2b": ("google/gemma-4-E2B-it-qat-q4_0-gguf", "gemma-4-e2b-it-qat-q4_0.gguf"),
@@ -38,8 +41,11 @@ EMBED_MODELS = {
 
 
 def _pick_gguf_file(repo: str) -> str:
-    """Find the main q4_0 LLM .gguf in the repo, skipping mmproj (vision
-    projector) sidecar files."""
+    """Fallback ONLY for repos where GGUF_MODELS' local_name doesn't match
+    the remote filename exactly. Prefers a q4_0 file, else takes the first
+    .gguf found -- unreliable on a multi-quant repo (e.g. unsloth's, which
+    lists 20+ variants), so every GGUF_MODELS entry should give
+    download_llm() an exact remote filename instead of relying on this."""
     from huggingface_hub import HfApi
     files = [f for f in HfApi().list_repo_files(repo)
              if f.endswith(".gguf") and "mmproj" not in f.lower()]
@@ -60,7 +66,12 @@ def download_llm(which: str = "12b") -> Path:
     if target.exists():
         print(f"[llm:{which}] already present: {target}")
         return target
-    remote = _pick_gguf_file(repo)
+    # local_name IS the exact remote filename for every entry above (single-
+    # file repos where source==dest name); use it directly rather than
+    # re-guessing via _pick_gguf_file, which picks the WRONG file on a
+    # multi-quant repo like unsloth's (20+ .gguf files, none containing
+    # "q4_0" for the Q8 entry, so it would silently fall back to files[0]).
+    remote = local_name
     print(f"[llm:{which}] downloading {repo}/{remote} -> {target}")
     path = hf_hub_download(repo_id=repo, filename=remote, local_dir=str(dest_dir))
     src = Path(path)

@@ -7,7 +7,8 @@ import pytest
 
 from syringe.eval.convmem import (
     load_longmemeval, load_locomo,
-    FullHistoryConvContext, RecentHistoryConvContext, judge_answer)
+    FullHistoryConvContext, RecentHistoryConvContext, SlidingWindowConvContext,
+    judge_answer)
 
 
 def _write(obj):
@@ -91,6 +92,28 @@ def test_full_and_recent_conv_contexts():
     ctx = recent.context("?")
     assert "line 7" in ctx          # newest kept
     assert "line 0" not in ctx       # oldest dropped under budget
+
+
+def test_sliding_window_conv_context_keeps_last_k_exchanges():
+    """k=2: an EXCHANGE-COUNT window (mirrors CoSQL's
+    SlidingWindowCoSQLContext / tau2's SlidingWindowLLMAgent), distinct
+    from RecentHistoryConvContext's TOKEN-BUDGET window above."""
+    sw = SlidingWindowConvContext(k=2)
+    sw.reset()
+    for i in range(4):
+        sw.record("user", f"turn {i}")
+        sw.record("assistant", f"reply {i}")
+    ctx = sw.context("?")
+    assert "turn 3" in ctx and "turn 2" in ctx   # last 2 exchanges kept
+    assert "turn 0" not in ctx and "turn 1" not in ctx   # older dropped
+
+    # fewer than k exchanges so far -> keep everything
+    sw2 = SlidingWindowConvContext(k=5)
+    sw2.reset()
+    sw2.record("user", "only turn")
+    sw2.record("assistant", "only reply")
+    ctx2 = sw2.context("?")
+    assert "only turn" in ctx2
 
 
 # --- judge (no judge_llm -> None) ---
