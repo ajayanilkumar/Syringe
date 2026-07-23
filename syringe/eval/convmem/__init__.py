@@ -23,7 +23,7 @@ from .loader import (
     convmem_dir, default_path)
 from .agent import (
     ConvContextManager, LoggedConvContext, FullHistoryConvContext, RecentHistoryConvContext,
-    LangMemConvContext, ReSumConvContext, LlamaIndexConvContext,
+    SlidingWindowConvContext, LangMemConvContext, ReSumConvContext, LlamaIndexConvContext,
     Mem0ConvContext, ZepConvContext, AMemConvContext, SyringeConvContext, ConvQAResult)
 from .runner import run_convmem_checkpointed, answer_question
 from .accumulate import run_accumulation_checkpointed, run_block
@@ -33,7 +33,7 @@ __all__ = [
     "ConvQA", "ConvSession", "ConvSample",
     "load_longmemeval", "load_locomo", "convmem_dir", "default_path",
     "ConvContextManager", "LoggedConvContext", "FullHistoryConvContext", "RecentHistoryConvContext",
-    "LangMemConvContext", "ReSumConvContext", "LlamaIndexConvContext",
+    "SlidingWindowConvContext", "LangMemConvContext", "ReSumConvContext", "LlamaIndexConvContext",
     "Mem0ConvContext", "ZepConvContext", "AMemConvContext", "SyringeConvContext", "ConvQAResult",
     "run_convmem_checkpointed", "answer_question", "judge_answer",
     "run_accumulation_checkpointed", "run_block",

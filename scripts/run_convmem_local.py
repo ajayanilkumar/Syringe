@@ -40,6 +40,10 @@ def main():
     ap.add_argument("--max-qa", type=int, default=40)
     ap.add_argument("--max-turns", type=int, default=60)
     ap.add_argument("--budget", type=int, default=4000)
+    ap.add_argument("--sliding-window-k", type=int, default=3,
+                    help="sliding_window_k3's fixed EXCHANGE-COUNT window size "
+                         "(distinct from --budget's TOKEN budget, used by "
+                         "recent_history)")
     ap.add_argument("--conditions", default="syringe,full_history",
                     help="comma list: syringe,full_history,recent_history,resum,"
                          "langmem,llamaindex,mem0,zep,amem")
@@ -73,6 +77,7 @@ def main():
     from syringe.eval.run_id import new_run_id, resume_run_id, latest_run_id, ckpt_path
     from syringe.eval.convmem import (load_locomo, load_longmemeval, default_path,
                                      FullHistoryConvContext, RecentHistoryConvContext,
+                                     SlidingWindowConvContext,
                                      LangMemConvContext, ReSumConvContext,
                                      LlamaIndexConvContext, Mem0ConvContext,
                                      ZepConvContext, AMemConvContext,
@@ -164,6 +169,7 @@ def main():
         "syringe": _syringe,
         "full_history": lambda: FullHistoryConvContext(),
         "recent_history": lambda: RecentHistoryConvContext(budget_tokens=args.budget),
+        "sliding_window_k3": lambda: SlidingWindowConvContext(k=args.sliding_window_k),
         "resum": lambda: ReSumConvContext(agent_llm),
         "langmem": lambda: LangMemConvContext(model_name=baseline_model),
         "llamaindex": lambda: LlamaIndexConvContext(llm_model=baseline_model),

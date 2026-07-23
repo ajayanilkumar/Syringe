@@ -180,13 +180,17 @@ def main():
                 from syringe.eval.memory_baselines import LlamaIndexMemory
                 _factory = (lambda m=_bm: LlamaIndexMemory(llm_model=m))
             elif name == "zep":
-                # NOTE: zep/Graphiti has NO local-server route — its OpenAI
-                # provider is a full separate client that does not honor
-                # OPENAI_BASE_URL. Under --provider gguf this condition still
-                # needs a real endpoint; it is excluded from the local sweeps.
+                # zep/Graphiti DOES have a local-server route now:
+                # ZepGraphitiMemory accepts base_url and threads it through
+                # graphiti_core's LLMConfig/OpenAIEmbedderConfig (both
+                # support it upstream). Reads OPENAI_BASE_URL from the
+                # environment -- set by the gguf branch above when
+                # PROVIDER == "gguf" -- same convention as
+                # langmem/llamaindex/mem0's local routing.
                 from syringe.eval.memory_baselines import ZepGraphitiMemory
-                _factory = (lambda m=_bm: ZepGraphitiMemory(llm_model=m,
-                                                            provider="openai"))
+                _base_url = os.environ.get("OPENAI_BASE_URL")
+                _factory = (lambda m=_bm, b=_base_url: ZepGraphitiMemory(
+                    llm_model=m, provider="openai", base_url=b))
             elif name == "amem":
                 from syringe.eval.memory_baselines import AMemMemory
                 _factory = (lambda m=_bm: AMemMemory(llm_backend="openai",

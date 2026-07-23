@@ -148,6 +148,37 @@ class RecentHistoryConvContext(ConvContextManager):
         return "\n".join(kept)
 
 
+class SlidingWindowConvContext(ConvContextManager):
+    """Truncation baseline: keep only the last ``k`` USER exchanges (each
+    exchange = one user turn plus whatever assistant turn(s) followed it),
+    drop everything older -- a fixed EXCHANGE-COUNT window, distinct from
+    RecentHistoryConvContext's TOKEN-BUDGET window. Mirrors
+    cosql.agent.SlidingWindowCoSQLContext / tau2.agent.SlidingWindowLLMAgent's
+    k-exchange semantics onto convmem's ConvContextManager interface, so
+    B2/B5 report the same 9 baselines B1/B3 do rather than silently missing
+    this one."""
+    name = "sliding_window_k3"
+
+    def __init__(self, k: int = 3):
+        self._k = k
+
+    def reset(self):
+        self._turns: List[str] = []
+        self._is_user: List[bool] = []
+
+    def record(self, role, content, dia_id=None, date=None):
+        self._turns.append(f"{role}: {content}")
+        self._is_user.append(role == "user")
+
+    def context(self, query):
+        user_idxs = [i for i, is_u in enumerate(self._is_user) if is_u]
+        if len(user_idxs) <= self._k:
+            start = 0
+        else:
+            start = user_idxs[-self._k]
+        return "\n".join(self._turns[start:])
+
+
 class LangMemConvContext(ConvContextManager):
     """LangMem running summary + verbatim recent."""
     name = "langmem"
@@ -264,7 +295,12 @@ class Mem0ConvContext(ConvContextManager):
 class ZepConvContext(ConvContextManager):
     """Zep / Graphiti temporal knowledge graph (embedded Kuzu; OpenAI or
     Gemini clients per ``provider``). The graph-memory baseline on its home
-    turf (conversational memory)."""
+    turf (conversational memory).
+
+    Reads ``OPENAI_BASE_URL`` from the environment (same convention
+    langmem/llamaindex/mem0 already use for local-gguf routing) so this
+    condition picks up a local llama-server automatically when one is set,
+    without every caller needing to plumb it through explicitly."""
     name = "zep"
 
     def __init__(self, llm_model: str = None, top_k: int = 15,
@@ -274,10 +310,12 @@ class ZepConvContext(ConvContextManager):
         self._provider = provider
 
     def reset(self):
+        import os
         from ..memory_baselines import ZepGraphitiMemory
         self._mem = ZepGraphitiMemory(llm_model=self._llm_model,
                                       top_k=self._top_k,
-                                      provider=self._provider)
+                                      provider=self._provider,
+                                      base_url=os.environ.get("OPENAI_BASE_URL"))
 
     def record(self, role, content, dia_id=None, date=None):
         self._mem.add_turns([{"role": role, "content": content}])

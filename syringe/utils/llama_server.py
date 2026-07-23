@@ -8,6 +8,18 @@ same Gemma weights the rest of the system uses.
 
 Singleton per (model_path, port): repeated calls reuse the running server. The
 process is a daemon and is torn down at interpreter exit.
+
+NOTE on concurrency: this wraps ``llama_cpp.server`` (the llama-cpp-python
+package's bundled Python server), which -- verified against
+llama_cpp.server.settings in the installed version (0.3.32) -- has NO
+multi-slot/parallel-request support. It serves one request at a time
+regardless of how many concurrent callers hit it; concurrent Python threads
+or subprocesses queue at the HTTP layer, not the GPU. Genuine request-level
+parallelism would need the upstream llama.cpp `llama-server` C++ binary
+instead (which supports `--parallel`), a separate integration from this
+wrapper -- not adopted here because it requires a from-source CUDA build
+(~20-30 min) on every fresh Colab session, since Colab runtimes don't
+persist a compiled binary across reconnects.
 """
 from __future__ import annotations
 
