@@ -621,6 +621,12 @@ class ZepGraphitiMemory:
 
     Built for the conversational-memory harness (§9.4b) only. Async under the hood;
     a sync bridge mirrors the other helpers so it drops into a ContextManager.
+
+    ``base_url`` routes the ``provider="openai"`` path at a local OpenAI-
+    compatible endpoint (e.g. a local llama.cpp server on Colab) instead of
+    the real OpenAI API -- graphiti_core's LLMConfig/OpenAIEmbedderConfig
+    both already support this, it just wasn't threaded through here before.
+    Only meaningful for provider="openai"; the gemini path has no local route.
     """
 
     _EMBED_DIM = 768  # gemini-embedding-001
@@ -629,13 +635,15 @@ class ZepGraphitiMemory:
                  reranker_model: Optional[str] = None,
                  embed_model: Optional[str] = None,
                  top_k: int = 15, db_path: Optional[str] = None,
-                 provider: str = "openai"):
+                 provider: str = "openai",
+                 base_url: Optional[str] = None):
         import tempfile
         self._top_k = top_k
         self._db_path = db_path or os.path.join(
             tempfile.mkdtemp(prefix="zep_kuzu_"), "g.kuzu")
         self._graphiti = None
         self._provider = provider
+        self._base_url = base_url
         if provider == "openai":
             self._llm_model = llm_model or "gpt-5.4-nano"
             self._reranker_model = reranker_model or "gpt-5.4-nano"
@@ -661,16 +669,21 @@ class ZepGraphitiMemory:
                                                        OpenAIEmbedderConfig)
             from graphiti_core.cross_encoder.openai_reranker_client import (
                 OpenAIRerankerClient)
-            key = os.environ.get("OPENAI_API_KEY")
+            # A local llama-server doesn't check the key, but the openai SDK
+            # client still requires a non-empty string to construct.
+            key = os.environ.get("OPENAI_API_KEY") or ("local" if self._base_url else None)
             # reasoning='auto' resolves to 'minimal' for the gpt-5 family,
             # which gpt-5.4-* rejects (supported: none/low/medium/high/xhigh).
-            llm_client = OpenAIClient(config=LLMConfig(api_key=key, model=self._llm_model),
-                                      reasoning="low")
+            # A local server ignores `reasoning` (not an OpenAI-protocol param
+            # llama.cpp understands), so only pass it against the real API.
+            llm_client = OpenAIClient(
+                config=LLMConfig(api_key=key, model=self._llm_model, base_url=self._base_url),
+                **({} if self._base_url else {"reasoning": "low"}))
             embedder = OpenAIEmbedder(config=OpenAIEmbedderConfig(
                 api_key=key, embedding_model=self._embed_model,
-                embedding_dim=self._embed_dim))
+                embedding_dim=self._embed_dim, base_url=self._base_url))
             cross_encoder = OpenAIRerankerClient(config=LLMConfig(
-                api_key=key, model=self._reranker_model))
+                api_key=key, model=self._reranker_model, base_url=self._base_url))
         else:
             from graphiti_core.llm_client.gemini_client import GeminiClient
             from graphiti_core.embedder.gemini import (GeminiEmbedder,
