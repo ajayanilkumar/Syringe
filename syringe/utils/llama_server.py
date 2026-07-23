@@ -85,13 +85,30 @@ class LlamaServer:
 
 
 def get_llama_server(model_path: str, port: Optional[int] = None,
-                     n_ctx: int = 8192, n_gpu_layers: int = -1) -> LlamaServer:
-    """Return a running server for ``model_path`` (started once, then reused)."""
+                     n_ctx: Optional[int] = None, n_gpu_layers: int = -1) -> LlamaServer:
+    """Return a running server for ``model_path`` (started once, then reused).
+
+    ``n_ctx`` defaults to ``SYRINGE_GGUF_N_CTX`` (then 8192) so every caller
+    agrees on one knob instead of each hardcoding its own — the mismatch that
+    let a warm-up boot at 8192 silently cap a later 16384 request.
+    """
+    if n_ctx is None:
+        n_ctx = int(os.getenv("SYRINGE_GGUF_N_CTX", "8192"))
     port = port or _free_port()
     key = (model_path, port)
-    srv = _SERVERS.get((model_path, "any"))  # reuse any existing server for this model
     for (mp, p), existing in _SERVERS.items():
         if mp == model_path and existing._proc is not None and existing._proc.poll() is None:
+            if existing._n_ctx < n_ctx:
+                # llama.cpp can't resize a live context; reusing a smaller
+                # server is exactly the bug that silently degraded mem0 -> raw.
+                # Fail loud instead of returning an under-provisioned server.
+                raise RuntimeError(
+                    f"llama-server for {model_path} already running at "
+                    f"n_ctx={existing._n_ctx}, but n_ctx={n_ctx} was requested. "
+                    f"A server booted earlier with a smaller context can't be "
+                    f"resized. Ensure the FIRST get_llama_server call for this "
+                    f"model uses the full n_ctx (set SYRINGE_GGUF_N_CTX before "
+                    f"the warm-up boot).")
             return existing
     srv = LlamaServer(model_path, port, n_ctx, n_gpu_layers).start()
     _SERVERS[key] = srv
