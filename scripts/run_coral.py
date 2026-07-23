@@ -95,8 +95,14 @@ def main():
             bm, mem0_backend = "gpt-5.4-nano", "local"
             from syringe.utils.model_cache import resolve_gguf_path
             from syringe.utils.llama_server import get_llama_server
-            _srv = get_llama_server(resolve_gguf_path(
-                os.getenv("SYRINGE_AGENT_MODEL", "gemma-4-e4b-it-qat-q4_0.gguf")))
+            # This is the FIRST get_llama_server call, so it sets the context
+            # ceiling for the whole run — pass n_ctx explicitly (same env knob
+            # memory_baselines.py reads) so mem0's ~10k-token extraction prompts
+            # fit instead of 400'ing against the 8192 default.
+            _srv = get_llama_server(
+                resolve_gguf_path(
+                    os.getenv("SYRINGE_AGENT_MODEL", "gemma-4-e4b-it-qat-q4_0.gguf")),
+                n_ctx=int(os.getenv("SYRINGE_GGUF_N_CTX", "8192")))
             os.environ["OPENAI_BASE_URL"] = _srv.base_url
             os.environ.setdefault("OPENAI_API_KEY", "sk-local")
             print(f"[gguf] framework baselines routed to local llama-server at "
