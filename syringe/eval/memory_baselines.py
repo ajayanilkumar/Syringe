@@ -595,19 +595,29 @@ def _parse_conv_date(date):
     Graphiti's ``reference_time``. Returns None if ``date`` is empty/unparseable
     (caller falls back to now()).
 
-    Handles LoCoMo's ``'1:56 pm on 8 May, 2023'`` and common ISO/date-only
-    variants. zep is the only baseline with a first-class temporal field, so
-    getting this right is what its temporal-reasoning score depends on."""
+    Handles LoCoMo's ``'1:56 pm on 8 May, 2023'``, LongMemEval's
+    ``'2023/05/20 (Sat) 02:21'`` (the ``(Sat)`` weekday is stripped first), and
+    common ISO/date-only variants. zep is the only baseline with a first-class
+    temporal field, so getting this right is what its temporal-reasoning score
+    depends on -- a format that falls through to None silently reverts zep to
+    ingestion-wall-clock, the exact bug this exists to prevent."""
     if not date or not str(date).strip():
         return None
+    import re
     from datetime import datetime, timezone
     s = str(date).strip()
+    # LongMemEval embeds a weekday in parens ("2023/05/20 (Sat) 02:21") that
+    # strptime can't match -- drop it (and collapse the doubled space).
+    s = re.sub(r"\s*\([A-Za-z]{3}\)\s*", " ", s).strip()
     fmts = [
         "%I:%M %p on %d %B, %Y",   # LoCoMo: "1:56 pm on 8 May, 2023"
         "%I:%M %p on %d %b, %Y",   # abbreviated month
+        "%Y/%m/%d %H:%M",          # LongMemEval: "2023/05/20 02:21" (post weekday-strip)
+        "%Y/%m/%d %H:%M:%S",
+        "%Y/%m/%d",
         "%Y-%m-%dT%H:%M:%S",       # ISO
         "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d",                # date only (LongMemEval haystack_dates)
+        "%Y-%m-%d",                # date only
         "%d %B %Y", "%d %b %Y",
     ]
     for f in fmts:
