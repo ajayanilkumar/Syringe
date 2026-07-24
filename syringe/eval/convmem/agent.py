@@ -328,7 +328,13 @@ class ZepConvContext(ConvContextManager):
                                       base_url=os.environ.get("OPENAI_BASE_URL"))
 
     def record(self, role, content, dia_id=None, date=None):
-        self._mem.add_turns([{"role": role, "content": content}])
+        # date threads into Graphiti's reference_time (its temporal axis) -- zep
+        # is the ONLY baseline with a first-class temporal field, and LoCoMo/
+        # LongMemEval are heavily temporal, so this is the signal zep exists to
+        # use. (The other framework baselines drop date here on purpose: they
+        # have no temporal field and rely only on the harness's inline "[date]"
+        # content prefix.)
+        self._mem.add_turns([{"role": role, "content": content}], date=date)
 
     def context(self, query):
         return self._mem.context(query=query)

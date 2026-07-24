@@ -590,6 +590,41 @@ class Mem0Memory:
 # Zep / Graphiti (real package, embedded Kuzu)
 # --------------------------------------------------------------------------- #
 
+def _parse_conv_date(date):
+    """Parse a conversation-turn date string into a tz-aware datetime for
+    Graphiti's ``reference_time``. Returns None if ``date`` is empty/unparseable
+    (caller falls back to now()).
+
+    Handles LoCoMo's ``'1:56 pm on 8 May, 2023'`` and common ISO/date-only
+    variants. zep is the only baseline with a first-class temporal field, so
+    getting this right is what its temporal-reasoning score depends on."""
+    if not date or not str(date).strip():
+        return None
+    from datetime import datetime, timezone
+    s = str(date).strip()
+    fmts = [
+        "%I:%M %p on %d %B, %Y",   # LoCoMo: "1:56 pm on 8 May, 2023"
+        "%I:%M %p on %d %b, %Y",   # abbreviated month
+        "%Y-%m-%dT%H:%M:%S",       # ISO
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d",                # date only (LongMemEval haystack_dates)
+        "%d %B %Y", "%d %b %Y",
+    ]
+    for f in fmts:
+        try:
+            dt = datetime.strptime(s, f)
+            return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+        except ValueError:
+            continue
+    # last resort: python-dateutil if present (tolerant of odd formats)
+    try:
+        from dateutil import parser as _dp
+        dt = _dp.parse(s)
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+    except Exception:
+        return None
+
+
 def zep_graphiti_available() -> bool:
     try:
         import graphiti_core  # noqa: F401
@@ -727,12 +762,18 @@ class ZepGraphitiMemory:
                 pass  # Community_ absent until communities built; harmless
         self._ready = True
 
-    async def _add_async(self, name: str, body: str):
+    async def _add_async(self, name: str, body: str, reference_time=None):
         import asyncio
         from datetime import datetime, timezone
         from graphiti_core.nodes import EpisodeType
         await self._ensure_ready()
-        # Graphiti's extraction makes several Gemini calls; a transient 503/429
+        # reference_time is the episode's point on Graphiti's temporal axis --
+        # the WHOLE POINT of a temporal KG. It MUST be the turn's real
+        # conversation date (LoCoMo/LongMemEval are heavily temporal: "when did
+        # X happen?"), not ingestion wall-clock. A missing date falls back to
+        # now() only so a dateless corpus still ingests.
+        ref = reference_time or datetime.now(timezone.utc)
+        # Graphiti's extraction makes several LLM calls; a transient 503/429
         # would silently drop the turn (entity never stored -> later search empty).
         # Retry transient errors so episodes actually land.
         last = None
@@ -741,7 +782,7 @@ class ZepGraphitiMemory:
                 await self._graphiti.add_episode(
                     name=name, episode_body=body, source=EpisodeType.text,
                     source_description="conversation",
-                    reference_time=datetime.now(timezone.utc))
+                    reference_time=ref)
                 return
             except Exception as e:
                 msg = str(e).lower()
@@ -799,11 +840,13 @@ class ZepGraphitiMemory:
         self.last_search_errors = errors
         return "\n".join(lines)
 
-    def add_turns(self, messages: List[Dict[str, Any]]) -> None:
+    def add_turns(self, messages: List[Dict[str, Any]],
+                  date: Optional[str] = None) -> None:
         text = "\n".join(f"{m.get('role','user')}: {m.get('content') or ''}"
                          for m in messages if (m.get("content") or "").strip())
         if text.strip():
-            self._run(self._add_async("turn", text))
+            self._run(self._add_async("turn", text,
+                                      reference_time=_parse_conv_date(date)))
 
     def context(self, query: Optional[str] = None) -> str:
         try:
