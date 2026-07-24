@@ -312,9 +312,19 @@ class ZepConvContext(ConvContextManager):
     def reset(self):
         import os
         from ..memory_baselines import ZepGraphitiMemory
+        # ZepGraphitiMemory's `provider` means "which CLIENT LIBRARY" (only
+        # "openai" or "gemini" -- see its _build()), not this repo's usual
+        # gguf/openai/gemini BACKEND enum. self._provider is args.provider
+        # verbatim (e.g. "gguf"), which _build() doesn't recognize and falls
+        # through to the Gemini branch -- a live crash confirmed this: gguf
+        # runs hit the real Gemini API and failed on a missing key. gguf is
+        # served via the OpenAI-compatible llama.cpp server, so it maps to
+        # "openai" (base_url below then redirects it off the real API);
+        # only an actual "gemini" backend should map to "gemini".
+        _zep_provider = "gemini" if self._provider == "gemini" else "openai"
         self._mem = ZepGraphitiMemory(llm_model=self._llm_model,
                                       top_k=self._top_k,
-                                      provider=self._provider,
+                                      provider=_zep_provider,
                                       base_url=os.environ.get("OPENAI_BASE_URL"))
 
     def record(self, role, content, dia_id=None, date=None):
