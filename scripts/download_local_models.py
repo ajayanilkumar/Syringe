@@ -18,12 +18,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from syringe.utils.model_cache import models_dir  # noqa: E402
 
 # GGUF LLM variants: local_name -> repo. Served via llama.cpp.
-#   12b-q8 — near-lossless 8-bit, biggest quality/GPU tier here (~13.6GB) --
+#   oss-20b — OpenAI gpt-oss-20B, MoE (21B total / 3.6B active params, native
+#             MXFP4 experts). unsloth's UD-Q8_K_XL is ~13.2GB -- barely bigger
+#             than their smallest UD quant (~11.9GB) because the MoE expert
+#             weights stay in native MXFP4 regardless of nominal quant level;
+#             only the small dense components (attention etc.) actually get
+#             quantized differently. UD-Q8_K_XL is effectively top-quality at
+#             near-zero extra size cost -- needs an L4/A100-class GPU (24GB+).
+#   12b-q8 — Gemma 4 12B, near-lossless 8-bit dense model (~13.6GB) --
 #            needs an L4/A100-class GPU (24GB+), too big for a T4's 15GB.
-#   12b    — QAT 4-bit, highest quality still practical on a T4 (~7GB)
+#   12b    — Gemma 4 12B, QAT 4-bit, highest quality still practical on a T4 (~7GB)
 #   e4b    — edge 4B, much faster cascade tier (~5GB)
 #   e2b    — edge 2B, fastest (~3GB)
 GGUF_MODELS = {
+    "oss-20b": ("unsloth/gpt-oss-20b-GGUF", "gpt-oss-20b-UD-Q8_K_XL.gguf"),
     "12b-q8": ("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it-UD-Q8_K_XL.gguf"),
     "12b": ("google/gemma-4-12B-it-qat-q4_0-gguf", "gemma-4-12b-it-qat-q4_0.gguf"),
     "e4b": ("google/gemma-4-E4B-it-qat-q4_0-gguf", "gemma-4-e4b-it-qat-q4_0.gguf"),
