@@ -474,8 +474,14 @@ class Mem0Memory:
             # one knob controls both instead of silently disagreeing.
             n_ctx = int(os.getenv("SYRINGE_GGUF_N_CTX", "8192"))
             srv = get_llama_server(resolve_gguf_path(local_gguf), n_ctx=n_ctx)
-            # embedding dim must match the local embedder (bge-large = 1024)
-            dims = SentenceTransformer(local_embed).get_sentence_embedding_dimension()
+            # CPU, not GPU: this embedder is small and embeddings are cheap, but
+            # by the time mem0 is instantiated the GPU may already be holding the
+            # gguf LLM plus residue from earlier framework conditions in the same
+            # process (nothing frees CUDA memory between conditions) -- confirmed
+            # via a live OOM here (CUDA OOM loading this exact SentenceTransformer,
+            # ~39GB GPU essentially full from prior conditions). Loading on CPU
+            # sidesteps the contention entirely.
+            dims = SentenceTransformer(local_embed, device="cpu").get_sentence_embedding_dimension()
             cfg = {
                 "llm": {"provider": "openai",
                         "config": {"model": "gemma-local",
@@ -483,7 +489,8 @@ class Mem0Memory:
                                    "api_key": "sk-local"}},
                 "embedder": {"provider": "huggingface",
                              "config": {"model": local_embed,
-                                        "embedding_dims": dims}},
+                                        "embedding_dims": dims,
+                                        "model_kwargs": {"device": "cpu"}}},
                 "vector_store": {"provider": "qdrant",
                                  "config": {"client": self._qdrant_client,
                                             "collection_name": self._session,

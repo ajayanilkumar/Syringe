@@ -43,6 +43,9 @@ def main():
     ap.add_argument("--observe", action="store_true",
                     help="capture Syringe internals into the observability store")
     ap.add_argument("--out", default="results/coral_spike.json")
+    ap.add_argument("--resume", action="store_true",
+                    help="skip conditions already present in --out (loaded as-is, "
+                         "e.g. after a crash partway through --conditions)")
     args = ap.parse_args()
 
     # provider must be set BEFORE any LLM/embedding factory resolves
@@ -234,8 +237,25 @@ def main():
                 "recall": r.recall, "mrr": r.mrr, "details": r.details,
             } for r in results], f, indent=1)
 
+    # --resume: reload already-completed conditions from a PRIOR run of this
+    # same --out path and skip re-doing them (raw dicts, not CoralResult
+    # objects -- fine, since _dump/print only need attribute-shaped access
+    # and these are only ever re-serialized, never recomputed).
+    from types import SimpleNamespace
     results = []
+    done_conditions = set()
+    if args.resume and os.path.exists(args.out):
+        with open(args.out) as f:
+            prior = json.load(f)
+        results = [SimpleNamespace(**r) for r in prior]
+        done_conditions = {r.condition for r in results}
+        print(f"--resume: {len(done_conditions)} condition(s) already done "
+              f"in {args.out}, skipping: {sorted(done_conditions)}\n")
+
     for name, ctx in conditions.items():
+        if name in done_conditions:
+            print(f"=== condition: {name} (SKIPPED -- already in {args.out}) ===\n")
+            continue
         print(f"=== condition: {name} ===")
         if args.observe and name in _FRAMEWORK:
             from syringe.observability.recorder import observed_baseline_session
