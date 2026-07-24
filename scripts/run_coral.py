@@ -225,6 +225,15 @@ def main():
     # SyringeQuery already self-observes via its observe_label; the
     # deterministic query-formers run no LLM at all, so wrapping those would
     # only log empty 0-span sessions — deliberately left unwrapped.
+    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+
+    def _dump(results):
+        with open(args.out, "w") as f:
+            json.dump([{
+                "condition": r.condition, "n_scored": r.n_scored,
+                "recall": r.recall, "mrr": r.mrr, "details": r.details,
+            } for r in results], f, indent=1)
+
     results = []
     for name, ctx in conditions.items():
         print(f"=== condition: {name} ===")
@@ -236,17 +245,15 @@ def main():
             res = run_condition(name, ctx, sessions, index)
         results.append(res)
         print(f"  {res}\n")
+        # Write after EVERY condition, not just once at the end -- a run at
+        # full scale (10 conditions, tens of thousands of LLM calls) can take
+        # hours, and the old all-or-nothing write meant a runtime recycle
+        # mid-sweep lost every already-completed condition's results too.
+        _dump(results)
 
     print("=" * 72)
     for r in results:
         print(r)
-
-    os.makedirs(os.path.dirname(args.out), exist_ok=True)
-    with open(args.out, "w") as f:
-        json.dump([{
-            "condition": r.condition, "n_scored": r.n_scored,
-            "recall": r.recall, "mrr": r.mrr, "details": r.details,
-        } for r in results], f, indent=1)
     print(f"\nwrote {args.out}")
 
 
