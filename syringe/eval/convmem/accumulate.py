@@ -121,6 +121,38 @@ def _stack_turns(samples: List[ConvSample]) -> List[tuple]:
     return out
 
 
+def _stratified_sample(probe_qa: list, max_qa: int) -> list:
+    """Cap ``probe_qa`` at ``max_qa`` by round-robining across ``qa.category``
+    groups (in first-seen order) instead of taking a plain prefix slice.
+
+    A naive ``probe_qa[:max_qa]`` is NOT a neutral subsample: LoCoMo's QA pairs
+    are stored in file order by category, so a small enough N silently drops
+    entire categories -- confirmed to completely exclude category 5 (the
+    adversarial/unanswerable-question category, LoCoMo's hallucination-
+    resistance signal) at N=40. Round-robining preserves each category's
+    within-group order (so the sample is still deterministic/resumable) while
+    keeping every category represented proportionally to its size."""
+    if max_qa >= len(probe_qa):
+        return probe_qa
+    groups: Dict[str, list] = {}
+    for qa in probe_qa:
+        groups.setdefault(qa.category or "_none", []).append(qa)
+    out: list = []
+    idx = 0
+    while len(out) < max_qa:
+        progressed = False
+        for g in groups.values():
+            if idx < len(g):
+                out.append(g[idx])
+                progressed = True
+                if len(out) == max_qa:
+                    break
+        if not progressed:
+            break
+        idx += 1
+    return out
+
+
 def run_block(samples: List[ConvSample], agent_llm, judge_llm,
               cm: ConvContextManager, mode: str = "interleave",
               n_probe_samples: int = 1, max_qa: Optional[int] = None,
@@ -188,7 +220,7 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
         for qa in s.qa:
             probe_qa.append(qa)
     if max_qa is not None:
-        probe_qa = probe_qa[:max_qa]
+        probe_qa = _stratified_sample(probe_qa, max_qa)
 
     accs: List[float] = []
     f1s: List[float] = []
