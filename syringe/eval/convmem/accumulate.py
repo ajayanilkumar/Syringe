@@ -30,6 +30,7 @@ other N-1 topics in memory."
 """
 from __future__ import annotations
 
+import time as _time
 from statistics import mean
 from typing import Callable, Dict, List, Optional
 
@@ -123,7 +124,8 @@ def _stack_turns(samples: List[ConvSample]) -> List[tuple]:
 def run_block(samples: List[ConvSample], agent_llm, judge_llm,
               cm: ConvContextManager, mode: str = "interleave",
               n_probe_samples: int = 1, max_qa: Optional[int] = None,
-              max_turns: Optional[int] = None) -> Dict[str, float]:
+              max_turns: Optional[int] = None, progress: bool = False,
+              progress_every: int = 10) -> Dict[str, float]:
     """Ingest the N samples into ONE live ``cm`` (interleaved or stacked), then
     probe a FIXED question set against that combined memory. Returns block metrics.
 
@@ -153,8 +155,14 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
         cap_samples = [_truncate_sample(s, max_turns) for s in samples]
     turns = (_interleave_turns(cap_samples) if mode == "interleave"
              else _stack_turns(cap_samples))
-    for role, content, dia_id, date in turns:
+    _n_turns = len(turns)
+    _t_ingest_start = _time.time() if progress else None
+    for _i, (role, content, dia_id, date) in enumerate(turns, 1):
         cm.record(role, content, dia_id=dia_id, date=date)
+        if progress and (_i % progress_every == 0 or _i == _n_turns):
+            _elapsed = _time.time() - _t_ingest_start
+            print(f"    ingest {_i}/{_n_turns} turns ({_elapsed:.0f}s elapsed, "
+                  f"{_elapsed / _i:.2f}s/turn)", flush=True)
 
     # content prefix -> evidence id (dia_id), so recall@k can tell which gold
     # evidence turns/sessions made it into the retrieved context. Built from the
@@ -190,7 +198,9 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
     by_cat_f1: Dict[str, List[float]] = {}
     by_cat_rec: Dict[str, List[float]] = {}
     per_qa_details: List[dict] = []   # full per-QA record for post-hoc diagnosis
-    for qa in probe_qa:
+    _n_qa = len(probe_qa)
+    _t_qa_start = _time.time() if progress else None
+    for _qi, qa in enumerate(probe_qa, 1):
         ctx = cm.context(qa.question)
         pt = count_tokens(ctx) + count_tokens(qa.question)
         pred = answer_question(agent_llm, ctx, qa.question)
@@ -238,6 +248,11 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
             "retrieved_evidence_ids": retrieved_dia,
             "missed_evidence_ids": [g for g in gold_ingestible if g not in retrieved_dia],
         })
+        if progress and (_qi % progress_every == 0 or _qi == _n_qa):
+            _elapsed = _time.time() - _t_qa_start
+            _eta = (_elapsed / _qi) * (_n_qa - _qi)
+            print(f"    QA {_qi}/{_n_qa} ({_elapsed:.0f}s elapsed, "
+                  f"{_elapsed / _qi:.2f}s/QA, ~{_eta:.0f}s remaining)", flush=True)
 
     return {
         "n_accumulated": len(samples),
@@ -328,7 +343,8 @@ def run_accumulation_checkpointed(
                 with _scope:
                     m = run_block(samples[:n], agent_llm, judge_llm, factory(),
                                   mode=mode, n_probe_samples=n_probe_samples,
-                                  max_qa=max_qa, max_turns=max_turns)
+                                  max_qa=max_qa, max_turns=max_turns,
+                                  progress=progress)
                 checkpoint.append(CheckpointRecord(cond_name, tid, metrics=m))
             except Exception as e:
                 checkpoint.append(CheckpointRecord(

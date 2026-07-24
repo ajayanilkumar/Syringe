@@ -205,7 +205,12 @@ def main():
           f"n_probe_samples={n_probe_samples}", flush=True)
 
     MODE = args.mode
-    AGENT_MODEL = agent_llm.model.replace("/", "-") if args.provider != "gguf" else "gemma-4-local"
+    # Checkpoint tag reflects the REAL loaded model (was hardcoded "gemma-4-local"
+    # regardless of which gguf was actually running -- misleading once other
+    # local models like gpt-oss-20B came into use). agent_llm.model is a bare
+    # filename for gguf (e.g. "gpt-oss-20b-UD-Q8_K_XL.gguf"); strip the
+    # extension and sanitize the same way the non-gguf branch already does.
+    AGENT_MODEL = os.path.splitext(agent_llm.model)[0].replace("/", "-")
     # Encode max_qa in the checkpoint tag: the probe set size is part of the
     # experiment identity, so a 5-QA smoke and a 20-QA run never collide under
     # one run_id (checkpoint is_done keys on (condition, N) only, so mixing
