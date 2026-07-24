@@ -63,6 +63,15 @@ def main():
                     help="capture the run into the observability store (.syringe/)")
     ap.add_argument("--fresh", action="store_true",
                     help="start a new run_id instead of resuming the latest")
+    ap.add_argument("--tag-max-turns", action="store_true",
+                    help="include max_turns in the checkpoint filename tag "
+                         "(opt-in: needed when sweeping --max-turns at a "
+                         "fixed --n-grid, e.g. B5's turn-length sweep, so "
+                         "different max_turns values don't collide into the "
+                         "same task_id/file. Existing checkpoints written "
+                         "before this flag existed have no turns-tag in "
+                         "their filename -- default False preserves exact "
+                         "compatibility with those, e.g. B2's checkpoints.")
     args = ap.parse_args()
 
     # provider must be set BEFORE the LLM factory resolves models
@@ -212,11 +221,21 @@ def main():
     # extension and sanitize the same way the non-gguf branch already does.
     AGENT_MODEL = os.path.splitext(agent_llm.model)[0].replace("/", "-")
     # Encode max_qa in the checkpoint tag: the probe set size is part of the
-    # experiment identity, so a 5-QA smoke and a 20-QA run never collide under
-    # one run_id (checkpoint is_done keys on (condition, N) only, so mixing
-    # max_qa in one file would silently skip/mismatch N points).
+    # experiment identity (checkpoint.is_done() keys on (condition,
+    # f"{mode}_N{n}") -- N alone -- so mixing max_qa in one file would
+    # silently skip/mismatch N points). --tag-max-turns additionally encodes
+    # max_turns, opt-in (default off): without it, two runs sharing the same
+    # N but DIFFERENT max_turns (e.g. B5's MAX_TURNS sweep at a fixed N)
+    # would silently collide into the SAME task_id/file -- the second run's
+    # is_done() check would see the first run's record for that (condition,
+    # N) and wrongly skip it, even though it ingested a different amount of
+    # context. Kept opt-in rather than always-on so existing checkpoints
+    # written before this flag existed (e.g. B2's, which only ever used one
+    # max_turns value) stay discoverable under their original filename.
     QATAG = f"qa{args.max_qa}"
     tags = (args.dataset, MODE, AGENT_MODEL, QATAG)
+    if args.tag_max_turns:
+        tags = tags + (f"turns{args.max_turns}",)
     _prev = None if args.fresh else latest_run_id("convmem", *tags)
     run_id = resume_run_id(_prev) if _prev else new_run_id()
     ckpt = JSONLCheckpoint(ckpt_path("convmem", run_id, *tags))
