@@ -103,22 +103,60 @@ class ConvSample:
 # LongMemEval
 # --------------------------------------------------------------------------- #
 
-def load_longmemeval(path: str, limit: Optional[int] = None) -> List[ConvSample]:
+def load_longmemeval(path: str, limit: Optional[int] = None,
+                     stratify: bool = False) -> List[ConvSample]:
     """Load LongMemEval instances. Each instance carries a `haystack_sessions`
     (list of sessions, each a list of {role, content}) and a single QA pair.
 
     The cleaned schema uses keys: `question_id`, `question`, `answer`,
     `question_type`, `haystack_sessions`, `haystack_dates` (per-session
     timestamps). We tolerate minor key variants across releases.
+
+    ``limit`` caps how many instances are loaded. ``stratify`` changes HOW they
+    are chosen: the raw file is SORTED by ``question_type`` (all
+    single-session-user first, etc.), so a plain prefix (``stratify=False``)
+    with a small ``limit`` silently loads a SINGLE type -- e.g. limit=30 is 30
+    single-session-user questions, the type LEAST able to show a long-context /
+    multi-session memory's advantage. ``stratify=True`` instead round-robins
+    across ``question_type`` groups (in first-seen order, preserving within-group
+    order so it stays deterministic/resumable), so a small ``limit`` spans all 6
+    types (multi-session, temporal-reasoning, knowledge-update, ...) roughly
+    proportionally -- the neutral subsample for a per-type breakdown. No-op when
+    ``limit`` is None or >= the dataset size (the whole set is loaded either way).
     """
     with open(path) as f:
         data = json.load(f)
     if isinstance(data, dict):                  # some dumps wrap in {"data": [...]}
         data = data.get("data", list(data.values()))
+
+    # Choose the instance index set BEFORE building heavy ConvSamples (each
+    # haystack is ~500 turns; building all 500 to then keep 30 is wasteful).
+    if limit is not None and limit < len(data) and stratify:
+        groups: Dict[str, list] = {}
+        for idx, inst in enumerate(data):
+            cat = inst.get("question_type") or inst.get("category") or "_none"
+            groups.setdefault(cat, []).append(idx)
+        chosen: List[int] = []
+        j = 0
+        while len(chosen) < limit:
+            progressed = False
+            for g in groups.values():
+                if j < len(g):
+                    chosen.append(g[j]); progressed = True
+                    if len(chosen) == limit:
+                        break
+            if not progressed:
+                break
+            j += 1
+        keep = sorted(chosen)                   # stable file order -> resumable
+    elif limit is not None:
+        keep = list(range(min(limit, len(data))))
+    else:
+        keep = list(range(len(data)))
+    data = [data[i] for i in keep]
+
     samples: List[ConvSample] = []
     for i, inst in enumerate(data):
-        if limit is not None and i >= limit:
-            break
         sessions_raw = (inst.get("haystack_sessions")
                         or inst.get("sessions") or [])
         dates = inst.get("haystack_dates") or inst.get("dates") or []

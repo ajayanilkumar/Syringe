@@ -72,6 +72,15 @@ def main():
                          "before this flag existed have no turns-tag in "
                          "their filename -- default False preserves exact "
                          "compatibility with those, e.g. B2's checkpoints.")
+    ap.add_argument("--stratify-samples", action="store_true",
+                    help="(longmemeval only) draw the loaded samples round-robin "
+                         "across question_type instead of a file-order prefix. "
+                         "The raw file is SORTED by type, so a small --n-grid "
+                         "prefix loads a SINGLE type (all single-session-user) -- "
+                         "this spreads the draw across all 6 types so a small-N "
+                         "run still has the multi-session/temporal-reasoning "
+                         "questions a long-context memory is meant to win on. "
+                         "No-op for locomo.")
     args = ap.parse_args()
 
     # provider must be set BEFORE the LLM factory resolves models
@@ -121,7 +130,8 @@ def main():
     if args.dataset == "locomo":
         samples = load_locomo(PATH, limit=N_LOAD, skip_adversarial=False)
     else:
-        samples = load_longmemeval(PATH, limit=N_LOAD)
+        samples = load_longmemeval(PATH, limit=N_LOAD,
+                                   stratify=args.stratify_samples)
     print(f"[data] {args.dataset}: {len(samples)} samples", flush=True)
 
     def _syringe():
