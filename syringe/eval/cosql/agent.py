@@ -22,8 +22,10 @@ from ...core.graph import Syringe
 from ...embeddings.base import EmbeddingModel
 from ...llm.base import LLMInterface
 from ...utils.tokens import count_tokens
+from ...protocols.sql import SQLProtocol
 from .loader import CoSQLDialogue, schema_text
-from .protocol import CoSQLProtocol
+from .reference import (QueryKey, detect_reference, parse_query_key,
+                        render_reference_block, resolve)
 from .score import execute_sql, execution_match
 
 _SQL_FENCE_RE = re.compile(r"```(?:sql)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
@@ -414,7 +416,7 @@ class SyringeCoSQLContext(CoSQLContext):
         self._observe_label = observe_label
 
     def reset(self, database_id, cosql_dir):
-        self.sg = Syringe(protocol=CoSQLProtocol(),
+        self.sg = Syringe(protocol=SQLProtocol(),
                           embedding_model=self._embedding_model,
                           config=self._config, llm=self._llm,
                           summary_llm=self._summary_llm,
@@ -422,13 +424,36 @@ class SyringeCoSQLContext(CoSQLContext):
                           observe_label=(f"{self._observe_label} · {database_id}"
                                          if self._observe_label else None))
         self._last_referenced_turn_ids: List[int] = []
+        # Typed query-entity registry for elliptical-callback resolution. One
+        # (QueryKey, verbatim_sql) per recorded turn; turn_id == record() index,
+        # matching the 0-based dialogue turn ids Syringe assigns on inject.
+        self._queries: List[tuple[QueryKey, str]] = []
+        self._turn = 0
 
     def context(self, question):
         # Compact view: lean prior-queries/result-shape block, no chat-prose
         # session overview (which is noise for SQL generation).
         dose = self.sg.draw(question)
-        self._last_referenced_turn_ids = list(dose.referenced_turn_ids)
-        return dose.to_string(view="compact")
+        referenced = list(dose.referenced_turn_ids)
+        compact = dose.to_string(view="compact")
+
+        # Elliptical callback ("run that earlier <table> query again")? Bind it to
+        # the referenced prior query by table anchor and inject its VERBATIM SQL, so
+        # the agent copies the exact query instead of regenerating from prose. The
+        # detector is narrow (see reference.detect_reference) — ordinary follow-ups
+        # don't match, so this is a no-op on non-callback turns.
+        anchor = detect_reference(question)
+        if anchor:
+            hit = resolve(anchor, [k for k, _ in self._queries])
+            if hit is not None:
+                sql = next(s for k, s in self._queries if k.turn_id == hit.turn_id)
+                compact = render_reference_block(hit, sql) + compact
+                # Count the bound source as referenced (Axis-2 recall@k): we DID
+                # surface it, whether or not the base retrieval already had it.
+                referenced = list(dict.fromkeys([*referenced, hit.turn_id]))
+
+        self._last_referenced_turn_ids = referenced
+        return compact
 
     def referenced_turn_indices(self, question):
         # Syringe turn ids are assigned 0-based in inject order, one per
@@ -448,6 +473,10 @@ class SyringeCoSQLContext(CoSQLContext):
             Message("tool", str(rows)[:500], name="sql_executor",
                     metadata={"raw_output": rows}),
         ])
+        # Register this turn's emitted SQL as a typed query entity for later
+        # callback resolution. turn_id == this record()'s 0-based index.
+        self._queries.append((parse_query_key(sql, self._turn), sql))
+        self._turn += 1
 
 
 # --------------------------------------------------------------------------- #

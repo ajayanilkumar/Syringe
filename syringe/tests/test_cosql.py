@@ -20,7 +20,7 @@ from syringe.eval.cosql.agent import (
     extract_sql,
     next_sql,
 )
-from syringe.eval.cosql.protocol import CoSQLProtocol
+from syringe.protocols.sql import SQLProtocol
 from syringe.llm import StubRetrievalLLM
 
 _FALLBACK = "/Users/anilrao/Documents/GitHub/GRASP/dataset_generation/cosql_dataset"
@@ -65,7 +65,7 @@ def test_next_sql_falls_back_to_text():
 
 
 def test_protocol_artifact_and_entities():
-    p = CoSQLProtocol()
+    p = SQLProtocol()
     art = p.extract_artifact("sql_executor",
                              {"sql": "SELECT FullName FROM car_makers"},
                              [("Toyota",), ("Ford",)], turn_id=0)

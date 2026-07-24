@@ -67,9 +67,9 @@ def test_capture_records_turns_draws_snapshots(temp_store):
 def test_captures_artifacts_with_full_rows(temp_store):
     """Tier-3 artifacts must store the ACTUAL data (rows), not just a shape."""
     import json
-    from syringe.eval.cosql.protocol import CoSQLProtocol
+    from syringe.protocols.sql import SQLProtocol
     from syringe.core.messages import Message
-    sg = Syringe(protocol=CoSQLProtocol(), embedding_model=HashingEmbeddingModel(dim=64),
+    sg = Syringe(protocol=SQLProtocol(), embedding_model=HashingEmbeddingModel(dim=64),
                  config=SyringeConfig(generate_summaries=False, cluster_threshold=0.3),
                  retrieval_llm=StubRetrievalLLM(), observe=True)
     sql = "SELECT Model, COUNT(*) FROM cars GROUP BY Model"

@@ -10,8 +10,10 @@ We provide:
 - ``loader``:  parse local CoSQL dialogues + database/schema paths.
 - ``longify``: build CoSQL-Long by interleaving same-DB dialogues + callbacks
                (controlled augmentation for the scaling experiments).
-- ``protocol``: turn SQL results into artifacts/entities (schema-aware).
+- ``reference``: resolve CoSQL-Long elliptical callbacks to the referenced query.
 - ``agent``:   generate context-dependent SQL with a pluggable context layer.
+               SQL artifacts/entities come from the general ``SQLProtocol``
+               (``syringe.protocols.sql``), not a benchmark-specific protocol.
 - ``score``:   execution accuracy against the SQLite DBs.
 - ``runner``:  checkpointed eval over dialogues.
 
@@ -20,7 +22,6 @@ the downloaded ``cosql_dataset`` directory.
 """
 from .loader import CoSQLDialogue, CoSQLTurn, load_dialogues, cosql_dir, db_path
 from .longify import build_cosql_long
-from .protocol import CoSQLProtocol
 from .score import execution_match, execute_sql
 
 __all__ = [
@@ -30,7 +31,6 @@ __all__ = [
     "cosql_dir",
     "db_path",
     "build_cosql_long",
-    "CoSQLProtocol",
     "execution_match",
     "execute_sql",
 ]

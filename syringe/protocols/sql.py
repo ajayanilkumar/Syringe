@@ -1,4 +1,6 @@
-"""Protocol for CoSQL: each turn produces a SQL query + its result set.
+"""SQLProtocol: conversational text-to-SQL. Each turn produces a SQL query + its
+result set. Benchmark-agnostic — it handles any text-to-SQL surface (dataset-
+specific callback resolution, e.g. CoSQL-Long, lives with that benchmark's eval).
 
 We store the generated SQL and a compact view of its result as the artifact, and
 extract entities (table/column names, the literal SQL) so later context-dependent
@@ -9,8 +11,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Set
 
-from ...core.types import ArtifactNode, ArtifactType, ToolCallRecord
-from ...protocols.base import Protocol
+from ..core.types import ArtifactNode, ArtifactType, ToolCallRecord
+from .base import Protocol
 
 _IDENT_RE = re.compile(r"\b[a-zA-Z_][a-zA-Z0-9_]*\b")
 _SQL_KEYWORDS = {
@@ -20,7 +22,7 @@ _SQL_KEYWORDS = {
 }
 
 
-class CoSQLProtocol(Protocol):
+class SQLProtocol(Protocol):
     def extract_artifact(self, tool_name, tool_params, tool_output, turn_id) -> ArtifactNode:
         sql = tool_params.get("sql", "")
         schema: Dict[str, Any] = {}
@@ -99,7 +101,7 @@ class CoSQLProtocol(Protocol):
         if form == "result":
             return result_block() or f"SQL: {sql}"
         if form == "slice" and fragment_spec:
-            from ...utils import fragment_spec as fs
+            from ..utils import fragment_spec as fs
             rng = fs.parse_rows(fragment_spec)
             if rng and isinstance(rows, (list, tuple)):
                 lo, hi = rng

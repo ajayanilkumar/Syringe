@@ -38,6 +38,7 @@ from .protocols import (
     Protocol,
     ResearchProtocol,
     SoftwareEngineeringProtocol,
+    SQLProtocol,
 )
 
 __version__ = "0.1.0"
@@ -58,4 +59,5 @@ __all__ = [
     "DataAnalyticsProtocol",
     "SoftwareEngineeringProtocol",
     "ResearchProtocol",
+    "SQLProtocol",
 ]
