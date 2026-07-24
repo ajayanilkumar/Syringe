@@ -30,6 +30,7 @@ other N-1 topics in memory."
 """
 from __future__ import annotations
 
+import json
 import time as _time
 from statistics import mean
 from typing import Callable, Dict, List, Optional
@@ -157,7 +158,9 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
               cm: ConvContextManager, mode: str = "interleave",
               n_probe_samples: int = 1, max_qa: Optional[int] = None,
               max_turns: Optional[int] = None, progress: bool = False,
-              progress_every: int = 10) -> Dict[str, float]:
+              progress_every: int = 10,
+              qa_checkpoint=None, qa_cond_name: Optional[str] = None,
+              qa_block_tid: Optional[str] = None) -> Dict[str, float]:
     """Ingest the N samples into ONE live ``cm`` (interleaved or stacked), then
     probe a FIXED question set against that combined memory. Returns block metrics.
 
@@ -173,6 +176,16 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
     NOTE: caller owns ``cm`` lifecycle. ``cm.reset()`` runs ONCE here to build the
     block fresh; cumulative sample lists (1, 5, 10, ...) give the growing-instance
     curve (identical memory contents at each N regardless of probe order).
+
+    Per-QA checkpointing (optional, for crash resumability WITHIN a block):
+    if ``qa_checkpoint`` (a ``JSONLCheckpoint``) is given along with
+    ``qa_cond_name``/``qa_block_tid``, each scored QA is persisted immediately
+    under task_id ``f"{qa_block_tid}_qa{index}"``, and already-persisted QA
+    pairs are loaded and SKIPPED (their stored result reused) rather than
+    re-scored. Without this, the block-level checkpoint in
+    ``run_accumulation_checkpointed`` only fires once the ENTIRE block (every
+    QA answered + judged) finishes — a crash at QA 150/199 previously meant
+    restarting that block from QA 1 on resume.
     """
     cm.reset()
     # Cap EACH sample's turns (not the global total) so the accumulation axis is
@@ -232,59 +245,85 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
     per_qa_details: List[dict] = []   # full per-QA record for post-hoc diagnosis
     _n_qa = len(probe_qa)
     _t_qa_start = _time.time() if progress else None
+    _qa_resumable = qa_checkpoint is not None and qa_cond_name and qa_block_tid
+    _n_resumed = 0
     for _qi, qa in enumerate(probe_qa, 1):
-        ctx = cm.context(qa.question)
-        pt = count_tokens(ctx) + count_tokens(qa.question)
-        pred = answer_question(agent_llm, ctx, qa.question)
-        is_abst = bool(getattr(qa, "adversarial", False))
-        sc = score_qa(qa.question, qa.answer, pred, judge_llm, adversarial=is_abst,
-                      category=qa.category)
-        judge = sc["judge"] if sc["judge"] is not None else 0.0
-        # recall@k (Axis 2, memory quality): which gold-evidence turns/sessions'
-        # content made it into the retrieved context? None when no gold evidence
-        # (e.g. adversarial) so it doesn't dilute the average.
-        # recall@k provenance: prefer the system's OWN report of which evidence turns
-        # it injected (Syringe maps injected turn_ids -> dia_id). This is exact and
-        # paraphrase-proof. Verbatim baselines return None here, so we fall back to the
-        # content-substring probe (correct for them since they store text verbatim).
-        prov = cm.injected_provenance()
-        if prov is not None:
-            retrieved_dia = [d for d in prov if d]
+        _qa_tid = f"{qa_block_tid}_qa{_qi}" if _qa_resumable else None
+        _prior = (qa_checkpoint.is_done(qa_cond_name, _qa_tid)
+                  if _qa_resumable else False)
+        if _prior:
+            # Already scored in an earlier (crashed) attempt at this block --
+            # reuse the persisted result instead of re-answering/re-judging.
+            _rec = next(r for r in qa_checkpoint.for_condition(qa_cond_name)
+                        if r.task_id == _qa_tid)
+            d = _rec.metrics
+            judge, f1_v, rec = d["judge"], d["f1"], d.get("recall_at_k")
+            pt = d["prompt_tokens"]
+            per_qa_details.append(d["detail"])
+            _n_resumed += 1
         else:
-            retrieved_dia = [dia for pref, dia in content_to_dia.items() if pref in ctx]
-        # fair denominator: only evidence that survived truncation (was ingestible)
-        gold_ev = getattr(qa, "evidence", None)
-        gold_ingestible = [g for g in (gold_ev or []) if g in ingested_dia]
-        rec = recall_at_k(retrieved_dia, gold_ingestible)
+            ctx = cm.context(qa.question)
+            pt = count_tokens(ctx) + count_tokens(qa.question)
+            pred = answer_question(agent_llm, ctx, qa.question)
+            is_abst = bool(getattr(qa, "adversarial", False))
+            sc = score_qa(qa.question, qa.answer, pred, judge_llm, adversarial=is_abst,
+                          category=qa.category)
+            judge = sc["judge"] if sc["judge"] is not None else 0.0
+            f1_v = sc["f1"]
+            # recall@k (Axis 2, memory quality): which gold-evidence turns/sessions'
+            # content made it into the retrieved context? None when no gold evidence
+            # (e.g. adversarial) so it doesn't dilute the average.
+            # recall@k provenance: prefer the system's OWN report of which evidence turns
+            # it injected (Syringe maps injected turn_ids -> dia_id). This is exact and
+            # paraphrase-proof. Verbatim baselines return None here, so we fall back to the
+            # content-substring probe (correct for them since they store text verbatim).
+            prov = cm.injected_provenance()
+            if prov is not None:
+                retrieved_dia = [d for d in prov if d]
+            else:
+                retrieved_dia = [dia for pref, dia in content_to_dia.items() if pref in ctx]
+            # fair denominator: only evidence that survived truncation (was ingestible)
+            gold_ev = getattr(qa, "evidence", None)
+            gold_ingestible = [g for g in (gold_ev or []) if g in ingested_dia]
+            rec = recall_at_k(retrieved_dia, gold_ingestible)
+            detail = {
+                "qid": getattr(qa, "qid", None),
+                "category": qa.category,
+                "question": qa.question,
+                "gold_answer": qa.answer,
+                "pred_answer": pred,
+                "judge": judge,
+                "f1": f1_v,
+                "recall_at_k": rec,
+                "prompt_tokens": pt,
+                "retrieved_context": ctx,
+                "gold_evidence_ids": gold_ev,
+                "gold_ingestible_ids": gold_ingestible,
+                "retrieved_evidence_ids": retrieved_dia,
+                "missed_evidence_ids": [g for g in gold_ingestible if g not in retrieved_dia],
+            }
+            per_qa_details.append(detail)
+            if _qa_resumable:
+                from ..checkpoint import CheckpointRecord
+                _qa_rec = CheckpointRecord(
+                    qa_cond_name, _qa_tid,
+                    metrics={"judge": judge, "f1": f1_v, "recall_at_k": rec,
+                             "prompt_tokens": pt, "detail": detail})
+                qa_checkpoint.append(_qa_rec, validate=False)
         accs.append(judge)
-        f1s.append(sc["f1"])
+        f1s.append(f1_v)
         ptoks.append(pt)
         by_cat.setdefault(qa.category or "all", []).append(judge)
-        by_cat_f1.setdefault(qa.category or "all", []).append(sc["f1"])
+        by_cat_f1.setdefault(qa.category or "all", []).append(f1_v)
         if rec is not None:
             recs.append(rec)
             by_cat_rec.setdefault(qa.category or "all", []).append(rec)
-        per_qa_details.append({
-            "qid": getattr(qa, "qid", None),
-            "category": qa.category,
-            "question": qa.question,
-            "gold_answer": qa.answer,
-            "pred_answer": pred,
-            "judge": judge,
-            "f1": sc["f1"],
-            "recall_at_k": rec,
-            "prompt_tokens": pt,
-            "retrieved_context": ctx,
-            "gold_evidence_ids": gold_ev,
-            "gold_ingestible_ids": gold_ingestible,
-            "retrieved_evidence_ids": retrieved_dia,
-            "missed_evidence_ids": [g for g in gold_ingestible if g not in retrieved_dia],
-        })
         if progress and (_qi % progress_every == 0 or _qi == _n_qa):
             _elapsed = _time.time() - _t_qa_start
-            _eta = (_elapsed / _qi) * (_n_qa - _qi)
+            _eta = (_elapsed / max(1, _qi - _n_resumed)) * (_n_qa - _qi)
+            _resume_note = f", {_n_resumed} resumed" if _n_resumed else ""
             print(f"    QA {_qi}/{_n_qa} ({_elapsed:.0f}s elapsed, "
-                  f"{_elapsed / _qi:.2f}s/QA, ~{_eta:.0f}s remaining)", flush=True)
+                  f"~{_eta:.0f}s remaining{_resume_note})", flush=True)
 
     return {
         "n_accumulated": len(samples),
@@ -339,7 +378,31 @@ def run_accumulation_checkpointed(
     at N=1, 3 samples' at N=3, and only the full 6 at N=6, so the "curve"
     would partly measure a growing QUESTION set, not growing interference.
     """
-    from ..checkpoint import CheckpointRecord
+    from ..checkpoint import CheckpointRecord, JSONLCheckpoint
+
+    # Per-QA checkpoint: a SIBLING file next to the block-level one
+    # (<path>.qa.jsonl), so a crash mid-block (e.g. QA 150/199) resumes from
+    # QA 151 instead of redoing the whole block. Records for a block are
+    # pruned from this file once that block's own CheckpointRecord is
+    # written (success OR error) -- it's a scratch pad for in-flight work
+    # only, not a permanent second source of truth alongside ``checkpoint``.
+    qa_ckpt_path = getattr(checkpoint, "path", None)
+    qa_checkpoint = (JSONLCheckpoint(qa_ckpt_path + ".qa.jsonl")
+                     if qa_ckpt_path else None)
+
+    def _prune_qa_checkpoint(cond_name: str, block_tid: str):
+        if qa_checkpoint is None:
+            return
+        prefix = f"{block_tid}_qa"
+        keep = {k: r for k, r in qa_checkpoint._done.items()
+               if not (k[0] == cond_name and k[1].startswith(prefix))}
+        if len(keep) == len(qa_checkpoint._done):
+            return
+        qa_checkpoint._done = keep
+        with open(qa_checkpoint.path, "w") as f:
+            for r in keep.values():
+                f.write(json.dumps({"condition": r.condition, "task_id": r.task_id,
+                                    "metrics": r.metrics, "error": r.error}) + "\n")
 
     n_grid = n_grid or [1, 5, 10, 15]
     n_grid = [n for n in n_grid if n <= len(samples)]
@@ -376,13 +439,20 @@ def run_accumulation_checkpointed(
                     m = run_block(samples[:n], agent_llm, judge_llm, factory(),
                                   mode=mode, n_probe_samples=n_probe_samples,
                                   max_qa=max_qa, max_turns=max_turns,
-                                  progress=progress)
+                                  progress=progress,
+                                  qa_checkpoint=qa_checkpoint,
+                                  qa_cond_name=cond_name, qa_block_tid=tid)
                 checkpoint.append(CheckpointRecord(cond_name, tid, metrics=m))
+                _prune_qa_checkpoint(cond_name, tid)
             except Exception as e:
                 checkpoint.append(CheckpointRecord(
                     cond_name, tid,
                     metrics={"reward": 0.0, "n_accumulated": n, "mode": mode},
                     error=str(e)[:300]))
+                # NOTE: per-QA progress made before the exception is deliberately
+                # LEFT in qa_checkpoint (not pruned) -- if this block is retried
+                # (same cond_name/tid), run_block picks up from the first
+                # unscored QA instead of redoing already-scored ones.
             done += 1
             if progress:
                 last = checkpoint.records()[-1]
