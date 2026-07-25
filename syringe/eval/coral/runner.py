@@ -346,10 +346,13 @@ def run_condition(name: str, ctx: QueryContext, sessions: List[CoralSession],
     res = CoralResult(condition=name)
     hits = {k: 0.0 for k in ks}
     rr_sum = 0.0
+    from ...observability import emit_agent_exchange
     for si, sess in enumerate(sessions):
         ctx.reset()
         for turn in sess.turns:
             if turn.gold_pids:
+                import time as _time
+                _t0 = _time.time()
                 q = ctx.query(turn)
                 top = index.search(q, k=max(ks))
                 gold = set(turn.gold_pids)
@@ -363,6 +366,17 @@ def run_condition(name: str, ctx: QueryContext, sessions: List[CoralSession],
                     "query": q[:300], "gold": sorted(gold),
                     "top10": top[:10], "rank": rank,
                 })
+                # Observability: one span per scored retrieval, so CORAL baselines
+                # land captured content in the store like convmem/cosql do (else
+                # observed_baseline_session creates an EMPTY session -> nothing to
+                # show in the UI). input=the query the condition formed;
+                # output=the retrieval result (gold-hit rank + top pids).
+                emit_agent_exchange(
+                    "coral", q,
+                    f"rank={rank} top10={top[:10]}", started_at=_t0,
+                    condition=name, question=turn.question,
+                    gold=sorted(gold), rank=rank,
+                )
             ctx.record(turn)
         if verbose:
             r10 = hits.get(10, 0.0) / max(1, res.n_scored)
