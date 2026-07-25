@@ -46,7 +46,7 @@ from tau2.data_model.message import (
 from tau2.utils.llm_utils import generate
 
 from syringe import Syringe, SyringeConfig
-from syringe.eval.taubench.protocol import TauBenchProtocol
+from syringe.eval.tau2.protocol import Tau2Protocol
 from syringe.utils.tokens import count_tokens
 
 
@@ -126,7 +126,7 @@ class SyringeLLMAgent(LLMAgent):
     def get_init_state(self, message_history=None) -> LLMAgentState:
         state = super().get_init_state(message_history)
         # Fresh graph per conversation (same contract as v1's reset()).
-        self.sg = Syringe(protocol=TauBenchProtocol(),
+        self.sg = Syringe(protocol=Tau2Protocol(),
                           embedding_model=self._embedding_model,
                           config=self._config,
                           summary_llm=self._summary_llm,
