@@ -4,11 +4,11 @@ Conditions:
   llm_agent      tau2's built-in full-history agent (baseline)
   syringe_agent  recent window verbatim + Syringe-compressed older context
 
-Run in the tau2 venv with the tau2 data dir set:
-    source .venv-tau2/bin/activate
-    export TAU2_DATA_DIR=$PWD/data/tau2-bench/data/tau2
-    python scripts/run_tau2.py --domain telecom --tasks 1 \
+Run in the tau2 venv (the data dir defaults to the repo-local clone below, so
+TAU2_DATA_DIR need only be set if your clone lives elsewhere):
+    .venv-tau2/bin/python scripts/run_tau2.py --domain telecom --tasks 1 \
         --conditions syringe_agent --observe
+    # override only if needed: export TAU2_DATA_DIR=$PWD/data/tau2-bench/data
 
 BUDGET NOTE: each task is a full agent+user-sim conversation (~$0.3-0.6 on
 gpt-5.4-mini both sides). Keep --tasks small until full-scale budget exists.
