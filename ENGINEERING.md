@@ -468,8 +468,14 @@ Conversational-retrieval-only (no generation/citation task): a fixed BM25 retrie
 | `LangMemSummarizer` | Running summary + verbatim recent (real `langmem` package) |
 | `ReSumSummarizer` | Budget-triggered full-history compress + hard reset (Algorithm 1 from paper) |
 | `LlamaIndexMemory` | FIFO buffer + FactExtractionMemoryBlock (in-process, no server) |
-| `Mem0Memory` | LLM fact-extraction → in-memory Qdrant (Gemini LLM + embedder) |
-| `ZepContext` | Graphiti+Kuzu+Gemini temporal knowledge graph (convmem only) |
+| `Mem0Memory` | LLM fact-extraction → in-memory Qdrant |
+| `AMemMemory` | A-Mem: agentic memory via LLM note-linking / "memory evolution" (real `agentic-memory` pkg) |
+| `ZepGraphitiMemory` | Graphiti + Kuzu temporal knowledge graph |
+
+Full 9-baseline set (all live across B1/CoSQL, B3/τ², B4/CORAL, B2/LoCoMo, B5/LongMemEval):
+`full_history`, `recent_history`, `sliding_window_k3`, `resum`, `langmem`, `llamaindex`,
+`mem0`, `amem`, `zep`. (Deterministic BM25 conditions `raw`/`recent_window`/`gold_rewrite`
+are CORAL-only.)
 
 **Mem0 model:** Use `gemini-3.5-flash` (NOT `gemini-2.5-flash`). Thinking mode produces malformed JSON in `json_object` mode → dozens of `Error parsing extraction response` per run → silently drops facts.
 
@@ -491,7 +497,11 @@ Conversational-retrieval-only (no generation/citation task): a fixed BM25 retrie
 
 **CluStream (DEFERRED):** Replace hard cluster assignment with online micro-clusters + on-demand macro-clustering. Only build if P1 (metadata) + P2 (links) leave residual scatter after measurement.
 
-**A-Mem baseline (DEFERRED):** Needs OpenAI credits or ollama. If built, must run on LongMemEval+LoCoMo with same two-axis metrics to establish "what Syringe does that A-Mem doesn't."
+**A-Mem baseline (LIVE):** Built and running as a first-class baseline (`AMemMemory`, real
+`agentic-memory` package, OpenAI backend) across all five harnesses. Its LLM note-linking /
+"memory evolution" is the closest baseline analogue to Syringe's reference edges — but
+text-only, conversation-shaped, with no artifact tier. Ingest is stateful/order-dependent
+(see the serial-ingest note below).
 
 ---
 
