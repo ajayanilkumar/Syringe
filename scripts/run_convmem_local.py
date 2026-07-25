@@ -81,6 +81,14 @@ def main():
                          "run still has the multi-session/temporal-reasoning "
                          "questions a long-context memory is meant to win on. "
                          "No-op for locomo.")
+    ap.add_argument("--baseline-model", default=None,
+                    help="override the framework baselines' internal LLM (the "
+                         "'lite extractor' used by langmem/llamaindex/mem0/amem/"
+                         "zep for fact-extraction/summarization). Default None -> "
+                         "gpt-5.4-nano on the openai path. Text-only benchmarks "
+                         "(B2/B5) can pass a cheaper model, e.g. gpt-4o-mini. "
+                         "openai provider only; does NOT change the answer/judge "
+                         "agent (that's the registry's agent model).")
     args = ap.parse_args()
 
     # provider must be set BEFORE the LLM factory resolves models
@@ -189,6 +197,15 @@ def main():
     else:
         baseline_model = "gpt-5.4-nano" if args.provider == "openai" else "gemini-3.1-flash-lite"
         mem0_backend = "openai" if args.provider == "openai" else "gemini"
+        # Override the framework baselines' internal ("lite extractor") model. The
+        # frameworks do fact-extraction / summarization on short turn chunks —
+        # cheap text work that doesn't need a frontier reasoner — so B2/B5 route
+        # them to a cheaper model (e.g. gpt-4o-mini) via --baseline-model. Only
+        # applies to the openai provider path (gemini keeps its default).
+        if args.baseline_model and args.provider == "openai":
+            baseline_model = args.baseline_model
+            print(f"[setup] framework baseline (lite extractor) model -> "
+                  f"{baseline_model}", flush=True)
     all_conditions = {
         "syringe": _syringe,
         "full_history": lambda: FullHistoryConvContext(),
