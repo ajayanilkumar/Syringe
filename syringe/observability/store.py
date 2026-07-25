@@ -170,6 +170,13 @@ class SQLiteObservabilityStore:
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
+        # busy_timeout: WAL allows one writer at a time ACROSS PROCESSES. The
+        # eval harness runs conditions as parallel subprocesses that all write
+        # spans to this one DB; without a busy timeout a concurrent writer gets
+        # an immediate "database is locked" and the span is silently dropped.
+        # Wait up to 30s for the lock instead so parallel span writes are
+        # durable (SQLite retries internally for the duration).
+        self._conn.execute("PRAGMA busy_timeout=30000")
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
 
