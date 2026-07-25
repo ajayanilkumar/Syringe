@@ -707,6 +707,16 @@ class ZepGraphitiMemory:
             self._embed_model = embed_model or "models/gemini-embedding-001"
             self._embed_dim = self._EMBED_DIM
         self._ready = False
+        # Ingest buffer: turns are recorded one-at-a-time by the harness, but
+        # add_episode (one round-trip each) serializes ingest and starves
+        # Graphiti's internal concurrency (SEMAPHORE_LIMIT=20). We buffer the
+        # per-turn episodes and flush them in ONE add_episode_bulk before the
+        # first query, so the semaphore actually parallelizes. Behavior-
+        # preserving: same episodes, same reference_times, same extraction —
+        # only the dispatch is batched. (bulk falls back to sequential
+        # add_episode if the installed graphiti lacks add_episode_bulk.)
+        self._pending = []          # list[(episode_body, reference_time)]
+        self._episode_seq = 0
 
     def _build(self):
         from graphiti_core import Graphiti
@@ -809,6 +819,10 @@ class ZepGraphitiMemory:
 
     async def _search_async(self, query: str) -> str:
         await self._ensure_ready()
+        # Flush any buffered episodes before the first search so the graph is
+        # complete (bulk ingest is deferred from add_turns to here).
+        if self._pending:
+            await self._flush_async()
         # Retrieve BOTH edge facts AND entity-node summaries — a single-entity
         # utterance ("a dog named Pixel") yields a node with no edge, so edge-only
         # retrieval misses it. Use the prebuilt EDGE/NODE hybrid recipes (correctly
@@ -855,8 +869,42 @@ class ZepGraphitiMemory:
         text = "\n".join(f"{m.get('role','user')}: {m.get('content') or ''}"
                          for m in messages if (m.get("content") or "").strip())
         if text.strip():
-            self._run(self._add_async("turn", text,
-                                      reference_time=_parse_conv_date(date)))
+            # Buffer instead of ingesting now — flushed in bulk before the first
+            # query (see _flush). Preserves the per-turn reference_time.
+            from datetime import datetime, timezone
+            self._pending.append(
+                (text, _parse_conv_date(date) or datetime.now(timezone.utc)))
+
+    async def _flush_async(self):
+        """Bulk-ingest all buffered episodes so Graphiti's SEMAPHORE_LIMIT
+        parallelizes extraction, instead of one blocking add_episode per turn.
+        Falls back to sequential add_episode if add_episode_bulk is unavailable
+        or a bulk call raises (never drop episodes silently)."""
+        if not self._pending:
+            return
+        import asyncio
+        from datetime import datetime, timezone
+        from graphiti_core.nodes import EpisodeType
+        await self._ensure_ready()
+        pending, self._pending = self._pending, []
+        bulk_ok = False
+        try:
+            from graphiti_core.utils.bulk_utils import RawEpisode
+            eps = []
+            for body, ref in pending:
+                self._episode_seq += 1
+                eps.append(RawEpisode(
+                    name=f"turn_{self._episode_seq}", content=body,
+                    source=EpisodeType.text, source_description="conversation",
+                    reference_time=ref))
+            await self._graphiti.add_episode_bulk(eps)
+            bulk_ok = True
+        except Exception:
+            bulk_ok = False   # fall back below — do NOT lose the episodes
+        if not bulk_ok:
+            for body, ref in pending:
+                # reuse the single-episode path (with its own retry logic)
+                await self._add_async("turn", body, reference_time=ref)
 
     def context(self, query: Optional[str] = None) -> str:
         try:
