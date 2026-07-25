@@ -718,3 +718,112 @@ sg.inject_messages([
 mem = sg.draw("Compare churn rates with the regional revenue from earlier")
 context_str = "\n".join(item.content for item in mem.items)
 ```
+
+---
+
+## Domain Protocols (`syringe/protocols/`, `syringe/eval/*/protocol.py`)
+
+A **Protocol** adapts Syringe's grounding (what counts as an entity/anchor, how tool JSON is
+compacted) to a benchmark domain **without touching the core**. `Syringe(protocol=...)`.
+Both syringe-agent adapters construct their protocol automatically, so the eval notebooks
+that select `--conditions syringe` / `syringe_agent` use them with no extra wiring.
+
+- **`SQLProtocol`** (`syringe/protocols/sql.py`; formerly `CoSQLProtocol`, renamed + moved
+  out of the benchmark folder since it's a reusable text-to-SQL protocol). Used by
+  `SyringeCoSQLContext` (`syringe/eval/cosql/agent.py`: `Syringe(protocol=SQLProtocol())`).
+  Adds **typed query-entity keying + elliptical-callback resolution** (`reference.py`):
+  `QueryKey(table, columns, filters, aggregation, turn_id)`, narrow `detect_reference`,
+  recency-based `resolve`, and **verbatim SQL injection** — on an elliptical callback, the
+  referenced prior query's *exact* SQL is prepended (copy, not regenerate), and the bound
+  source counts toward recall@k. No-op on non-callback turns. Motivated by
+  `notebooks/evals/cosql_failure_analysis.ipynb` (callback collapse is a *binding* failure,
+  not a retrieval one). Tests: `test_cosql_reference.py`.
+- **`Tau2Protocol`** (`syringe/eval/tau2/protocol.py`; self-contained, no taubench import).
+  Used by the syringe-agent (`syringe/eval/tau2/agent.py`: `Syringe(protocol=Tau2Protocol())`).
+  τ²-telecom is **state-diagnostic** (read device/line state, apply a corrective toggle,
+  scored on resulting env state), not entity-CRUD — so tau-bench's retail/airline protocol
+  mis-grounds it. Tau2Protocol: **(P1)** grounds only on the *line under diagnosis* (excludes
+  the session-constant customer/user and the plan/device/bill sub-entity lookups, which
+  otherwise fragment the single diagnostic thread); **(P2)** extracts `(attribute→value)`
+  state pairs from tool JSON, kept verbatim in the compact view and emitted as `key=value`
+  entities (plain counters lose the value the env-assertions score). PII/ids/long text
+  skipped.
+
+---
+
+## Recent Changes (2026-07-25 session) — eval-harness robustness + fixes
+
+*(Chronological log of infra/harness changes made while bringing up the AAAI runs. Core
+inject/draw/dose architecture above is unchanged; these are harness, checkpointing,
+observability, and baseline-fidelity fixes.)*
+
+**zep temporal-date fix (`memory_baselines.py`, `eval/convmem/agent.py`).**
+`ZepConvContext.record` dropped the per-turn `date`, and `ZepGraphitiMemory` always stamped
+`add_episode(reference_time=now())` — crippling zep's *temporal* graph on the date-anchored
+benchmarks (LoCoMo/LongMemEval), while harmless on B1/B3 (not date-anchored). Fixed: `date`
+threads through `record → add_turns(date=) → _parse_conv_date → add_episode(reference_time=)`.
+`_parse_conv_date` handles LoCoMo `'1:56 pm on 8 May, 2023'` and LongMemEval
+`'2023/05/20 (Sat) 02:21'` (weekday stripped) + ISO. **Only zep uses the structured date**
+(it's the sole baseline with a temporal field); the other 8 rely on the harness's inline
+`[date]` content prefix, by design.
+
+**zep batched ingest (`ZepGraphitiMemory`).** The harness records one turn at a time and zep
+blocked on a per-turn `add_episode` round-trip, starving Graphiti's `SEMAPHORE_LIMIT=20`
+concurrency. Now `add_turns` **buffers** episodes and `_flush_async` ingests them via
+`add_episode_bulk` before the first query (behavior-preserving: same episodes, same
+`reference_time`s; sequential fallback if bulk unavailable). Per-sample `reset()` rebuilds
+the memory so the buffer is naturally scoped. Notebooks set `SEMAPHORE_LIMIT=50`.
+
+**mem0 left serial (documented decision).** mem0/langmem/amem ingest is stateful +
+order-dependent (extract-against-existing / link-to-prior / running-summary) with no
+order-aware batch API — parallelizing would corrupt the baseline. Serial is inherent, not a
+missed optimization. mem0 `infer=True` kept (off-the-shelf fidelity).
+
+**CORAL observability + per-session checkpointing (`eval/coral/runner.py`, `run_coral.py`).**
+(1) CORAL emitted **no spans** → empty observability sessions; added one `emit_agent_exchange`
+per scored gold-turn retrieval (input=query, output=rank+top pids). (2) `run_condition` now
+checkpoints a **per-session sidecar** (`<out>.<cond>.progress.json`, atomic tmp+replace) so a
+pause/crash resumes at the next unscored SESSION instead of restarting the whole condition
+(session granularity because `ctx.reset()` fires at session boundaries — clean resume points).
+Sidecar pruned once the condition's `--out` lands. Verified: interrupt-then-resume yields
+identical n_scored/recall/mrr.
+
+**Observability store: `busy_timeout=30000` (`store.py`).** Parallel condition subprocesses
+all write spans to one WAL SQLite DB; without a busy timeout a concurrent writer hit
+"database is locked" and silently dropped a span. Now waits up to 30s for the lock.
+
+**Notebook fork-race + tag fixes (B2/B5).** (1) Parallel workers each independently decided
+"no checkpoint → `--fresh`", forking multiple run_ids; fixed with a **serial `--fresh`
+bootstrap** (run the first condition alone to create the shared file, then parallelize the
+rest with no `--fresh`). (2) `AGENT_TAG` was hardcoded `"gpt-5.4-mini"` but the driver tags
+files via `os.path.splitext(model)[0]` → `"gpt-5"` (splitext eats `.4-mini`); notebooks now
+derive the tag the same way. (3) `latest_ckpt` glob `*_qa{N}*.jsonl` also matched the
+`.qa.jsonl` scratch sibling (sorted last) → table cells read the wrong shape; now excludes
+`.qa.jsonl`.
+
+**Evaluation-validity: turn-cutoff vs evidence retention (B2/B5).** `_truncate_sample`
+front-slices the haystack, but LoCoMo/LongMemEval gold evidence sits *deep* (LoCoMo median
+turn 331 of ~646; LongMemEval median 331 of ~493). At small MAX_TURNS the answer is truncated
+out (LoCoMo@90 ≈ 34% retention; LongMemEval@[50,150] ≈ 3–26%) → a floor effect, not a memory
+result. Fix: MAX_TURNS scaled to retain evidence (LoCoMo≈500 ≈ 99%; LongMemEval=600 = 100%),
+and BUDGET scaled to haystack size for a fair ~13–15% dose (LongMemEval 4000→16000, matching
+τ²'s "4000 starved the dose" rationale). B2's turns500 re-run uses `--tag-max-turns` → its own
+checkpoint, never clobbering the turns90 data.
+
+**Raw-QA reconstruction from the DB (`syringe/observability/export.py`).** The block
+checkpoints keep only aggregate metrics; the per-QA `.qa.jsonl` scratch is pruned. Added
+`export.py` to reconstruct per-QA detail (question / retrieved-context / pred / recomputed f1)
+from `agent_exchange` spans, **de-duped at read time** (a crash-resume can split a block's QA
+across two same-labeled sessions; union + one-row-per-question). Per-QA `judge`/`recall_at_k`
+are not recoverable (LLM-judge not re-run; retrieved evidence ids not span-stored) → left
+null, not fabricated. Verified: reconstructed per-QA f1 averages match block-level f1 to 1e-4.
+
+**Per-question-type tables (B2/B5 notebooks).** Added cells rendering `by_category` /
+`by_category_f1` as condition×type tables (LoCoMo: single_hop/multi_hop/temporal/
+open_domain/adversarial; LongMemEval: the 6 LME types) — exposes abstention-heavy baselines
+(high adversarial, ~0 elsewhere) vs. real-memory ones.
+
+**B1/B3 syringe wiring.** `CONDITIONS=['syringe']` (B1, appends into the shared
+`cosql_{mode}_gpt-5.4-nano.jsonl`) / `['syringe_agent']` (B3, own file). Smoke-verified: DB
+session + checkpoint + scoring all land; baselines untouched. Uses SQLProtocol / Tau2Protocol
+(confirmed live in the span trace).
