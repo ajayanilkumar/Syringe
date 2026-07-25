@@ -257,13 +257,24 @@ def main():
             print(f"=== condition: {name} (SKIPPED -- already in {args.out}) ===\n")
             continue
         print(f"=== condition: {name} ===")
+        from syringe.eval.coral.runner import _progress_path
+        _ckpt = _progress_path(args.out, name)
         if args.observe and name in _FRAMEWORK:
             from syringe.observability.recorder import observed_baseline_session
             with observed_baseline_session(f"coral · {name}", benchmark="coral"):
-                res = run_condition(name, ctx, sessions, index)
+                res = run_condition(name, ctx, sessions, index,
+                                    checkpoint_path=_ckpt)
         else:
-            res = run_condition(name, ctx, sessions, index)
+            res = run_condition(name, ctx, sessions, index,
+                                checkpoint_path=_ckpt)
         results.append(res)
+        # condition fully done -> its result is now in the durable --out below;
+        # prune the per-session sidecar so a re-run doesn't resume a finished one.
+        if _ckpt and os.path.exists(_ckpt):
+            try:
+                os.remove(_ckpt)
+            except OSError:
+                pass
         print(f"  {res}\n")
         # Write after EVERY condition, not just once at the end -- a run at
         # full scale (10 conditions, tens of thousands of LLM calls) can take

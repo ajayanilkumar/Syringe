@@ -340,14 +340,65 @@ class CoralResult:
         return f"{self.condition:>14} | {rec} | mrr={self.mrr:.3f} | n={self.n_scored}"
 
 
+def _progress_path(out_path: Optional[str], condition: str) -> Optional[str]:
+    """Sidecar checkpoint for one condition's in-progress sweep, next to --out."""
+    if not out_path:
+        return None
+    base = out_path[:-5] if out_path.endswith(".json") else out_path
+    return f"{base}.{condition}.progress.json"
+
+
 def run_condition(name: str, ctx: QueryContext, sessions: List[CoralSession],
                   index: BM25Index, ks=(5, 10, 20), verbose: bool = True,
-                  ) -> CoralResult:
+                  checkpoint_path: Optional[str] = None) -> CoralResult:
+    """Score a condition over ``sessions``, checkpointing PER SESSION.
+
+    ``checkpoint_path`` (a sidecar progress file) makes a pause/crash mid-sweep
+    resume at the next unscored SESSION instead of restarting the whole
+    condition from scratch. Session granularity (not per-turn) is deliberate:
+    ``ctx.reset()`` fires at each session boundary, so state is clean there;
+    resuming mid-session would require restoring the memory's mid-session
+    internal state, which the framework baselines don't expose. On full
+    completion the caller finalizes the CoralResult and prunes the sidecar.
+    """
+    import json as _json
+    import os as _os
     res = CoralResult(condition=name)
     hits = {k: 0.0 for k in ks}
     rr_sum = 0.0
+    start_si = 0
+
+    # resume from the sidecar if present
+    if checkpoint_path and _os.path.exists(checkpoint_path):
+        try:
+            with open(checkpoint_path) as _f:
+                ck = _json.load(_f)
+            start_si = int(ck.get("sessions_done", 0))
+            res.n_scored = int(ck.get("n_scored", 0))
+            res.details = ck.get("details", [])
+            hits = {int(k): float(v) for k, v in (ck.get("hits") or {}).items()} or hits
+            rr_sum = float(ck.get("rr_sum", 0.0))
+            if verbose:
+                print(f"  [resume] {name}: {start_si}/{len(sessions)} sessions "
+                      f"already scored (n_scored={res.n_scored})")
+        except Exception as _e:
+            print(f"  [resume] {name}: ignoring unreadable checkpoint ({_e}); "
+                  f"starting fresh")
+            start_si = 0
+
+    def _save_progress(sessions_done: int):
+        if not checkpoint_path:
+            return
+        tmp = checkpoint_path + ".tmp"
+        with open(tmp, "w") as _f:
+            _json.dump({"condition": name, "sessions_done": sessions_done,
+                        "n_scored": res.n_scored, "hits": hits, "rr_sum": rr_sum,
+                        "details": res.details}, _f)
+        _os.replace(tmp, checkpoint_path)   # atomic: never a half-written ckpt
+
     from ...observability import emit_agent_exchange
-    for si, sess in enumerate(sessions):
+    for si in range(start_si, len(sessions)):
+        sess = sessions[si]
         ctx.reset()
         for turn in sess.turns:
             if turn.gold_pids:
@@ -378,6 +429,8 @@ def run_condition(name: str, ctx: QueryContext, sessions: List[CoralSession],
                     gold=sorted(gold), rank=rank,
                 )
             ctx.record(turn)
+        # checkpoint AFTER each fully-scored session (memory is about to reset)
+        _save_progress(si + 1)
         if verbose:
             r10 = hits.get(10, 0.0) / max(1, res.n_scored)
             print(f"  [{si + 1}/{len(sessions)}] {name}: "
