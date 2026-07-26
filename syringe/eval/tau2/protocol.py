@@ -40,6 +40,18 @@ from ...protocols.base import Protocol
 _ID_RE = re.compile(r"\b[A-Z]?#?[A-Z0-9]{4,}\b")
 _KEYISH_RE = re.compile(r'"([a-z_]+)"\s*:', re.IGNORECASE)
 _LINE_ID_VALUE_RE = re.compile(r"^L\d+$", re.IGNORECASE)  # telecom line ids: L1001
+# telecom's diagnostic tools (check_network_status, check_apn_settings,
+# check_app_permissions, ...) return "Label: Value" plain-text lines, never
+# JSON -- _try_parse()/_state_pairs() below missed 100% of this surface,
+# which is exactly where the env-assertion-scored facts (airplane mode,
+# roaming, data-enabled, permissions) live. This regex is the plain-text
+# counterpart to the JSON (attribute -> value) extraction.
+_LABEL_VALUE_RE = re.compile(r"^\s*-?\s*([A-Za-z][A-Za-z0-9 /'()]{1,40}?):\s*(\S.{0,40})\s*$")
+# sentence-form toggle confirmations/checks that carry no colon, e.g.
+# "Wi-Fi Calling is currently turned OFF." / "Mobile Data is now ON."
+_SENTENCE_TOGGLE_RE = re.compile(
+    r"^\s*([A-Za-z][A-Za-z0-9 /'-]{1,40}?)\s+is\s+(?:currently\s+turned|now)\s+(ON|OFF)\b",
+    re.IGNORECASE)
 
 # Field-name hints for state values worth retaining even when the value is a
 # plain string (booleans/numbers are kept regardless).
@@ -75,7 +87,9 @@ class Tau2Protocol(Protocol):
                 schema["keys"] = list(dict.fromkeys(keys))[:30]
 
         # P2: retain the diagnostic (attribute -> value) state, verbatim.
-        pairs = _state_pairs(parsed)
+        # telecom's check_* tools return plain "Label: Value" text, not JSON --
+        # try that form whenever JSON parsing found nothing.
+        pairs = _state_pairs(parsed) if parsed is not None else _label_value_pairs(text)
         if pairs:
             schema["state"] = [f"{k}={v}" for k, v in pairs]
 
@@ -139,7 +153,9 @@ class Tau2Protocol(Protocol):
                 ents.add(ident)
         # P2: (attribute=value) bindings, so ranking sees the diagnostic state,
         # not just its field names.
-        for k, v in _state_pairs(_try_parse(text)):
+        parsed = _try_parse(text)
+        pairs = _state_pairs(parsed) if parsed is not None else _label_value_pairs(text)
+        for k, v in pairs:
             ents.add(f"{k}={v}".lower())
         return ents
 
@@ -186,6 +202,39 @@ def _try_parse(text: Any):
 
 def _looks_like_id(v: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z]?#?[A-Za-z0-9]{4,}", v)) and any(c.isdigit() for c in v)
+
+
+def _label_value_pairs(text: str) -> List[Tuple[str, str]]:
+    """P2 for telecom's plain-text diagnostic tools: parse "Label: Value" /
+    "- Label: Value" lines (check_network_status, check_apn_settings,
+    check_app_permissions, toggle_*/set_* confirmations, ...). Mirrors
+    _state_pairs' keep rules -- booleans/short enum values, skip ids/PII --
+    but the source is text lines, not a parsed dict."""
+    out: List[Tuple[str, str]] = []
+    for line in text.splitlines():
+        m = _LABEL_VALUE_RE.match(line)
+        if m:
+            label, val = m.group(1).strip(), m.group(2).strip().rstrip(".")
+        else:
+            m2 = _SENTENCE_TOGGLE_RE.match(line)
+            if not m2:
+                continue
+            label, val = m2.group(1).strip(), m2.group(2).strip()
+        kl = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
+        if kl in _SKIP_STATE_KEYS or not kl:
+            continue
+        vl = val.lower()
+        if vl in ("yes", "on", "true"):
+            out.append((kl, "true"))
+        elif vl in ("no", "off", "false"):
+            out.append((kl, "false"))
+        elif val and len(val) <= 25 and "@" not in val:
+            hinted = any(h in kl for h in _STATE_NAME_HINTS)
+            if hinted or not _looks_like_id(val):
+                out.append((kl, vl))
+        if len(out) >= _MAX_STATE_PAIRS:
+            break
+    return out
 
 
 def _state_pairs(parsed: Any) -> List[Tuple[str, str]]:

@@ -4,7 +4,18 @@ tau2-bench package, no LLM); uses real-shaped telecom tool outputs."""
 from types import SimpleNamespace
 
 from syringe.core.types import ArtifactType
-from syringe.eval.tau2.protocol import Tau2Protocol, _state_pairs
+from syringe.eval.tau2.protocol import Tau2Protocol, _label_value_pairs, _state_pairs
+
+NETWORK_STATUS = (
+    "Airplane Mode: OFF\n"
+    "SIM Card Status: missing\n"
+    "Cellular Connection: no_service\n"
+    "Cellular Signal: none\n"
+    "Mobile Data Enabled: No\n"
+    "Data Roaming Enabled: Yes\n"
+    "Wi-Fi Radio: OFF\n"
+    "Wi-Fi Connected: No"
+)
 
 LINE = ('{"line_id": "L1003", "phone_number": "555-123-2003", "status": "Suspended",'
         ' "plan_id": "P1001", "device_id": "D1003", "data_used_gb": 3.2}')
@@ -60,6 +71,45 @@ def test_raw_text_output_has_no_state():
     art = p.extract_artifact("transfer_to_human_agents", {}, "Escalated to a human.", turn_id=1)
     assert art.artifact_type == ArtifactType.RAW_TEXT
     assert not (art.schema or {}).get("state")
+
+
+# ------------------------------------------------- P2: plain-text "Label: Value"
+# telecom's diagnostic check_* tools (the ones env-assertions actually score)
+# return "Label: Value" lines, not JSON. _try_parse()/_state_pairs() alone
+# silently dropped 100% of this surface -- these pin the fix.
+def test_label_value_pairs_from_check_network_status():
+    pairs = dict(_label_value_pairs(NETWORK_STATUS))
+    assert pairs["airplane_mode"] == "false"
+    assert pairs["mobile_data_enabled"] == "false"
+    assert pairs["data_roaming_enabled"] == "true"  # the fact tasks actually score on
+
+
+def test_label_value_pairs_sentence_toggle_confirmations():
+    assert dict(_label_value_pairs("Wi-Fi Calling is currently turned OFF.")) == {
+        "wi_fi_calling": "false"}
+    assert dict(_label_value_pairs("Mobile Data is now ON.")) == {"mobile_data": "true"}
+    assert dict(_label_value_pairs("Data Roaming is now ON.")) == {"data_roaming": "true"}
+
+
+def test_label_value_pairs_ignore_plain_sentences():
+    assert _label_value_pairs("SIM card re-seated successfully.") == []
+    assert _label_value_pairs("Escalated to a human.") == []
+
+
+def test_plaintext_diagnostic_artifact_gets_state():
+    p = Tau2Protocol()
+    art = p.extract_artifact("check_network_status", {}, NETWORK_STATUS, turn_id=7)
+    assert art.artifact_type == ArtifactType.RAW_TEXT  # not JSON-shaped
+    state = set(art.schema["state"])
+    assert "data_roaming_enabled=true" in state
+    assert "airplane_mode=false" in state
+    compact = p.compact_representation(art)
+    assert "data_roaming_enabled=true" in compact
+
+
+def test_extract_entities_from_plaintext_diagnostic_output():
+    ents = Tau2Protocol().extract_entities(NETWORK_STATUS)
+    assert "data_roaming_enabled=true" in ents
 
 
 # ---------------------------------------------------------------- P2: entities
