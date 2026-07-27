@@ -121,12 +121,15 @@ class Retriever:
             if tid not in selected_ids:
                 selected_ids.append(tid)
                 reason_by_turn.setdefault(tid, "recent context")
-        # ADJACENCY expansion: pull +-k neighbors of each selected turn. Evidence in
-        # conversation is temporally local — the answer to "what happened" is often in
-        # the next turn, and a turn referencing "yesterday" needs its session
-        # neighbors. Turn ids are sequential, so this is a free temporal-edge expansion
-        # that's robust to cluster scatter (neighbors come regardless of cluster).
-        adj_k = getattr(syringe.config, "adjacency_expand_k", 1)
+        # ADJACENCY expansion (OFF by default; adjacency_expand_k=0).
+        # Rationale when it was on: evidence in conversation is temporally local, so
+        # a turn's neighbours often complete it. In practice turn ids are GLOBAL
+        # insertion order, so under interleaving the neighbours belong to other
+        # conversations entirely — and this admitted them with no relevance test at
+        # all. Measured across 3,349 draws, adjacency and link traversal together
+        # supplied 74% of the dose on CoSQL/CORAL and 94% on LoCoMo: turns no LLM
+        # ever selected. Set >0 to restore (ablation arm).
+        adj_k = getattr(syringe.config, "adjacency_expand_k", 0)
         if adj_k > 0:
             for tid in list(selected_ids):
                 for d in range(1, adj_k + 1):
@@ -134,12 +137,17 @@ class Retriever:
                         if nb in syringe.turns and nb not in selected_ids:
                             selected_ids.append(nb)
                             reason_by_turn.setdefault(nb, "adjacent to selected turn")
-        # LINK TRAVERSAL (Win 1c): expand each selected turn along its reference links
-        # (the inter-cluster bridges built at ingest). This is the cross-cluster reach
-        # that fixes scatter: a selected Caroline turn pulls in its linked Caroline
-        # turns even if they landed in a DIFFERENT cluster the router didn't pick.
-        # Unlike adjacency (temporal), links are SEMANTIC and cross cluster boundaries.
-        hops = getattr(syringe.config, "link_traversal_hops", 1)
+        # LINK TRAVERSAL (OFF by default; link_traversal_hops=0).
+        # Rationale when it was on: reference links bridge clusters, so a selected
+        # turn reaches related evidence that scattered into a cluster the router
+        # did not pick. The problem is what those links are: _wire_reference_links
+        # promotes ANY pair sharing one entity straight to threshold
+        # (`sim = max(sim, thr)`), so in a conversation where one name recurs the
+        # reference graph is near-complete — and traversal then admitted whatever it
+        # reached, unjudged. Set >0 to restore (ablation arm). Note the fact-link
+        # mechanism (use_fact_links) also writes into turn.references, so enabling
+        # that for its own ablation implies re-enabling traversal here.
+        hops = getattr(syringe.config, "link_traversal_hops", 0)
         frontier = list(selected_ids)
         for _ in range(max(0, hops)):
             nxt = []

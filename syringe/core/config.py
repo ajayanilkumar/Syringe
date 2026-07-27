@@ -89,17 +89,28 @@ class SyringeConfig:
     turn_shortlist_cap: int = 12       # same, for turns within a cluster (safety cap on the hybrid shortlist)
     hybrid_semantic_weight: float = 0.65  # within-cluster shortlist: blend 65% semantic cosine + 35% BM25 lexical
     hybrid_keep_threshold: float = 0.15   # keep candidates with blended score >= this (recall-tuned, not top-k)
-    turn_selector_fallback_k: int = 3  # if selector returns [] in a relevant cluster, inject top-k similar turns (recall backstop)
-    cluster_router_fallback_k: int = 2  # if router returns [] (rejects all clusters), fall back to embedding-nearest k clusters (recall backstop)
+    # Both backstops fired ZERO times across 3,349 recorded draws -- the router
+    # and selector never returned empty in practice. Kept at 0 so a dead path
+    # cannot silently widen the dose; >0 restores (ablation).
+    turn_selector_fallback_k: int = 0  # selector returned [] -> inject top-k similar turns
+    cluster_router_fallback_k: int = 2  # router returned [] -> embedding-nearest k clusters
+                                        # (kept: this is the ONLY path that saves a draw
+                                        #  from injecting nothing at all)
     router_top_n_clusters: int = 2      # always union the embedding-nearest N clusters into the route (thread-scatter backstop)
-    adjacency_expand_k: int = 1         # pull +-k temporal neighbors of each selected turn (free conversation/tool locality)
+    adjacency_expand_k: int = 0         # OFF: turn ids are GLOBAL order, so under
+                                        # interleaving the 'neighbours' are other
+                                        # conversations. >0 restores (ablation).
+    _adjacency_expand_k_doc: str = ""   # (see retriever.py for the measurement)
+    # legacy comment: pull +-k temporal neighbors of each selected turn (free conversation/tool locality)
     query_enrich_recent_k: int = 2      # enrich the RETRIEVAL EMBEDDING with the last-k turns (anaphora/thread anchoring; LLM prompts keep the clean query)
     # Inter-cluster reference links (Win 1b/1c): bridge clusters so retrieval reaches
     # related evidence regardless of cluster scatter.
     use_reference_links: bool = True
     reference_link_m: int = 3           # link each new turn to its top-M similar prior turns
     reference_link_threshold: float = 0.5   # only link above this cosine similarity
-    link_traversal_hops: int = 1        # at retrieval, expand selected turns along this many link hops
+    link_traversal_hops: int = 0        # OFF: entity-overlap forces links past
+                                        # threshold, so the reference graph is
+                                        # near-complete. >0 restores (ablation).
     # Per-turn metadata (Win 3): cheap extractive entities/keyphrases + multi-vector key
     extract_metadata: bool = True       # extract entities/keyphrases + enriched-key embedding at ingest (no LLM)
     extract_facts_llm: bool = False     # OPTIONAL: also extract atomic facts via LLM (extra per-turn call)
@@ -228,7 +239,11 @@ class SyringeConfig:
     enable_fragmenting: bool = True    # Layer 3 fragment extraction (else whole-artifact)
     fragment_max_tokens: int = 600     # cap per rendered artifact fragment
     llm_cluster_assignment: bool = True  # write-path: v4 Stage A LLM assignment (else cosine fallback)
-    completeness_check: bool = True      # final recall-safety pass: back-fill missing turns
+    # OFF: an add-only recall pass that self-skips once the dose exceeds 15% of
+    # budget -- so on exactly the bloated doses where a miss matters, the stage
+    # that could catch it turns itself off. It ran on ~7% of CoSQL draws and
+    # skipped 811 of 1,636. The narrator now owns final dose composition.
+    completeness_check: bool = False     # final recall-safety pass: back-fill missing turns
     # Completeness only fires when the assembled memory is SMALL relative to the
     # budget (the cascade genuinely found little). When the dose is already
     # well-filled, a second recall pass just back-fills noise — the observed

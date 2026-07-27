@@ -16,6 +16,13 @@ from syringe.schemas import RerankDecision, RerankedTurn
 
 
 def _mkgraph(config, llm=None):
+    # These tests isolate the RERANK stage. The Tier-2 precision gate
+    # (turn_select_top_k) runs earlier and would cap selection to a handful of
+    # turns that are all recent-exempt, leaving rerank nothing to score — it would
+    # then return before recording its trace. Neutralise it so the assertions
+    # measure rerank rather than the gate.
+    if getattr(config, "turn_select_top_k", 0):
+        config.turn_select_top_k = 0
     s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
                 config, retrieval_llm=llm or StubRetrievalLLM())
     for i in range(6):

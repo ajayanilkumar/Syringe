@@ -80,7 +80,9 @@ def test_min_keep_floor_survives_tiny_budget():
 
 
 def test_completeness_skipped_when_dose_full():
-    sg = _graph(context_budget=200, completeness_trigger_ratio=0.5)
+    # completeness_check is OFF by default now; this test is ABOUT that stage.
+    sg = _graph(context_budget=200, completeness_trigger_ratio=0.5,
+                completeness_check=True)
     _fill(sg)
     dose = sg.draw("compare that revenue from the earlier analysis")
     mem = dose.metadata["memory"]
@@ -92,7 +94,8 @@ def test_completeness_runs_when_dose_small():
     # turn_shortlist_cap=2 leaves one turn out of the selector's view, so the
     # completeness pass has a real candidate; the huge budget keeps the gate open.
     sg = _graph(context_budget=100_000, completeness_trigger_ratio=0.5,
-                always_include_recent_k=0, turn_shortlist_cap=2)
+                always_include_recent_k=0, turn_shortlist_cap=2,
+                completeness_check=True)   # OFF by default; this test is about it
     _fill(sg, n=4)
     dose = sg.draw("compare that revenue from the earlier analysis")
     mem = dose.metadata["memory"]

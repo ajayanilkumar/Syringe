@@ -98,7 +98,8 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
     # NOTHING is almost always a selector miss (esp. on fact-recall QA over dialogue,
     # where evidence turns don't "depend on" the query). Fall back to the most
     # query-similar candidate turns — deterministic, on-topic, no extra LLM call.
-    if not decision.selections and cands:
+    fallback_k = int(getattr(cfg, "turn_selector_fallback_k", 0))
+    if fallback_k > 0 and not decision.selections and cands:
         from ...schemas import TurnSelection
         ranked = sorted(
             cands,
@@ -106,7 +107,7 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
                            if t.user_query_embedding is not None else -1.0),
             reverse=True,
         )
-        k = max(1, min(getattr(cfg, "turn_selector_fallback_k", 3), len(ranked)))
+        k = max(1, min(fallback_k, len(ranked)))
         decision.selections = [
             TurnSelection(turn_id=t.turn_id,
                           reasoning="embedding-similarity fallback (selector returned empty)")

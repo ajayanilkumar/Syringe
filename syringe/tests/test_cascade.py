@@ -172,8 +172,10 @@ def test_turn_selector_fallback_injects_when_llm_returns_empty():
                 return TurnSelectionDecision(selections=[])  # force the bad case
             return super().generate_structured(prompt, schema, max_tokens)
 
+    # The backstop is OFF by default (it fired 0 times in 3,349 recorded draws),
+    # so this test — which is ABOUT the backstop — enables it explicitly.
     s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
-                SyringeConfig(generate_summaries=False),
+                SyringeConfig(generate_summaries=False, turn_selector_fallback_k=3),
                 retrieval_llm=_EmptySelectorLLM())
     for i in range(5):
         s.inject(user_query=f"Caroline mentioned fact number {i} about her life",
