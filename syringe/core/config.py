@@ -123,6 +123,23 @@ class SyringeConfig:
     # CORAL, so the default is deliberately small.
     cluster_entity_budget: int = 4
 
+    # --- Selection strictness (Tier 2) --------------------------------------------
+    # After the selector answers, keep only turns scoring >= turn_select_min_score
+    # and cap at turn_select_top_k. Thresholding is only meaningful because the
+    # score is now a bounded blend comparable across turns and draws.
+    # A query depends on one or two turns in practice; the selector is told to be
+    # strict but it is also the ONLY stage that judges relevance, so the cap is
+    # enforced rather than trusted. 0 disables the gate (ablation arm).
+    turn_select_top_k: int = 3
+    turn_select_min_score: float = 0.0     # absolute floor in [0,1]; 0 = cap only
+
+    # --- Routing strictness (Tier 1) ----------------------------------------------
+    # Hard cap on clusters opened per draw, enforced in code after the LLM answers.
+    # Every downstream stage draws candidates from the routed clusters, so an extra
+    # cluster is not a cheap hedge: an observed camping question opened FOUR
+    # clusters and shipped ~80 turns. 1 = strictest.
+    route_max_clusters: int = 2
+
     # --- Turn scoring (Tier 2) ----------------------------------------------------
     # score = w·cos(query,turn) + (1-w)·lexical_overlap, both in [0,1], weights
     # summing to 1 — so the score is comparable across turns and draws and can

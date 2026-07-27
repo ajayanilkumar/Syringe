@@ -12,9 +12,14 @@ from syringe.utils.tokens import count_tokens
 
 
 def _graph(**cfg_overrides):
+    # These tests isolate the BUDGET stage, so every other narrowing stage is
+    # neutralised: adjacency/link expansion (which would add turns) and the Tier-2
+    # precision gate (which would cap them at turn_select_top_k before the budget
+    # ever runs). Without turn_select_top_k=0 these assert on the gate's output
+    # rather than the trim's.
     cfg = dict(generate_summaries=False, cluster_threshold=0.3,
                always_include_recent_k=1, adjacency_expand_k=0,
-               link_traversal_hops=0)
+               link_traversal_hops=0, turn_select_top_k=0)
     cfg.update(cfg_overrides)
     return Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=64),
                    SyringeConfig(**cfg), retrieval_llm=StubRetrievalLLM())

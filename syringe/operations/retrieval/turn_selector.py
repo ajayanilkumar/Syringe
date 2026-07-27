@@ -35,11 +35,13 @@ imply a fact the query asks about, even if the query does not literally refer ba
 to them. A question like "What is X's status?" is answered by any earlier turn \
 where X discusses or reveals that status.
 
-PRIORITIZE RECALL: include any turn that plausibly contains relevant information; a \
-missed turn causes failure, while a little extra is harmless. When uncertain, \
-INCLUDE it. It is rarely correct to select NOTHING when a relevant topic was \
-found — if turns are on-topic, pick the ones most likely to hold the answer. Give \
-a brief reasoning per selected turn."""
+BE STRICT. Pick ONLY the turns actually needed — usually one or two, rarely more \
+than three. Every extra turn dilutes the context and makes the answer harder to \
+find, so do not include a turn "just in case": being on-topic is not enough, it \
+must carry information the query needs. If two turns say the same thing, pick the \
+better one. It is still rarely correct to select NOTHING when a relevant thread was \
+found — if turns are on-topic, pick the one or two most likely to hold the answer. \
+Give a brief reasoning per selected turn."""
 
 
 def _candidate_turn_ids(cluster_ids: List[str], syringe: "Syringe") -> List[int]:
@@ -55,7 +57,8 @@ def _candidate_turn_ids(cluster_ids: List[str], syringe: "Syringe") -> List[int]
 
 def run_turn_selector(query: str, query_embedding: np.ndarray,
                       cluster_ids: List[str], syringe: "Syringe",
-                      hybrid_query: Optional[str] = None) -> TurnSelectionDecision:
+                      hybrid_query: Optional[str] = None,
+                      query_entities: Optional[set] = None) -> TurnSelectionDecision:
     cfg = syringe.config
     turn_ids = _candidate_turn_ids(cluster_ids, syringe)
     turns = [syringe.turns[t] for t in turn_ids if t in syringe.turns]
@@ -109,4 +112,38 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
                           reasoning="embedding-similarity fallback (selector returned empty)")
             for t in ranked[:k]
         ]
+
+    # --- precision gate ---------------------------------------------------------
+    # Score every selected turn and keep only those that clear an absolute
+    # threshold, then cap the count. This is possible now that the score is a
+    # bounded blend (0.8*cos + 0.2*lexical, both in [0,1]) and therefore
+    # comparable across turns and draws; the previous length-damped score could
+    # exceed 1.0 and swing 3x on turn length alone, so no fixed cutoff existed.
+    #
+    # A query needs the turns it actually depends on — typically one or two. The
+    # selector is instructed to be strict, but it is also the only stage that
+    # judges relevance, so the cap is enforced here rather than trusted.
+    # turn_select_top_k=0 disables the gate (ablation arm).
+    top_k = int(getattr(cfg, "turn_select_top_k", 3))
+    if top_k > 0 and decision.selections:
+        from .retriever import Retriever
+        floor = float(getattr(cfg, "turn_select_min_score", 0.0))
+        q_ents = {e.lower() for e in (query_entities or [])}
+        by_id = {t.turn_id: t for t in cands}
+
+        def _score(sel):
+            t = by_id.get(sel.turn_id)
+            if t is None:
+                return -1.0
+            emb = (t.enriched_key_embedding if t.enriched_key_embedding is not None
+                   else t.user_query_embedding)
+            return Retriever._v4_turn_score(t, query_embedding, emb, q_ents, syringe)
+
+        scored = sorted(((_score(s), s) for s in decision.selections),
+                        key=lambda p: p[0], reverse=True)
+        kept = [s for sc, s in scored if sc >= floor][:top_k]
+        # Never return empty from the gate: the selector and router both judged
+        # this thread relevant, so dropping everything would be a worse failure
+        # than keeping the single best candidate.
+        decision.selections = kept or [scored[0][1]]
     return decision

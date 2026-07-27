@@ -127,12 +127,17 @@ Instructions:
 1. resolved_query: rewrite the query as self-contained (resolve "the other one", \
 "that", pronouns) using recent turns.
 2. query_entities: salient entities/noun phrases in the resolved query.
-3. cluster_ids: the cluster_ids relevant to answering this query, MOST relevant first. \
-Usually 1-3. Use the EXACT ids shown above. PRIORITIZE RECALL: if the query could \
-plausibly span multiple topics, include all of them — over-including is cheap, missing \
-the cluster that holds the referenced context causes failure. Summaries are LOSSY: \
-route by whether a cluster is about the right PEOPLE/TOPIC/ENTITIES, not whether the \
-summary states the exact answer."""
+3. cluster_ids: the cluster_id of the thread this query belongs to. Use the EXACT \
+ids shown above.
+
+BE STRICT. Return exactly ONE cluster — the thread the query continues — unless the \
+query genuinely cannot be answered without a second thread, in which case return at \
+most {max_clusters}. A cluster that merely MENTIONS a word from the query is not \
+relevant; ask "is this query a continuation of THIS thread?", not "does this thread \
+share any vocabulary?". Extra clusters flood the context with unrelated turns and \
+make the answer harder to find, so do not add one for safety. Summaries describe \
+what a thread is ABOUT — route on subject matter, not on whether the summary happens \
+to state the answer."""
 
 
 # --------------------------------------------------------------------------- #
@@ -235,14 +240,22 @@ def run_v4_router(query: str, syringe: "Syringe") -> ClusterRouteDecision:
         return out
 
     k = getattr(syringe.config, "k_prev_turns", 6)
+    max_clusters = max(1, int(getattr(syringe.config, "route_max_clusters", 2)))
     prompt = _ROUTE_PROMPT.format(
         clusters=_render_clusters(syringe), k=k,
         recent=_render_recent(syringe, k), query=query,
+        max_clusters=max_clusters,
     )
     # Routing also resolves the query (anaphora) — reasoning tier, matching the spike.
     route = syringe.reasoning_llm.generate_structured(prompt, _RouteDecision, max_tokens=512)
     valid = set(syringe.clusters)
     cluster_ids = [cid for cid in route.cluster_ids if cid in valid]
+    # Enforce the cap in code. The prompt asks for one thread, but a model that
+    # over-routes anyway would flood the dose with unrelated turns — and every
+    # downstream stage draws its candidates from these clusters. Ordering is
+    # MOST-relevant-first per the prompt, so truncation keeps the best.
+    if len(cluster_ids) > max_clusters:
+        cluster_ids = cluster_ids[:max_clusters]
 
     out = ClusterRouteDecision(cluster_ids=cluster_ids, reasoning=route.reasoning or "")
     out.resolved_query = (route.resolved_query or query).strip()
