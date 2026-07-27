@@ -8,6 +8,7 @@ Public surface:
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional
 
 from ..embeddings.base import EmbeddingModel
@@ -161,6 +162,56 @@ class Syringe:
                          fallback=Memory(items=[], used_memory=False),
                          name="retriever.retrieve")
 
+    def _llm_rank_candidates(self, memory, candidates, spendable: int):
+        """Reorder budget candidates by bearing-on-the-query (config.budget_selector="llm").
+
+        Returns candidates most-useful-first. The greedy fill still enforces the
+        token budget, so this only changes WHICH items survive contention, never
+        how much is spent.
+
+        Failure is always safe: any exception, an unparseable reply, or an empty
+        selection returns the original cascade order, i.e. exactly the greedy
+        behaviour. Items the arbiter omits are appended in their original order
+        rather than discarded, so a terse reply degrades to a re-ranking instead
+        of silently dropping evidence.
+        """
+        query = getattr(getattr(memory, "route_trace", None), "resolved_query", "") or ""
+        idx = {i: it for i, it in enumerate(candidates)}
+        try:
+            from ..utils.tokens import count_tokens
+            listing = "\n".join(
+                f"[{i}] ({count_tokens(it.content)} tok) {(it.content or '')[:180]}"
+                for i, it in idx.items())
+            prompt = (
+                "You are choosing which retrieved conversation turns to keep as evidence "
+                "for answering a question, under a token budget.\n\n"
+                f"QUESTION: {query}\n\n"
+                f"TOKEN BUDGET: about {max(0, spendable)} tokens\n\n"
+                f"CANDIDATES:\n{listing}\n\n"
+                "Return the candidate numbers ORDERED BY HOW DIRECTLY THEY HELP ANSWER THE "
+                "QUESTION, most useful first. Prefer a turn that states a specific fact "
+                "(a date, a number, a name, a quantity) over one that merely discusses the "
+                "topic. Include every number that has any bearing; omit only the clearly "
+                "irrelevant. Reply with numbers separated by commas and nothing else."
+            )
+            raw = self.reasoning_llm.generate(prompt, max_tokens=256) or ""
+            order, seen = [], set()
+            for tok in re.findall(r"\d+", raw):
+                i = int(tok)
+                if i in idx and i not in seen:
+                    seen.add(i)
+                    order.append(idx[i])
+            if not order:
+                return candidates
+            # keep unmentioned items (in original order) as the tail, never drop them here
+            order += [it for i, it in idx.items() if i not in seen]
+            memory.cascade_trace["budget_selector"] = (
+                f"llm arbitration: ranked {len(seen)}/{len(candidates)} candidates")
+            return order
+        except Exception as e:                     # provider error, bad reply, anything
+            memory.cascade_trace["budget_selector"] = f"llm arbitration failed ({e}); greedy order"
+            return candidates
+
     def _budget_trim(self, memory) -> None:
         """Budget-as-precision: keep memory items, in cascade relevance order,
         until ``context_budget`` is spent; trim the rest. Deterministic (no LLM).
@@ -189,6 +240,18 @@ class Syringe:
 
         spent = sum(count_tokens(it.content) for it in exempt)
         min_keep = max(0, getattr(self.config, "budget_min_keep", 1))
+
+        # Optional LLM arbitration (config.budget_selector == "llm"): reorder the
+        # candidates by what actually bears on the query before the greedy fill,
+        # so an under-ranked but decisive turn is not lost to the tail. Runs only
+        # when the budget genuinely binds, and degrades to pure greedy on any
+        # failure -- the fill below is unchanged and remains the single place
+        # where tokens are counted.
+        if str(getattr(self.config, "budget_selector", "greedy")).lower() == "llm" and candidates:
+            contended = sum(count_tokens(it.content) for it in candidates) + spent > budget
+            if contended or not getattr(self.config, "budget_llm_only_when_contended", True):
+                candidates = self._llm_rank_candidates(memory, candidates, budget - spent)
+
         kept = []
         for it in candidates:
             cost = count_tokens(it.content)
@@ -205,6 +268,19 @@ class Syringe:
                 kept_frags.append(it)
                 spent += cost
         n_dropped = (len(candidates) - len(kept)) + (len(frags) - len(kept_frags))
+        # Record WHICH turns the cascade selected and which the budget then
+        # dropped. Without this split, a turn missing from the dose is
+        # indistinguishable between "the selector never found it" (a recall bug,
+        # fixed in retrieval) and "the selector found it and the budget evicted
+        # it" (a precision/allocation bug, fixed by budget or ranking) — opposite
+        # fixes. Post-hoc dose provenance alone cannot tell them apart, so the
+        # ids are captured here, at the only point where both sets exist.
+        kept_id_set = {it.source_turn_id for it in kept if it.source_turn_id is not None}
+        memory.cascade_trace["selected_turn_ids"] = sorted(
+            {it.source_turn_id for it in turns if it.source_turn_id is not None})
+        memory.cascade_trace["budget_trimmed_turn_ids"] = sorted(
+            {it.source_turn_id for it in candidates
+             if it.source_turn_id is not None and it.source_turn_id not in kept_id_set})
         if n_dropped:
             memory.cascade_trace["budget_trim"] = (
                 f"kept {len(kept)}/{len(candidates)} turns + "
@@ -226,6 +302,13 @@ class Syringe:
         if memory.is_empty():
             return dose  # nothing injected
         self._budget_trim(memory)
+        # Promote the selected/trimmed split onto the dose so callers can attribute
+        # a missing piece of evidence without re-deriving the cascade (see
+        # _budget_trim). cascade_trace is the same object, but metadata is the
+        # documented surface eval harnesses read.
+        for _k in ("selected_turn_ids", "budget_trimmed_turn_ids"):
+            if _k in memory.cascade_trace:
+                dose.metadata[_k] = memory.cascade_trace[_k]
 
         def _dated(content: str, turn_id) -> str:
             """Prefix the turn's narrative date (if known) so temporal answers stay
@@ -568,6 +651,12 @@ class Syringe:
             self.config.generate_summaries and stage_a_summary
         ) else self._generate_turn_summary(user_query, tool_calls,
                                            agent_response, messages)
+        # Cap BOTH producers. Stage A writes this summary inline as one of four
+        # outputs, so it ignores length instructions more often than the dedicated
+        # summariser does — and every cluster summary is built from these.
+        from ..operations.summarization import _cap_tokens
+        turn_summary = _cap_tokens(
+            turn_summary, int(getattr(self.config, "turn_summary_max_tokens", 40)))
         turn = TurnNode(
             turn_id=turn_id,
             user_query=user_query,

@@ -284,8 +284,29 @@ class _ReSumAdapter:
 class SyringeQuery(QueryContext):
     """Syringe as the query-former: ingest the stream; at question time the v4
     router resolves the question to self-contained form over the routed memory.
-    The retrieval query = resolved_query + query entities (exact terms help
-    BM25). Uses draw() so the full read path (routing + resolution) runs."""
+    Uses draw() so the full read path (routing + resolution) runs.
+
+    The retrieval query is assembled from three parts, all produced by core:
+
+        resolved_query + query_entities + cluster_entities
+
+    The third is topical grounding — the standing subject of the thread the
+    router selected — and it is what resolution alone does not supply.
+    Resolution fixes *reference* ("the other one" -> "the second invoice") but
+    faithfully rewrites only the question, so a thread anchor that the question
+    never states ("...the track Singappenney" without "from the movie Bigil")
+    is absent, and a lexical retriever cannot match a term it never sees.
+
+    Measured on CORAL interleaved against the frozen BM25 index: resolution +
+    query-entities reach recall@10 0.372 where an oracle standalone rewrite
+    reaches 0.548, and re-adding only the dropped terms scores 0.563 — i.e. the
+    whole gap is missing anchors, not noise (adding Syringe's surplus entities
+    on top of the oracle does not hurt it, 0.566). Feeding back the routed
+    cluster's own entities closes ~45% of that gap, 0.372 -> 0.451.
+
+    ``cluster_entities`` is computed in core and carried on the RouteTrace, so
+    this harness consumes the same grounding any consumer of a draw() gets; see
+    ``RouteTrace.cluster_entities`` and ``config.cluster_entity_budget``."""
 
     def __init__(self, embedding_model, config, summary_llm=None,
                  reasoning_llm=None, observe_label: Optional[str] = None,
@@ -313,11 +334,14 @@ class SyringeQuery(QueryContext):
     def query(self, turn: CoralTurn) -> str:
         dose = self.sg.draw(turn.question)
         rt = (dose.metadata or {}).get("route_trace")
-        resolved = getattr(rt, "resolved_query", None) or turn.question
+        resolved = (getattr(rt, "resolved_query", None) or turn.question).strip()
         if not self.use_entities:
-            return resolved.strip()
-        ents = " ".join(getattr(rt, "query_entities", []) or [])
-        return f"{resolved} {ents}".strip()
+            return resolved
+        parts = [resolved, *(getattr(rt, "query_entities", []) or [])]
+        # Topical anchors of the routed cluster(s) — computed in core, carried on
+        # the RouteTrace. Set config.cluster_entity_budget=0 for the ablation arm.
+        parts += (getattr(rt, "cluster_entities", None) or [])
+        return " ".join(p for p in parts if p).strip()
 
     def record(self, turn: CoralTurn):
         self.sg.inject(turn.question, agent_response=turn.response)

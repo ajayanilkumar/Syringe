@@ -146,27 +146,43 @@ class ClusterSummary(BaseModel):
     instead of free prose that drifts into meta-commentary ("no data references
     were provided..."). Rendered to a compact paragraph for prompts/UI."""
 
-    topic: str = Field(default="", description="What this thread is about, one phrase.")
+    topic: str = Field(
+        default="",
+        description="What this thread is about, one short phrase. The subject "
+                    "matter, not what happened in it.")
     state: str = Field(
         default="",
-        description="Current state of the thread in 1-2 sentences: what has been "
-                    "established, decided, or produced so far.")
+        description="1-2 plain sentences: what the user is trying to do in this "
+                    "thread and roughly where it stands. Name the tables / people "
+                    "/ systems involved. NO result rows, NO counts, NO IDs, NO "
+                    "quoted output.")
     entities: List[str] = Field(
         default_factory=list,
-        description="Salient named entities this thread involves (people, tables, "
-                    "APIs, products, IDs).")
-    key_data: List[str] = Field(
-        default_factory=list,
-        description="Specific data points worth preserving verbatim: numbers, "
-                    "dates, row counts, column names, IDs. Omit if none — never "
-                    "state that data is absent.")
-    open_threads: List[str] = Field(
-        default_factory=list,
-        description="Unresolved questions or pending actions in this thread. "
-                    "Omit if none.")
+        description="Up to 8 salient named entities (people, tables, APIs, "
+                    "products). Routing handles, not an inventory.")
 
-    def render(self) -> str:
-        """Compact one-paragraph rendering for router prompts and the UI."""
+    # Retained so older stored summaries and the ablation arm still deserialize;
+    # NOT populated under the default topical style and never rendered.
+    key_data: List[str] = Field(default_factory=list, deprecated=True)
+    open_threads: List[str] = Field(default_factory=list, deprecated=True)
+
+    def render(self, style: str = "topical") -> str:
+        """Compact rendering for the router prompt and UI.
+
+        ``topical`` (default) emits topic + state + a short entity list — the
+        signal a router needs to answer "is this thread ABOUT the query".
+
+        ``detailed`` reproduces the previous rendering, including the key_data
+        dump, and exists only so the ablation arm is reproducible.
+
+        Why the default changed: key_data inlined every result the thread had
+        ever produced (SQL rows, dates, counts), so a cluster summary grew
+        without bound and read as an inventory rather than a topic. A router
+        comparing a query against several such summaries matches on incidental
+        values and opens clusters that merely *mention* a term — the observed
+        failure being a camping question that opened four clusters. Routing is a
+        topical decision; the evidence itself is fetched later, from the turns.
+        """
         parts = []
         head = self.topic.strip().rstrip(".")
         if self.state.strip():
@@ -174,11 +190,12 @@ class ClusterSummary(BaseModel):
         if head:
             parts.append(head)
         if self.entities:
-            parts.append(f"[entities: {', '.join(self.entities)}]")
-        if self.key_data:
-            parts.append(f"[key data: {'; '.join(self.key_data)}]")
-        if self.open_threads:
-            parts.append(f"[open: {'; '.join(self.open_threads)}]")
+            parts.append(f"[entities: {', '.join(self.entities[:8])}]")
+        if style == "detailed":
+            if self.key_data:
+                parts.append(f"[key data: {'; '.join(self.key_data)}]")
+            if self.open_threads:
+                parts.append(f"[open: {'; '.join(self.open_threads)}]")
         return " ".join(parts)
 
 
@@ -240,6 +257,24 @@ class RouteTrace(BaseModel):
     resolved_query: str = Field(default="")
     query_entities: List[str] = Field(default_factory=list)
     routed_clusters: List[str] = Field(default_factory=list)
+    cluster_entities: List[str] = Field(
+        default_factory=list,
+        description=(
+            "TOPICAL ANCHORS of the routed cluster(s): salient entities of the "
+            "turns those clusters own, most-recent first, excluding terms the "
+            "resolved query already states.\n\n"
+            "Query resolution fixes *reference* ('the other one' -> 'the second "
+            "invoice') but not *grounding*: it faithfully rewrites the question "
+            "and leaves out the thread's standing subject, because that subject "
+            "is not in the question. A downstream lexical retriever cannot match "
+            "a term the query never contains. Measured on CORAL interleaved, the "
+            "resolved query reaches recall@10 0.372 against an oracle rewrite's "
+            "0.548, and re-adding only the dropped terms scores 0.563 -- the gap "
+            "is entirely missing anchors, not noise.\n\n"
+            "The cluster IS the topic, so its entities are the anchors, and they "
+            "are already in memory. Surfacing them here (rather than in one "
+            "harness) makes topical grounding available to every consumer of a "
+            "draw."))
     routed_via: str = Field(
         default="router",
         description="'router' | 'embedding_fallback' | 'no_cluster'")

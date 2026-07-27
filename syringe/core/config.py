@@ -115,6 +115,93 @@ class SyringeConfig:
     # claim can bridge clusters even when the whole-turn embeddings don't.
     # Requires extract_facts_llm=True to have any facts to compare.
     use_fact_links: bool = False
+
+    # Topical anchors from the routed cluster(s) attached to every RouteTrace
+    # (see RouteTrace.cluster_entities). Grounds a resolved query in its thread's
+    # standing subject, which resolution alone omits because it is not in the
+    # question. 0 disables (ablation arm). Four measured as well as twelve on
+    # CORAL, so the default is deliberately small.
+    cluster_entity_budget: int = 4
+
+    # --- Turn scoring (Tier 2) ----------------------------------------------------
+    # score = w·cos(query,turn) + (1-w)·lexical_overlap, both in [0,1], weights
+    # summing to 1 — so the score is comparable across turns and draws and can
+    # therefore carry a THRESHOLD. Lexical side = entities ∪ keyphrases, both
+    # already extracted at ingest.
+    score_embedding_weight: float = 0.8
+    score_legacy: bool = False        # ablation: previous length-damped formula
+
+    # --- Cluster summaries (Tier 1 routing signal) -------------------------------
+    # A cluster summary is read by the router on EVERY draw, once per cluster, so
+    # its length is a recurring prompt cost and its content decides routing.
+    #
+    #   "topical" (default) — topic + state + <=8 entities. What the thread is
+    #       ABOUT. This is a routing signal.
+    #   "detailed" — the previous rendering, including the key_data dump of every
+    #       value the thread produced. Kept only so the ablation arm reproduces.
+    #
+    # Observed with "detailed": a cluster summary inlined 15+ result values, and a
+    # question about camping opened FOUR clusters because several summaries merely
+    # mentioned overlapping terms. Routing is topical; evidence comes from turns.
+    # A turn summary's only consumer is the cluster summariser (the turn's own
+    # text reaches the agent verbatim), so it needs to say what the turn was
+    # ABOUT and nothing more. Must stay well below cluster_summary_max_tokens —
+    # a cluster summary is built from many of these.
+    turn_summary_max_tokens: int = 40
+
+    cluster_summary_style: str = "topical"       # "topical" | "detailed"
+    cluster_summary_max_tokens: int = 150        # hard ceiling, enforced post-hoc
+
+    # --- Budget arbitration -----------------------------------------------------
+    # How the dose is cut down when retrieved evidence exceeds context_budget.
+    #
+    #   "greedy" (default) — deterministic: keep items in cascade relevance order
+    #       until the budget is spent, drop the tail. Free, reproducible, and
+    #       correct whenever the ranking is correct.
+    #   "llm" — ask the reasoning tier which candidates actually bear on the
+    #       query, then greedy-fill in that order. Costs one extra call per
+    #       CONTENDED draw and falls back to greedy on any failure.
+    #
+    # Why the option exists: greedy trims the *tail of a ranking*, so a turn the
+    # v4 scorer under-ranks is dropped even when it is the only turn that answers
+    # the question — a silent recall loss that looks identical to a retrieval
+    # miss from outside. The LLM arbiter judges bearing-on-the-query rather than
+    # similarity, which is a different and usually better criterion at the margin.
+    #
+    # IMPORTANT SCOPE: arbitration runs on the ALREADY-RETRIEVED candidate set.
+    # It cannot recover evidence the cascade never selected. It addresses
+    # eviction, not retrieval misses.
+    budget_selector: str = "greedy"          # "greedy" | "llm"
+    # Skip the arbiter when everything already fits: an uncontended draw needs no
+    # decision, so the cost is paid only where the budget actually binds.
+    budget_llm_only_when_contended: bool = True
+
+    # --- Dose fidelity (Tier 2) -------------------------------------------------
+    # How a retrieved turn is rendered into the dose as *evidence*.
+    #
+    # verbatim_turn_evidence=True renders the turn's ORIGINAL text
+    # (``user_query``) and falls back to the Stage-A paraphrase
+    # (``resolved_text``) only when the original is missing. False restores the
+    # earlier behaviour, which preferred the paraphrase.
+    #
+    # The paraphrase is self-contained, which is why it was preferred — but it is
+    # LLM-generated prose, and prose loses the specifics an answer is graded on.
+    # Measured on LoCoMo (interleave, N=6): Syringe declined to answer 49% of
+    # ANSWERABLE questions, and on 38% of those declines the gold evidence was
+    # verifiably present in the dose — it had simply been paraphrased out
+    # ("...her support network has been amazing" retained, "for 4 years"
+    # dropped). Baselines that keep extracted facts verbatim declined 3-8%.
+    #
+    # This is the summarisation-loss failure mode the framework exists to avoid,
+    # reappearing inside Tier 2 on conversational data where Tier 3 (artifacts,
+    # always verbatim) is dormant. Keeping evidence verbatim makes Tier 2 behave
+    # like Tier 3.
+    verbatim_turn_evidence: bool = True
+    # Characters of the agent/partner response kept per rendered turn. In dialogue
+    # the answer is as often in the reply as in the query, and the previous 200
+    # truncated mid-sentence. Budget trimming still governs how many turns fit;
+    # this governs how much of each survives.
+    turn_response_chars: int = 400
     # Fact-boosted candidates get their OWN top-M budget, independent of
     # reference_link_m, so they don't have to out-rank strong turn-level matches
     # for the same fixed slots (F11: adding fact-level comparisons multiplies the

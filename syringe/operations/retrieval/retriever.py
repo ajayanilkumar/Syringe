@@ -67,6 +67,9 @@ class Retriever:
             resolved_query=resolved_query,
             query_entities=list(getattr(route, "query_entities", [])),
             routed_clusters=list(route.cluster_ids),
+            cluster_entities=self._cluster_entities(
+                route.cluster_ids, syringe,
+                exclude=f"{resolved_query} {' '.join(getattr(route, 'query_entities', []))}"),
             routed_via="router" if route.cluster_ids else "no_cluster",
             reasoning=route.reasoning,
         )
@@ -85,6 +88,15 @@ class Retriever:
                 route.cluster_ids = fb_clusters
                 mem.route_trace.routed_clusters = list(fb_clusters)
                 mem.route_trace.routed_via = "embedding_fallback"
+                # Recompute the topical anchors against the clusters we actually
+                # ended up routing to. They were derived above from the router's
+                # (empty) choice, so without this they stay [] for every draw that
+                # lands here -- and this fallback is the COMMON path once the
+                # session is large enough that lossy cluster summaries stop
+                # stating the queried fact.
+                mem.route_trace.cluster_entities = self._cluster_entities(
+                    fb_clusters, syringe,
+                    exclude=f"{resolved_query} {' '.join(getattr(route, 'query_entities', []))}")
                 log_step("cluster_router_fallback", cluster_ids=fb_clusters,
                          reasoning="router returned []; embedding-nearest backstop")
             else:
@@ -184,7 +196,7 @@ class Retriever:
                 continue
             mem.items.append(MemoryItem(
                 kind="turn", source_turn_id=tid,
-                content=self._turn_text(turn),
+                content=self._turn_text(turn, syringe.config),
                 reasoning=reason_by_turn.get(tid, ""),
             ))
 
@@ -282,24 +294,55 @@ class Retriever:
 
     @staticmethod
     def _v4_turn_score(turn, q_emb, turn_emb, query_entities, syringe) -> float:
-        """Clustering v4 within-cluster turn score: length-normalized cosine + NER
-        overlap bonus. Short/elliptical turns (unreliable embeddings) are damped by a
-        sqrt length curve that saturates at length_norm_cap; turns naming the same
-        entities as the query get a bonus so entity-anchored evidence ranks first."""
-        import math
-        sim = 0.0
-        if q_emb is not None and turn_emb is not None:
-            sim = float(cosine_similarity(q_emb, turn_emb))
-        cap = getattr(syringe.config, "length_norm_cap", 40)
-        text = turn.resolved_text or turn.user_query or ""
-        tok = max(1, len(text.split()))
-        sim *= math.sqrt(min(tok, cap) / cap)
+        """Turn relevance, in [0, 1]: a weighted blend of semantic similarity and
+        lexical overlap on the terms extracted at ingest.
+
+            score = w_emb · cos(query, turn) + (1 − w_emb) · overlap
+            overlap = |query_terms ∩ (turn.entities ∪ turn.keyphrases)| / |query_terms|
+
+        Both components are normalised to [0, 1] and the weights sum to 1, so the
+        result is directly comparable ACROSS turns and across draws — which is what
+        makes a threshold meaningful. The previous form added an unbounded cosine to
+        an un-normalised bonus and multiplied by a sqrt length curve, so its output
+        had no stable scale: it could rank correctly while being impossible to
+        threshold, which is why it was only ever used to sort.
+
+        Keyphrases join entities on the lexical side: NER alone misses the
+        non-named terms a query often turns on ("adoption agencies", "degree
+        program id"), and both are already extracted at ingest.
+
+        Set ``score_legacy = True`` for the previous length-damped formula
+        (ablation arm).
+        """
+        cfg = syringe.config
+        if getattr(cfg, "score_legacy", False):
+            import math
+            sim = float(cosine_similarity(q_emb, turn_emb)) if (
+                q_emb is not None and turn_emb is not None) else 0.0
+            cap = getattr(cfg, "length_norm_cap", 40)
+            tok = max(1, len((turn.resolved_text or turn.user_query or "").split()))
+            sim *= math.sqrt(min(tok, cap) / cap)
+            if query_entities:
+                ov = query_entities & {e.lower() for e in turn.entities}
+                if ov:
+                    sim += getattr(cfg, "ner_overlap_weight", 0.25) * (
+                        len(ov) / len(query_entities))
+            return sim
+
+        w = float(getattr(cfg, "score_embedding_weight", 0.8))
+        # cosine is [-1,1]; fold to [0,1] so a negative similarity cannot cancel
+        # out a genuine lexical match.
+        cos = float(cosine_similarity(q_emb, turn_emb)) if (
+            q_emb is not None and turn_emb is not None) else 0.0
+        cos = max(0.0, min(1.0, (cos + 1.0) / 2.0))
+
+        overlap = 0.0
         if query_entities:
-            overlap = query_entities & {e.lower() for e in turn.entities}
-            if overlap:
-                sim += getattr(syringe.config, "ner_overlap_weight", 0.25) * (
-                    len(overlap) / len(query_entities))
-        return sim
+            lex = {e.lower() for e in (turn.entities or [])}
+            lex |= {k.lower() for k in (getattr(turn, "keyphrases", None) or [])}
+            if lex:
+                overlap = len(query_entities & lex) / len(query_entities)
+        return w * cos + (1.0 - w) * overlap
 
     def _nearest_clusters(self, q_emb, syringe, k: int) -> List[str]:
         """Embedding-nearest cluster ids (cosine to centroid), recall backstop for
@@ -319,7 +362,7 @@ class Retriever:
         enrich_k = getattr(syringe.config, "query_enrich_recent_k", 2)
         if enrich_k <= 0 or not recent_ids:
             return query
-        ctx = [self._turn_text(syringe.turns[t])
+        ctx = [self._turn_text(syringe.turns[t], syringe.config)
                for t in recent_ids[-enrich_k:] if t in syringe.turns]
         return " ".join(ctx + [query]) if ctx else query
 
@@ -329,7 +372,7 @@ class Retriever:
             if turn:
                 mem.items.append(MemoryItem(
                     kind=kind, source_turn_id=tid,
-                    content=self._turn_text(turn), reasoning=reasoning))
+                    content=self._turn_text(turn, syringe.config), reasoning=reasoning))
 
     def _maybe_fragments(self, mem: Memory, query, turn_ids, syringe):
         frag_dec = run_fragmenter(query, turn_ids, syringe)
@@ -344,15 +387,77 @@ class Retriever:
                     content=f.rendered_fragment, reasoning=f.reasoning))
 
     @staticmethod
-    def _turn_text(turn) -> str:
+    def _cluster_entities(cluster_ids, syringe, exclude: str = "") -> List[str]:
+        """Topical anchors of the routed cluster(s) — see RouteTrace.cluster_entities.
+
+        Entities of the clusters' turns, most-recent first, minus anything the
+        query already says (re-stating a term the retriever has buys nothing).
+        Capped by ``config.cluster_entity_budget``: this is grounding, not query
+        stuffing, and on CORAL four anchors performed as well as twelve.
+        """
+        budget = getattr(syringe.config, "cluster_entity_budget", 4)
+        if budget <= 0 or not cluster_ids:
+            return []
+        # Compare on bare word tokens: the resolved query routinely quotes or
+        # punctuates a title ("the track 'Singappenney'"), and a raw whitespace
+        # split would treat that as a different term and re-add it, spending the
+        # budget on a duplicate instead of a genuinely new anchor.
+        import re as _re
+        _words = lambda s: {w for w in _re.findall(r"[a-z0-9]+", (s or "").lower())}
+        have = _words(exclude)
+        out: List[str] = []
+        for cid in cluster_ids:
+            cluster = syringe.clusters.get(cid)
+            if cluster is None:
+                continue
+            for tid in sorted(getattr(cluster, "turn_ids", []) or [], reverse=True):
+                turn = syringe.turns.get(tid)
+                for ent in (getattr(turn, "entities", None) or []):
+                    ent = (ent or "").strip()
+                    if not ent or ent in out:
+                        continue
+                    if _words(ent) <= have:
+                        continue          # query already carries this term
+                    out.append(ent)
+                    if len(out) >= budget:
+                        return out
+        return out
+
+    def _turn_text(self, turn, config=None) -> str:
+        """Render one retrieved turn as evidence.
+
+        Evidence is rendered VERBATIM by default. The v4 Stage-A paraphrase
+        (``resolved_text``) is self-contained, which is why it used to be
+        preferred here — but it is generated prose, and prose drops the
+        specifics an answer is graded on. On LoCoMo this made Syringe decline
+        49% of answerable questions, 38% of those with the gold evidence sitting
+        in the dose in paraphrased form. Rendering the original turn keeps
+        Tier 2 as lossless as Tier 3.
+
+        Self-containment is not lost: the paraphrase is appended after the
+        original when the two genuinely differ, so ellipsis is still resolved —
+        it supplements the evidence instead of replacing it. Set
+        ``config.verbatim_turn_evidence = False`` for the previous behaviour
+        (the ablation arm).
+        """
+        verbatim = getattr(config, "verbatim_turn_evidence", True)
+        resp_chars = getattr(config, "turn_response_chars", 400)
+
         tools = "; ".join(
             f"{tc.tool_name}({tc.result_summary or ''})" for tc in turn.tool_calls)
-        # v4: prefer the self-contained resolved_text (ellipsis/pronouns resolved) so
-        # CoN reads evidence without needing neighboring turns for context.
-        body = turn.resolved_text or turn.user_query
+
+        if verbatim:
+            body = turn.user_query or turn.resolved_text or ""
+        else:
+            body = turn.resolved_text or turn.user_query or ""
         parts = [f"Turn {turn.turn_id}: {body}"]
+
+        # Keep the resolved form only when it adds disambiguation the original
+        # lacks -- never as a duplicate of it.
+        if verbatim and turn.resolved_text and turn.resolved_text.strip() != (turn.user_query or "").strip():
+            parts.append(f"(refers to: {turn.resolved_text})")
         if tools:
             parts.append(f"tools: {tools}")
         if turn.agent_response:
-            parts.append(f"response: {turn.agent_response[:200]}")
+            parts.append(f"response: {turn.agent_response[:resp_chars]}")
         return " | ".join(parts)

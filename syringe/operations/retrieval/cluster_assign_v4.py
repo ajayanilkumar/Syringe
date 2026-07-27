@@ -102,13 +102,14 @@ invent facts not present in the turn or recent context.
 3. entities: list the salient named entities / key noun phrases in resolved_text \
 (people, orgs, places, events, tables, tasks, products). Do NOT include greetings, \
 filler, or pronouns.
-4. summary: summarize the FULL EXCHANGE DETAIL in 1-2 concise sentences, capturing \
-the key facts stated (who/what/when, names, numbers, IDs, table/column names). \
-PRESERVE time expressions exactly as stated — absolute dates AND relative ones like \
-'yesterday' or 'two years ago'; never drop or generalize them. If the exchange \
-detail is empty, summarize the current turn instead. The summary must describe THIS \
-exchange only — never copy or restate the cluster summaries or previous turns shown \
-above."""
+4. summary: ONE short sentence (two only if unavoidable) saying what this exchange \
+was about. This feeds the thread-level summary, not the answer — the turn's own \
+text is kept verbatim elsewhere, so do NOT restate its content, list its results, \
+or reproduce values. PRESERVE time expressions exactly as stated — absolute dates \
+AND relative ones like 'yesterday' or 'two years ago'; never drop or generalize \
+them, since later answers resolve those against the turn's date. If the exchange \
+detail is empty, summarize the current turn instead. Describe THIS exchange only — \
+never copy or restate the cluster summaries or previous turns shown above."""
 
 _ROUTE_PROMPT = """A new user query arrived. Resolve it to a self-contained form using \
 the recent turns, then pick which existing topic clusters are relevant to answering it.
