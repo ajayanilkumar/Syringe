@@ -144,7 +144,8 @@ class SyringeConfig:
     #
     # Artifacts are never rewritten -- the narrator names them and they render
     # verbatim from the store.
-    use_narrator: bool = False           # opt-in until measured on the probe sets
+    use_narrator: bool = True            # the dose is composed, not concatenated;
+                                         # False restores greedy assembly (ablation)
     narrator_budget: int = 0             # 0 = use context_budget
     narrator_max_tokens: int = 1200      # generation cap for the call itself
     narrator_retries: int = 2            # malformed/failed output is retried

@@ -85,6 +85,25 @@ class StubRetrievalLLM(LLMInterface):
         if schema.__name__ == "CompletenessCheck":
             # deterministic: assume the cascade's selection was complete
             return schema(complete=True, missing_turn_ids=[], reasoning="stub")
+        if schema.__name__ == "NarratedDose":
+            # Deterministic narration: pass every retrieved turn through with its
+            # rendered text, and name every artifact. Keep-all mirrors the other
+            # stubs, so a test that asserts on dose contents sees the same turns
+            # it would without narration.
+            #
+            # This must exist. Without it the stub returns an empty NarratedDose,
+            # the narrator correctly rejects it as unusable, and EVERY test draw
+            # silently falls back to the deterministic path -- so the suite would
+            # pass while exercising none of the narrator, and burn its retries
+            # doing it.
+            from ..schemas import NarratedTurn
+            turns = []
+            for m in re.finditer(r"^\[turn (\d+)\] (.*)$", prompt, re.M):
+                turns.append(NarratedTurn(turn_id=int(m.group(1)),
+                                          content=m.group(2).strip()[:400]))
+            arts = re.findall(r"^\[(art_[^\]]+)\]", prompt, re.M)
+            return schema(summary="stub narration", turns=turns,
+                          artifact_ids=arts, omitted="stub")
         if schema.__name__ == "RerankDecision":
             # Phase-2 rerank stub: score every listed turn 1.0 (keep-all) so the
             # default stub path is a no-op trim. Tests needing selective trimming

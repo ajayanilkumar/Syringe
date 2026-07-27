@@ -19,7 +19,12 @@ def _graph(**cfg_overrides):
     # rather than the trim's.
     cfg = dict(generate_summaries=False, cluster_threshold=0.3,
                always_include_recent_k=1, adjacency_expand_k=0,
-               link_traversal_hops=0, turn_select_top_k=0)
+               link_traversal_hops=0, turn_select_top_k=0,
+               # The narrator OWNS the budget when it runs -- _budget_trim is
+               # bypassed entirely. These tests are about the deterministic trim,
+               # so narration is off here; A5 §6 covers the narrator's own
+               # token contract.
+               use_narrator=False)
     cfg.update(cfg_overrides)
     return Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=64),
                    SyringeConfig(**cfg), retrieval_llm=StubRetrievalLLM())
