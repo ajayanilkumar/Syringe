@@ -58,6 +58,53 @@ class TurnSelectionDecision(BaseModel):
     selections: List[TurnSelection] = Field(default_factory=list)
 
 
+class NarratedTurn(BaseModel):
+    """One piece of evidence, rewritten by the narrator to carry only what the
+    query needs. ``turn_id`` is kept so provenance survives narration — recall
+    measurement and the observability trace both read it."""
+
+    turn_id: int = Field(description="EXACT id of the source turn")
+    content: str = Field(
+        default="",
+        description="What this turn contributes to answering the query, in one "
+                    "or two sentences. Keep names, numbers, dates and quoted "
+                    "values EXACTLY as they appear. Omit anything the query "
+                    "does not need.")
+
+
+class NarratedDose(BaseModel):
+    """The assembled context, composed by one LLM call against a token contract.
+
+    Replaces three mechanisms: the artifact fragmenter (which decided inclusion
+    per artifact in isolation), the completeness back-fill (add-only, and it
+    self-disabled on large doses), and the fixed ``budget_allocation`` split
+    across dose sections. One writer that can see all the evidence at once can
+    drop a duplicate, spend its budget where the answer actually is, and say
+    what it left out.
+
+    Artifacts are NOT rewritten — the narrator only names the ones worth showing
+    and they are rendered verbatim from the store. Paraphrasing a tool result
+    would defeat the artifact tier.
+    """
+
+    summary: str = Field(
+        default="",
+        description="One or two sentences orienting the agent: what thread this "
+                    "is and what was established. Not a restatement of the turns.")
+    turns: List[NarratedTurn] = Field(
+        default_factory=list,
+        description="The evidence, most useful first, deduplicated. Two turns "
+                    "saying the same thing become one.")
+    artifact_ids: List[str] = Field(
+        default_factory=list,
+        description="EXACT ids of artifacts to render verbatim. Include one only "
+                    "if the agent needs the actual values; omit near-duplicates.")
+    omitted: str = Field(
+        default="",
+        description="Brief note on what was deliberately left out. Audit trail, "
+                    "not shown to the agent.")
+
+
 class RerankedTurn(BaseModel):
     """One turn scored by the Phase-2 precision reranker."""
 

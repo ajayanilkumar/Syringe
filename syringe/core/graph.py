@@ -134,7 +134,7 @@ class Syringe:
                     memory.cascade_trace["window_exclusion"] = (
                         f"dropped {before - len(memory.items)} items already "
                         f"shown verbatim by the caller ({len(excl)} excluded ids)")
-            dose = self._memory_to_dose(memory)
+            dose = self._memory_to_dose(memory, user_query)
             sp.set(injected_turns=len(dose.referenced_turn_ids),
                   injected_artifacts=len(dose.referenced_artifact_ids),
                   total_tokens=dose.total_tokens)
@@ -291,8 +291,82 @@ class Syringe:
                    {id(it) for it in kept_frags}
         memory.items = [it for it in memory.items if id(it) in keep_set]
 
-    def _memory_to_dose(self, memory) -> Dose:
-        """Render a cascade Memory into the stable Dose surface."""
+    def _narrated_dose(self, dose: Dose, memory, narrated) -> Dose:
+        """Render a NarratedDose into the Dose surface.
+
+        Three sections, in reading order:
+
+          summary    — the narrator's orientation
+          turns      — its narration, most-useful-first, provenance preserved
+          artifacts  — VERBATIM from the store; the narrator names them but never
+                       rewrites them, because paraphrasing a tool result would
+                       defeat the artifact tier
+
+        The last-k turns are appended on top of this, untouched, by the caller —
+        they are conversational continuity, not retrieved evidence, so the
+        narrator neither sees nor rewrites them.
+        """
+        from ..utils.tokens import count_tokens
+        for _k in ("selected_turn_ids", "budget_trimmed_turn_ids"):
+            if _k in memory.cascade_trace:
+                dose.metadata[_k] = memory.cascade_trace[_k]
+
+        if narrated.summary.strip():
+            dose.add_section("session_overview", narrated.summary.strip(),
+                             count_tokens(narrated.summary))
+
+        lines = []
+        for nt in narrated.turns:
+            t = self.turns.get(nt.turn_id)
+            d = getattr(t, "event_date", None) if t is not None else None
+            head = f"[{d}] Turn {nt.turn_id}: " if d else f"Turn {nt.turn_id}: "
+            lines.append(head + nt.content.strip())
+            dose.referenced_turn_ids.append(nt.turn_id)
+        if lines:
+            txt = "\n\n".join(lines)
+            dose.add_section("referenced_turns", txt, count_tokens(txt))
+
+        blocks = []
+        for aid in narrated.artifact_ids:
+            a = self.artifacts.get(aid)
+            if a is None:
+                continue
+            body = self.protocol.render_artifact_for_context(a)
+            blocks.append(f"[Artifact {aid} from Turn {a.turn_id}]\n{body}")
+            dose.referenced_artifact_ids.append(aid)
+        if blocks:
+            txt = "\n\n".join(blocks)
+            dose.add_section("referenced_artifacts", txt, count_tokens(txt))
+
+        # Recent-k appended ON TOP, untouched. These are previously-injected
+        # turns kept for conversational continuity, not retrieved evidence — the
+        # narrator neither sees nor rewrites them, so "what was just said" is
+        # always verbatim regardless of how the narration turned out.
+        recent_k = int(getattr(self.config, "narrator_recent_k",
+                               getattr(self.config, "always_include_recent_k", 3)))
+        if recent_k > 0 and self.turns:
+            shown = set(dose.referenced_turn_ids)
+            rl = []
+            for tid in sorted(self.turns)[-recent_k:]:
+                if tid in shown:
+                    continue
+                t = self.turns[tid]
+                d = getattr(t, "event_date", None)
+                head = f"[{d}] Turn {tid}: " if d else f"Turn {tid}: "
+                rl.append(head + (t.user_query or "").strip())
+                dose.referenced_turn_ids.append(tid)
+            if rl:
+                txt = "\n\n".join(rl)
+                dose.add_section("recent_context", txt, count_tokens(txt))
+
+        dose.metadata["narrated"] = True
+        return dose
+
+    def _memory_to_dose(self, memory, query: str = "") -> Dose:
+        """Render a cascade Memory into the stable Dose surface.
+
+        ``query`` is needed by the narrator, which composes the dose against
+        the question actually being asked."""
         from ..utils.tokens import count_tokens
         dose = Dose()
         dose.metadata["memory"] = memory
@@ -301,6 +375,18 @@ class Syringe:
         dose.metadata["route_trace"] = memory.route_trace
         if memory.is_empty():
             return dose  # nothing injected
+
+        # NARRATOR (config.use_narrator): one call composes the whole dose against
+        # a token contract, replacing the fixed budget_allocation split and the
+        # greedy tail-cut below. Falls through to the deterministic path when it
+        # is off or could not produce a valid dose — never silently, see narrator.py.
+        narrated = None
+        if getattr(self.config, "use_narrator", False):
+            from ..operations.retrieval.narrator import run_narrator
+            narrated = run_narrator(query, memory, self)
+        if narrated is not None:
+            return self._narrated_dose(dose, memory, narrated)
+
         self._budget_trim(memory)
         # Promote the selected/trimmed split onto the dose so callers can attribute
         # a missing piece of evidence without re-deriving the cascade (see
@@ -421,7 +507,7 @@ class Syringe:
         with span("draw_summary", op_id=self._new_op_id(),
                   query=user_query[:200]) as sp:
             memory = self._draw_memory(user_query)
-            dose = self._memory_to_dose(memory)
+            dose = self._memory_to_dose(memory, user_query)
             covered = list(dose.referenced_turn_ids)
             body = dose.to_string(view="chat").strip()
             if not body:

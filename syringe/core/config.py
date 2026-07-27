@@ -134,6 +134,29 @@ class SyringeConfig:
     # CORAL, so the default is deliberately small.
     cluster_entity_budget: int = 4
 
+    # --- Context narrator (final dose composition) ---------------------------------
+    # One structured LLM call sees every retrieved turn and artifact at once and
+    # writes the dose against a token contract. Replaces three mechanisms that
+    # each saw only part of the picture: the artifact fragmenter (judged each
+    # artifact in isolation, so it shipped byte-identical duplicates "for recall
+    # redundancy"), the completeness check (add-only, self-disabled above 15% of
+    # budget), and budget_allocation's fixed per-section split.
+    #
+    # Artifacts are never rewritten -- the narrator names them and they render
+    # verbatim from the store.
+    use_narrator: bool = False           # opt-in until measured on the probe sets
+    narrator_budget: int = 0             # 0 = use context_budget
+    narrator_max_tokens: int = 1200      # generation cap for the call itself
+    narrator_retries: int = 2            # malformed/failed output is retried
+    # Strict mode raises NarratorError instead of falling back to the
+    # deterministic path. Either way the outcome is recorded in cascade_trace --
+    # a draw that silently concatenated while claiming to be narrated is the
+    # failure worth preventing.
+    narrator_strict: bool = False
+    # Last-k turns appended ON TOP of the narrated dose, verbatim. Conversational
+    # continuity, not retrieved evidence: the narrator never sees or rewrites them.
+    narrator_recent_k: int = 3
+
     # --- Selection strictness (Tier 2) --------------------------------------------
     # After the selector answers, keep only turns scoring >= turn_select_min_score
     # and cap at turn_select_top_k. Thresholding is only meaningful because the

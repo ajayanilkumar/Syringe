@@ -1,0 +1,233 @@
+"""Context narrator — the final read-path stage.
+
+One structured LLM call sees every retrieved turn and artifact at once and
+composes the dose against a token contract.
+
+WHY THIS EXISTS
+Dose assembly used to be three separate mechanisms, none of which could see the
+whole picture:
+
+  * the artifact fragmenter judged each artifact in isolation, so it could not
+    tell that two of them were byte-identical — it recorded "duplicate of the
+    same result; include for recall redundancy" and shipped both;
+  * the completeness check could only ADD turns, and self-skipped once the dose
+    passed 15% of budget — disabling itself on exactly the bloated doses where a
+    missing turn mattered;
+  * ``budget_allocation`` split the budget by fixed fractions (turns .35,
+    artifacts .25, clusters .15, recent .15) regardless of where the answer was,
+    then a greedy fill dropped whatever hung off the end.
+
+A single writer that can see all the evidence can drop the duplicate, spend the
+budget where the answer actually is, and record what it left out.
+
+WHAT IT DOES NOT DO
+It never rewrites an artifact. It names the artifacts worth showing and they are
+rendered verbatim from the store — paraphrasing a tool result would defeat the
+artifact tier, which is the one part of the system that is demonstrably working.
+
+FAILURE
+The narrator is load-bearing, so it is not written with a lazy fallback:
+malformed output is repaired where possible, the call is retried, and only after
+that does behaviour depend on ``config.narrator_strict``. Either way the outcome
+is recorded loudly in the cascade trace — a draw that silently fell back to
+concatenation while claiming to be narrated is the failure mode worth avoiding.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+
+from ...schemas import NarratedDose, NarratedTurn
+from ...utils.tokens import count_tokens
+from ...utils.tracelog import log_step
+
+if TYPE_CHECKING:
+    from ...core.graph import Syringe
+
+
+class NarratorError(RuntimeError):
+    """Raised when the narrator cannot produce a valid dose and
+    ``config.narrator_strict`` is set."""
+
+
+_PROMPT = """You are assembling the context an agent will use to answer ONE query.
+You can see every piece of evidence that was retrieved. Write the briefing.
+
+QUERY:
+{query}
+
+RETRIEVED TURNS:
+{turns}
+
+AVAILABLE ARTIFACTS (tool outputs; shown truncated — they render in full if you \
+include them):
+{artifacts}
+
+TOKEN BUDGET: about {budget} tokens for everything you write.
+
+Produce:
+1. summary — one or two sentences orienting the agent: what thread this is and \
+what has been established. Do not restate the turns.
+2. turns — the evidence that actually helps answer the query, MOST USEFUL FIRST. \
+For each, give its EXACT turn_id and one or two sentences of what it contributes. \
+Keep names, numbers, dates and quoted values EXACTLY as written. DEDUPLICATE: if \
+two turns say the same thing, emit ONE. Drop turns the query does not need — a \
+shorter, sharper context is better than a complete one.
+3. artifact_ids — EXACT ids of artifacts whose actual values the agent needs. \
+Omit near-duplicates: if two artifacts hold the same rows, include the better one \
+only. Include none if the answer does not depend on tool output.
+4. omitted — one line on what you deliberately left out.
+
+Be dense and specific. Every sentence must earn its place."""
+
+
+def _render_turn_for_narrator(turn, max_chars: int = 400) -> str:
+    from ...core.messages import render_turn
+    return render_turn(turn, max_chars=max_chars)
+
+
+def _collect(memory, syringe: "Syringe") -> Tuple[List, List]:
+    """(turn_items, artifact_ids) currently in the assembled memory."""
+    turn_items, artifact_ids = [], []
+    for it in memory.items:
+        if it.kind == "artifact_fragment":
+            if it.source_artifact_id:
+                artifact_ids.append(it.source_artifact_id)
+        elif it.source_turn_id is not None:
+            turn_items.append(it)
+    # turns may also carry artifacts that were never fragmented
+    for it in turn_items:
+        t = syringe.turns.get(it.source_turn_id)
+        for aid in (getattr(t, "artifact_ids", None) or []):
+            if aid not in artifact_ids:
+                artifact_ids.append(aid)
+    return turn_items, artifact_ids
+
+
+def _validate(out: NarratedDose, valid_turn_ids: set, valid_artifact_ids: set
+              ) -> Tuple[NarratedDose, List[str]]:
+    """Repair what can be repaired; report what was wrong.
+
+    A model that invents a turn_id or an artifact id would otherwise put
+    unsourceable text in front of the agent, so anything unrecognised is dropped
+    rather than trusted.
+    """
+    problems: List[str] = []
+    kept: List[NarratedTurn] = []
+    seen = set()
+    for nt in (out.turns or []):
+        if nt.turn_id not in valid_turn_ids:
+            problems.append(f"unknown turn_id {nt.turn_id}")
+            continue
+        if nt.turn_id in seen:
+            problems.append(f"duplicate turn_id {nt.turn_id}")
+            continue
+        if not (nt.content or "").strip():
+            problems.append(f"empty content for turn {nt.turn_id}")
+            continue
+        seen.add(nt.turn_id)
+        kept.append(nt)
+    out.turns = kept
+
+    aids, seen_a = [], set()
+    for aid in (out.artifact_ids or []):
+        if aid not in valid_artifact_ids:
+            problems.append(f"unknown artifact id {aid}")
+            continue
+        if aid in seen_a:
+            continue
+        seen_a.add(aid)
+        aids.append(aid)
+    out.artifact_ids = aids
+    return out, problems
+
+
+def _enforce_budget(out: NarratedDose, budget: int) -> Tuple[NarratedDose, int]:
+    """Trim narrated turns (most-useful-first order) until the written text fits.
+
+    The prompt states the budget, but a token limit expressed in a prompt is a
+    request. Turns are ordered by usefulness, so truncation drops the least
+    useful — and the summary is never cut, since it is what orients the agent.
+    """
+    spent = count_tokens(out.summary or "")
+    kept: List[NarratedTurn] = []
+    for nt in out.turns:
+        cost = count_tokens(nt.content) + 4          # id/formatting overhead
+        if spent + cost > budget and kept:
+            break
+        kept.append(nt)
+        spent += cost
+    out.turns = kept
+    return out, spent
+
+
+def run_narrator(query: str, memory, syringe: "Syringe",
+                 budget: Optional[int] = None) -> Optional[NarratedDose]:
+    """Compose the dose. Returns ``None`` when narration is off or there is
+    nothing to narrate; raises ``NarratorError`` only under ``narrator_strict``.
+    """
+    cfg = syringe.config
+    if not getattr(cfg, "use_narrator", False) or memory.is_empty():
+        return None
+
+    turn_items, artifact_ids = _collect(memory, syringe)
+    if not turn_items:
+        return None
+
+    budget = int(budget or getattr(cfg, "narrator_budget", 0)
+                 or getattr(cfg, "context_budget", 8000))
+
+    rendered_turns, valid_turn_ids = [], set()
+    for it in turn_items:
+        t = syringe.turns.get(it.source_turn_id)
+        if t is None:
+            continue
+        valid_turn_ids.add(it.source_turn_id)
+        rendered_turns.append(f"[turn {it.source_turn_id}] {_render_turn_for_narrator(t)}")
+
+    rendered_arts, valid_artifact_ids = [], set()
+    for aid in artifact_ids:
+        a = syringe.artifacts.get(aid)
+        if a is None:
+            continue
+        valid_artifact_ids.add(aid)
+        rendered_arts.append(f"[{aid}] {(a.compact_repr or '')[:200]}")
+
+    prompt = _PROMPT.format(
+        query=query,
+        turns="\n".join(rendered_turns) or "(none)",
+        artifacts="\n".join(rendered_arts) or "(none)",
+        budget=budget,
+    )
+
+    attempts = max(1, int(getattr(cfg, "narrator_retries", 2)))
+    last_err = ""
+    for attempt in range(attempts):
+        try:
+            out = syringe.reasoning_llm.generate_structured(
+                prompt, NarratedDose,
+                max_tokens=int(getattr(cfg, "narrator_max_tokens", 1200)))
+            out, problems = _validate(out, valid_turn_ids, valid_artifact_ids)
+            if not out.turns:
+                last_err = "narrator returned no usable turns"
+                continue
+            out, spent = _enforce_budget(out, budget)
+            memory.cascade_trace["narrator"] = (
+                f"attempt {attempt + 1}/{attempts}: {len(out.turns)} turns, "
+                f"{len(out.artifact_ids)} artifacts, ~{spent} tokens"
+                + (f"; repaired: {'; '.join(problems[:4])}" if problems else ""))
+            if out.omitted:
+                memory.cascade_trace["narrator_omitted"] = out.omitted
+            log_step("narrator", n_turns=len(out.turns),
+                     n_artifacts=len(out.artifact_ids), tokens=spent)
+            return out
+        except Exception as e:                      # provider error / schema miss
+            last_err = f"{type(e).__name__}: {e}"
+
+    # Exhausted. Never silent: the trace records it and strict mode refuses to
+    # pretend the dose was narrated.
+    msg = f"narrator FAILED after {attempts} attempts ({last_err})"
+    memory.cascade_trace["narrator"] = msg
+    log_step("narrator_failed", error=last_err, attempts=attempts)
+    if getattr(cfg, "narrator_strict", False):
+        raise NarratorError(msg)
+    return None
