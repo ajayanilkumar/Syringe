@@ -79,17 +79,13 @@ class SyringeConfig:
     # --- v3 smart-retrieval cascade (spec §6.3-NEW) ---
     always_include_recent_k: int = 4   # last-k turns always seeded into every draw (replaces the recency gate)
     cluster_shortlist_cap: int = 8     # <= cap: show LLM all clusters; else embed-shortlist top-N
-    # Safety cap on the within-cluster hybrid shortlist. Raised from 12 when the
-    # route_max_clusters cap was removed: the selector's candidate pool is now the
-    # UNION of every routed cluster, so an aggregating query legitimately routed to
-    # four threads could see 40+ turns get silently truncated to 12 by an
-    # embedding+BM25 score -- re-introducing, one layer down, exactly the
-    # embedding-decides-what-the-LLM-sees problem the cap removal was meant to end.
-    # The cost of a wider shortlist is prompt tokens in ONE call; the narrator still
-    # budgets the dose, so it is not dose bloat.
-    turn_shortlist_cap: int = 40
+    # The within-cluster shortlist is a THRESHOLD, not a top-k: every turn
+    # scoring >= hybrid_keep_threshold reaches the selector, with its date. The
+    # cap is an escape hatch only (0 = no cap) -- a cap would put an
+    # embedding+BM25 score in charge of what the LLM is allowed to see.
+    turn_shortlist_cap: int = 0
     hybrid_semantic_weight: float = 0.65  # within-cluster shortlist: blend 65% semantic cosine + 35% BM25 lexical
-    hybrid_keep_threshold: float = 0.15   # keep candidates with blended score >= this (recall-tuned, not top-k)
+    hybrid_keep_threshold: float = 0.3    # absolute floor on 0.65*cosine + 0.35*minmax(bm25)
     # Both backstops fired ZERO times across 3,349 recorded draws -- the router
     # and selector never returned empty in practice. Kept at 0 so a dead path
     # cannot silently widen the dose; >0 restores (ablation).

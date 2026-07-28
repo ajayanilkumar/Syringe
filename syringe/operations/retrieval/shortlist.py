@@ -91,24 +91,47 @@ def _minmax(x: np.ndarray) -> np.ndarray:
     return (x - lo) / (hi - lo)
 
 
-def hybrid_shortlist(candidates: Sequence[C], cap: int, *,
+def hybrid_shortlist(candidates: Sequence[C], cap: int = 0, *,
                      query: str,
                      query_embedding: Optional[np.ndarray],
                      candidate_embeddings: Sequence[Optional[np.ndarray]],
                      candidate_texts: Sequence[str],
                      semantic_weight: float = 0.65,
-                     keep_threshold: float = 0.0) -> List[C]:
-    """Recall-tuned hybrid shortlist: blend semantic (cosine) and lexical (BM25)
-    scores, then keep candidates whose blended score is >= ``keep_threshold`` (up to
-    a safety ``cap``). Unlike the plain top-k ``shortlist``, this is tuned for RECALL:
-    a low threshold lets through anything plausibly relevant, and BM25 rescues exact
-    terms (proper nouns, specific phrases) that embeddings smear together.
+                     keep_threshold: float = 0.3) -> List[C]:
+    """THRESHOLD filter, not a top-k. Everything scoring >= ``keep_threshold``
+    reaches the selector; nothing is truncated.
 
-    If the set already fits within ``cap``, returns it unchanged (no info lost).
-    Falls back to pure semantic if texts/query are unavailable.
+    The selector is the stage authorised to choose turns, so this stage's only
+    job is to drop what is not about the query at all. A cap would mean an
+    embedding+BM25 score silently deciding what the LLM never gets to see --
+    which is the same failure as embedding-based routing, one layer down.
+    ``cap`` is retained only as an explicit escape hatch (0 = no cap) and is
+    off by default.
+
+    SCORING, and why it is not min-max on both sides:
+
+        blended = w * cosine + (1 - w) * minmax(bm25)
+
+    Cosine enters RAW so the threshold means something absolute. Min-maxing it
+    would make the best candidate 1.0 and the worst 0.0 *regardless of whether
+    either is relevant*, so a "0.3 threshold" would keep a fixed fraction of
+    whatever was passed in rather than everything genuinely related -- on a
+    cluster of uniformly irrelevant turns it would still admit the top 70%.
+    BM25 has no natural scale, so it is min-maxed and contributes only as a
+    relative lexical boost; a turn cannot pass on BM25 alone unless it is also
+    semantically close, which is what we want from an exact-term rescue.
+
+    With w=0.65 and no lexical match, a turn needs cosine >= ~0.46 to pass at
+    0.3. A strong lexical match adds up to 0.35, so an exact-term hit can carry
+    a turn whose embedding is weaker -- the proper-noun rescue this blend exists
+    for.
     """
     items = list(candidates)
-    if len(items) <= cap:
+    if not items:
+        return items
+    # No usable signal on either side -> the filter cannot judge, so it must not
+    # filter. Dropping candidates here would be arbitrary, not selective.
+    if query_embedding is None and not (query or "").strip():
         return items
 
     n = len(items)
@@ -118,11 +141,14 @@ def hybrid_shortlist(candidates: Sequence[C], cap: int, *,
     ]) if query_embedding is not None else np.zeros(n)
     lex = _bm25_scores(query, candidate_texts) if query else np.zeros(n)
 
-    blended = semantic_weight * _minmax(sem) + (1 - semantic_weight) * _minmax(lex)
+    blended = semantic_weight * sem + (1 - semantic_weight) * _minmax(lex)
 
-    order = sorted(range(n), key=lambda i: blended[i], reverse=True)
-    # threshold-first (recall), then cap as a safety bound
-    kept = [i for i in order if blended[i] >= keep_threshold][:cap]
-    if not kept:                       # threshold too strict -> fall back to top-cap
-        kept = order[:cap]
-    return [items[i] for i in sorted(kept)]   # preserve original order
+    kept = [i for i in range(n) if blended[i] >= keep_threshold]
+    if not kept:
+        # Nothing cleared the bar. The router already judged this thread
+        # relevant, so returning an empty candidate set would guarantee an empty
+        # dose -- keep the single best rather than nothing.
+        kept = [int(np.argmax(blended))]
+    if cap and len(kept) > cap:
+        kept = sorted(kept, key=lambda i: blended[i], reverse=True)[:cap]
+    return [items[i] for i in sorted(kept)]

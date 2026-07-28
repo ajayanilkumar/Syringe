@@ -48,13 +48,31 @@ def test_hybrid_shortlist_bm25_rescues_exact_terms():
     assert keep == [1]
 
 
-def test_hybrid_shortlist_returns_all_when_few():
+def test_hybrid_shortlist_is_a_threshold_not_a_topk():
+    """The shortlist filters by score and never truncates: every candidate that
+    clears the threshold reaches the selector, however many that is. A cap would
+    put an embedding+BM25 score in charge of what the LLM is allowed to see."""
+    import numpy as np
+    from syringe.operations.retrieval.shortlist import hybrid_shortlist
+
+    q = np.array([1.0, 0.0])
+    near = [np.array([1.0, 0.0])] * 30          # cosine 1.0 -> passes
+    far = [np.array([-1.0, 0.0])]               # cosine -1.0 -> fails
+    keep = hybrid_shortlist(list(range(31)), query="", query_embedding=q,
+                            candidate_embeddings=near + far,
+                            candidate_texts=[""] * 31, keep_threshold=0.3)
+    assert keep == list(range(30)), "all 30 passing candidates must survive"
+
+
+def test_hybrid_shortlist_does_not_filter_without_signal():
+    """No query embedding and no query text -> nothing to judge on, so nothing
+    is dropped. Filtering on absent signal would be arbitrary."""
     from syringe.operations.retrieval.shortlist import hybrid_shortlist
     cands = ["a", "b"]
-    keep = hybrid_shortlist(cands, cap=8, query="x", query_embedding=None,
+    keep = hybrid_shortlist(cands, query="", query_embedding=None,
                             candidate_embeddings=[None, None],
                             candidate_texts=["a", "b"])
-    assert keep == ["a", "b"]            # fits within cap -> unchanged
+    assert keep == ["a", "b"]
 
 
 def test_shortlist_caps_when_many_no_embeddings():
