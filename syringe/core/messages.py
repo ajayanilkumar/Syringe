@@ -200,7 +200,7 @@ def _call_name(tc: Any) -> str:
 
 
 def render_turn(turn: Any, *, max_chars: int = 300, with_id: bool = True,
-                prefer_summary: bool = True) -> str:
+                prefer_summary: bool = True, with_date: bool = True) -> str:
     """Render a TurnNode for a cascade prompt — THE single rendering path.
 
     Uses the turn's ``.messages`` exchange when present (message path); otherwise
@@ -211,9 +211,21 @@ def render_turn(turn: Any, *, max_chars: int = 300, with_id: bool = True,
 
     ``prefer_summary``: lead with the LLM turn_summary if available (it's the
     distilled fact), then the rendered exchange/utterance as backup detail.
+
+    ``with_date``: prefix the turn's ``event_date``. ON by default, because this
+    is the path the TURN SELECTOR reads, and without it "when did X happen?" is
+    judged from summaries that carry no time at all. Measured: asked when
+    Caroline went to the support group, the selector chose a turn saying the
+    group "made me feel accepted" over the one saying she "went yesterday" --
+    from undated summaries the two look equally on-topic, and the dose then had
+    no way to yield the right date.
     """
     tid = getattr(turn, "turn_id", "?")
     prefix = f"Turn {tid}: " if with_id else ""
+    if with_date:
+        d = (getattr(turn, "event_date", None) or "").strip()
+        if d:
+            prefix = f"[{d}] " + prefix
     summary = (getattr(turn, "turn_summary", "") or "").strip()
     msgs = getattr(turn, "messages", None)
     if msgs:

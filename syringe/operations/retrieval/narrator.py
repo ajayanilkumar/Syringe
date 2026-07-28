@@ -137,9 +137,7 @@ def _render_turn_for_narrator(turn, max_chars: int = 400) -> str:
     narrator answered "yesterday" because that was genuinely all it had.
     """
     from ...core.messages import render_turn
-    body = render_turn(turn, max_chars=max_chars)
-    d = getattr(turn, "event_date", None)
-    return f"[{d}] {body}" if d else body
+    return render_turn(turn, max_chars=max_chars)   # render_turn owns the date prefix
 
 
 def _collect(memory, syringe: "Syringe") -> Tuple[List, List]:

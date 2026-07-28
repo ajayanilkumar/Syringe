@@ -4756,66 +4756,11 @@
   },
   "syringe": {
    "n_sims": 114,
-   "reward_reported": 0.2675438596491228,
-   "pass1_reported": 0.2631578947368421,
+   "reward_reported": 0.19298245614035087,
+   "pass1_reported": 0.19298245614035087,
    "reward_strict": 0.19298245614035087,
    "pass1_strict": 0.19298245614035087,
-   "mismatches": [
-    {
-     "task_id": "[mobile_data_issue]airplane_mode_on|user_abroad_roaming_enabled_off[PERSONA:None]",
-     "reported": 1.0,
-     "strict": 0.0,
-     "termination": "user_stop"
-    },
-    {
-     "task_id": "[mobile_data_issue]bad_vpn|data_saver_mode_on|user_abroad_roaming_disabled_on[PERSONA:None]",
-     "reported": 1.0,
-     "strict": 0.0,
-     "termination": "user_stop"
-    },
-    {
-     "task_id": "[mobile_data_issue]airplane_mode_on|bad_network_preference|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:Easy]",
-     "reported": 1.0,
-     "strict": 0.0,
-     "termination": "user_stop"
-    },
-    {
-     "task_id": "[mobile_data_issue]airplane_mode_on|bad_network_preference|data_mode_off|data_usage_exceeded|user_abroad_roaming_disabled_on[PERSONA:None]",
-     "reported": 1.0,
-     "strict": 0.0,
-     "termination": "user_stop"
-    },
-    {
-     "task_id": "[mobile_data_issue]airplane_mode_on|bad_network_preference|bad_vpn|data_mode_off|data_saver_mode_on|user_abroad_roaming_disabled_off[PERSONA:Hard]",
-     "reported": 1.0,
-     "strict": 0.0,
-     "termination": "user_stop"
-    },
-    {
-     "task_id": "[mobile_data_issue]airplane_mode_on|bad_network_preference|bad_vpn|data_mode_off|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_enabled_off[PERSONA:Easy]",
-     "reported": 1.0,
-     "strict": 0.0,
-     "termination": "user_stop"
-    },
-    {
-     "task_id": "[service_issue]airplane_mode_on|break_apn_settings[PERSONA:Hard]",
-     "reported": 1.0,
-     "strict": 0.0,
-     "termination": "user_stop"
-    },
-    {
-     "task_id": "[service_issue]airplane_mode_on|break_apn_settings|unseat_sim_card[PERSONA:None]",
-     "reported": 1.0,
-     "strict": 0.0,
-     "termination": "user_stop"
-    },
-    {
-     "task_id": "[mms_issue]break_app_sms_permission|data_mode_off[PERSONA:None]",
-     "reported": 0.5,
-     "strict": 0.0,
-     "termination": "user_stop"
-    }
-   ],
+   "mismatches": [],
    "env_assert_rate": 0.5049019607843137,
    "n_env_assertions": 204,
    "action_match_rate": 0.5049900199600799,
