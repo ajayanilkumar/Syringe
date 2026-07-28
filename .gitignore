@@ -248,3 +248,16 @@ data/coral/
 data/tau2-bench/
 .venv-tau2/
 docs/changes
+
+# Evaluation artefacts — large result dumps, never committed.
+# "Final Evaluation results/LOCOMO_INTERLEAVE.jsonl" alone is 374 MB, over
+# GitHub's 100 MB hard limit; the whole folder is ~525 MB. These are outputs,
+# reproducible from the runners, and they belong in storage not in git.
+Final Evaluation results/
+results/probe/
+results/api_probe/
+results/logs/
+results/holdout/
+results/convmem/
+*.jsonl.qa.jsonl
+.syringe/observability.db
