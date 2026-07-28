@@ -61,13 +61,25 @@ class NarratorError(RuntimeError):
 # that contains a stated answer is a materially different treatment from one
 # that contains only evidence, and baselines supply evidence only.
 _ANSWER_SUMMARY = """ANSWER THE QUERY, directly, from the evidence above. Lead \
-with the answer itself -- a date, a name, a value, a sentence -- then the one or \
-two facts that establish it. Keep names, numbers, dates and quoted values EXACTLY \
-as written; resolve relative time against the dates shown ("yesterday" on a turn \
-dated 8 May 2023 is 7 May 2023). If the evidence does NOT answer the query, say \
-so plainly and say what is missing -- never guess, and never pad with what the \
-thread is generally about. If the query is not a question, state instead what has \
-been established that bears on it."""
+with the answer itself -- a date, a name, a value, a list -- then the one or two \
+facts that establish it. Keep names, numbers and quoted values EXACTLY as written.
+
+TIME: every turn is shown with its date. When the evidence states time RELATIVE to \
+that date, COMPUTE THE ABSOLUTE VALUE and lead with it. Do not describe the \
+relationship -- "the previous year relative to her statement on 8 May 2023" is not \
+an answer, "2022" is. Worked examples: "yesterday" on a turn dated 8 May 2023 is \
+7 May 2023; "last year" on a turn dated 8 May 2023 is 2022; "last Friday" on a turn \
+dated 14 August 2023 is 11 August 2023. State the resolved value first, and you may \
+add the original wording in brackets after it.
+
+LISTS: when the query asks what someone does, in what WAYS, or for all of \
+something, the answer is the COMPLETE set the evidence supports -- give every \
+distinct item, not the first or the best. A partial list read as a whole one is a \
+wrong answer, not a short one.
+
+If the evidence does NOT answer the query, say so plainly and say what is missing \
+-- never guess, and never pad with what the thread is generally about. If the \
+query is not a question, state what has been established that bears on it."""
 
 _ORIENT_SUMMARY = """one or two sentences orienting the agent: what thread this \
 is and what has been established. Do not restate the turns."""
@@ -92,8 +104,11 @@ Produce:
 2. turns — the evidence that actually helps answer the query, MOST USEFUL FIRST. \
 For each, give its EXACT turn_id and one or two sentences of what it contributes. \
 Keep names, numbers, dates and quoted values EXACTLY as written. DEDUPLICATE: if \
-two turns say the same thing, emit ONE. Drop turns the query does not need — a \
-shorter, sharper context is better than a complete one.
+two turns say the same thing, emit ONE. Drop turns the query does not need — for \
+a POINTED query a shorter, sharper context is better than a complete one. For an \
+AGGREGATING query ("what activities", "in what ways", "list all") the opposite \
+holds: keep every turn that contributes a DISTINCT item, since dropping one \
+silently truncates the answer.
 3. artifact_ids — EXACT ids of artifacts whose actual VALUES the agent needs. \
 Each is listed with what it costs to include; that cost comes out of the same \
 budget as your turns, so an artifact you include is evidence you cannot write. \

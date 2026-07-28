@@ -35,13 +35,23 @@ imply a fact the query asks about, even if the query does not literally refer ba
 to them. A question like "What is X's status?" is answered by any earlier turn \
 where X discusses or reveals that status.
 
-BE STRICT. Pick ONLY the turns actually needed — usually one or two, rarely more \
-than three. Every extra turn dilutes the context and makes the answer harder to \
-find, so do not include a turn "just in case": being on-topic is not enough, it \
-must carry information the query needs. If two turns say the same thing, pick the \
-better one. It is still rarely correct to select NOTHING when a relevant thread was \
-found — if turns are on-topic, pick the one or two most likely to hold the answer. \
-Give a brief reasoning per selected turn."""
+HOW MANY TURNS depends on the SHAPE of the query:
+
+  POINTED ("what did she say about X", "when did Y happen", "re-run that query") \
+  — usually one or two, rarely more than three. Every extra turn dilutes the \
+  context, so do not include one "just in case": being on-topic is not enough, it \
+  must carry information the query needs.
+
+  AGGREGATING ("what activities", "in what WAYS", "list all", "how many times", \
+  "has she ever") — pick EVERY turn contributing a DISTINCT item to the answer, \
+  however many that is. Missing one turn here does not make the answer shorter, \
+  it makes it WRONG: the agent reports part of the list as though it were all of \
+  it. Judge each turn by "does this add an item I do not already have?"
+
+In both shapes, if two turns say the SAME thing, pick the better one — dedupe is \
+always right; truncation is only right for pointed queries. It is rarely correct \
+to select NOTHING when a relevant thread was found. Give a brief reasoning per \
+selected turn."""
 
 
 def _candidate_turn_ids(cluster_ids: List[str], syringe: "Syringe") -> List[int]:

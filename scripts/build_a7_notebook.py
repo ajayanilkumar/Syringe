@@ -68,7 +68,7 @@ print("LLM stages:", {k: getattr(cfg, k) for k in
       ["generate_summaries","llm_cluster_assignment","extract_facts_llm",
        "use_fact_links","use_narrator","completeness_check"]})
 print("narrowing:", {k: getattr(cfg, k) for k in
-      ["route_max_clusters","turn_select_top_k",
+      ["turn_select_top_k",
        "adjacency_expand_k","link_traversal_hops"]})
 assert ok, "preflight failed - fix the MISSING rows above before ingesting"
 RUN_T0 = time.time()      # everything recorded after this belongs to THIS re-ingest

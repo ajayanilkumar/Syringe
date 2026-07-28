@@ -80,7 +80,7 @@ from syringe.core.config import SyringeConfig
 cfg = SyringeConfig()
 print(f"\\nconfig {len(dataclasses.fields(cfg))} fields |",
       {k: getattr(cfg, k) for k in ["use_narrator","completeness_check",
-                                    "route_max_clusters","turn_select_top_k"]})
+                                    "turn_select_top_k"]})
 assert ok, "preflight failed"
 RUN_T0 = time.time()
 print("\\nRUN_T0 =", RUN_T0, "  (only draws after this count as THIS holdout)")

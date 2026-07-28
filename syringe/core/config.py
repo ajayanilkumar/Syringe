@@ -159,12 +159,6 @@ class SyringeConfig:
     # that vocabulary without restoring the key_data inventory. 0 disables.
     cluster_keywords_n: int = 25
 
-    # --- Routing strictness (Tier 1) ----------------------------------------------
-    # Hard cap on clusters opened per draw, enforced in code after the LLM answers.
-    # Every downstream stage draws candidates from the routed clusters, so an extra
-    # cluster is not a cheap hedge: an observed camping question opened FOUR
-    # clusters and shipped ~80 turns. 1 = strictest.
-    route_max_clusters: int = 2
 
     # --- Turn scoring (Tier 2) ----------------------------------------------------
     # score = w·cos(query,turn) + (1-w)·lexical_overlap, both in [0,1], weights

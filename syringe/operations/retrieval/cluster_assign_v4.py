@@ -103,7 +103,11 @@ invent facts not present in the turn or recent context.
    RESOLVE RELATIVE TIME AGAINST CURRENT TURN DATE. When the turn says \
 "yesterday", "last year", "two weeks ago", "last Saturday", compute the absolute \
 date from CURRENT TURN DATE and write BOTH: "... yesterday (7 May 2023)". Keep the \
-original wording so nothing is lost, and add the absolute form beside it. A later \
+original wording so nothing is lost, and add the absolute form beside it. Worked \
+examples, all against a turn dated 8 May 2023: "yesterday" -> 7 May 2023; "last \
+year" -> 2022; "last Saturday" -> 6 May 2023; "two weeks ago" -> 24 April 2023. \
+A YEAR is a valid absolute value -- resolve "last year" to the year, not to a \
+description of the offset. A later \
 question asks "WHEN did X happen" and is answered from this text alone — the reader \
 does not have the turn date and cannot do the arithmetic. If CURRENT TURN DATE is \
 "(unknown)", leave relative expressions as they are.
@@ -152,14 +156,25 @@ asks about is strong evidence even when the summary looks unrelated, and the \
 match does not have to be a shared word: a query about someone's IDENTITY is \
 answered by a thread whose keywords include "transgender".
 
-BE STRICT. Return exactly ONE cluster — the thread the query continues — unless the \
-query genuinely cannot be answered without a second thread, in which case return at \
-most {max_clusters}. A cluster that merely MENTIONS a word from the query is not \
-relevant; ask "is this query a continuation of THIS thread?", not "does this thread \
-share any vocabulary?". Extra clusters flood the context with unrelated turns and \
-make the answer harder to find, so do not add one for safety. Summaries describe \
-what a thread is ABOUT — route on subject matter, not on whether the summary happens \
-to state the answer."""
+HOW MANY CLUSTERS: exactly as many as the query needs, and no more. There is no \
+cap — you decide. Two shapes of query, and they need opposite answers:
+
+  POINTED ("what did she say about X", "re-run that query", "when did Y happen") \
+  — usually ONE thread. A cluster that merely MENTIONS a word from the query is \
+  not relevant; ask "is this query a continuation of THIS thread?", not "does this \
+  thread share any vocabulary?". Do not add a second for safety: extra clusters \
+  dilute the context and make the answer harder to find.
+
+  AGGREGATING ("what activities does she do", "in what WAYS", "list all", "how \
+  many times", "has she ever") — return EVERY thread that contributes even ONE \
+  item to the answer, however many that is. The answer to "what activities does \
+  Melanie do" is pottery AND camping AND painting AND swimming, and those live in \
+  four different threads. Returning one thread here does not give a focused \
+  answer, it gives a WRONG one, because the agent will report a quarter of the \
+  list as if it were the whole.
+
+Summaries describe what a thread is ABOUT — route on subject matter, not on whether \
+the summary happens to state the answer."""
 
 
 # --------------------------------------------------------------------------- #
@@ -200,8 +215,11 @@ def _render_clusters(syringe: "Syringe") -> str:
     "I've known these friends for 4 years" — a query about friendship duration
     routes elsewhere and the evidence is unreachable from then on.
 
-    Keywords are EVIDENCE, not overrides: nothing is force-added to the route.
-    The router chooses, and route_max_clusters bounds what it may choose.
+    Keywords are EVIDENCE, not overrides: nothing is force-added to the route,
+    and nothing is truncated away from it either — the router alone decides how
+    many threads the query needs. The narrator downstream is the precision
+    counterweight: it sees everything retrieved and cuts to a token contract, so
+    a wide route costs candidates to consider, not dose bloat.
     """
     if not syringe.clusters:
         return "(none yet)"
@@ -291,22 +309,14 @@ def run_v4_router(query: str, syringe: "Syringe") -> ClusterRouteDecision:
         return out
 
     k = getattr(syringe.config, "k_prev_turns", 6)
-    max_clusters = max(1, int(getattr(syringe.config, "route_max_clusters", 2)))
     prompt = _ROUTE_PROMPT.format(
         clusters=_render_clusters(syringe), k=k,
         recent=_render_recent(syringe, k), query=query,
-        max_clusters=max_clusters,
     )
     # Routing also resolves the query (anaphora) — reasoning tier, matching the spike.
     route = syringe.reasoning_llm.generate_structured(prompt, _RouteDecision, max_tokens=512)
     valid = set(syringe.clusters)
     cluster_ids = [cid for cid in route.cluster_ids if cid in valid]
-    # Enforce the cap in code. The prompt asks for one thread, but a model that
-    # over-routes anyway would flood the dose with unrelated turns — and every
-    # downstream stage draws its candidates from these clusters. Ordering is
-    # MOST-relevant-first per the prompt, so truncation keeps the best.
-    if len(cluster_ids) > max_clusters:
-        cluster_ids = cluster_ids[:max_clusters]
 
     out = ClusterRouteDecision(cluster_ids=cluster_ids, reasoning=route.reasoning or "")
     out.resolved_query = (route.resolved_query or query).strip()
