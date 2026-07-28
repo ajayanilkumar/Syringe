@@ -272,12 +272,12 @@ def verdict(T):
             others = sub.drop(index="syringe")["recall_per_1k"].dropna()
             c3 = bool(len(others)) and s.recall_per_1k > others.max()
         def mark(c): return "n/a " if c is None else (" GO " if c else "STOP")
+        note = ("  [no token pressure on this benchmark]"
+                if c2 is None and pd.notna(f.tokens) else "")
         lines.append(
             f"{bm:11s}  recall {mark(c1)} ({s.recall:.3f} vs ceiling {f.recall:.3f})"
             f"   tokens {mark(c2)} ({s.tokens:,.0f} vs {f.tokens:,.0f})"
-            + ("  [no token pressure on this benchmark]" if c2 is None
-               and pd.notna(f.tokens) else "")
-            f"   efficiency {mark(c3)}")
+            f"   efficiency {mark(c3)}{note}")
         gos += [c for c in (c1, c2, c3) if c is not None]
     print("\\n".join(lines))
     if gos:

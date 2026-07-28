@@ -837,3 +837,35 @@ open_domain/adversarial; LongMemEval: the 6 LME types) — exposes abstention-he
 `cosql_{mode}_gpt-5.4-nano.jsonl`) / `['syringe_agent']` (B3, own file). Smoke-verified: DB
 session + checkpoint + scoring all land; baselines untouched. Uses SQLProtocol / Tau2Protocol
 (confirmed live in the span trace).
+
+**Tau2Protocol plain-text state-extraction fix (`eval/tau2/protocol.py`).** P2's
+(attribute→value) diagnostic-state retention only parsed JSON tool output — but
+telecom's actual diagnostic surface (`check_network_status`, `check_apn_settings`,
+`check_wifi_calling_status`, toggle/set confirmations) returns human-readable
+`"Label: Value"` lines and `"X is now ON."` sentences, never JSON. So the exact
+facts env-assertions score on (`data_roaming_enabled`, `airplane_mode`, permission
+grants) were falling into the raw-text truncation fallback — invisible to
+retrieval/ranking. Traced from real B3 transcripts: `toggle_roaming`/`enable_roaming`
+were the single most commonly missed expected action across the whole benchmark.
+Added `_label_value_pairs()` (colon-line + sentence-toggle regexes) as the
+plain-text counterpart to `_state_pairs()`; wired into `extract_artifact` and
+`extract_entities`. 5 new regression tests (`test_tau2_protocol.py`) pin the fix —
+the old suite had zero coverage of plain-text tool output. Not yet re-run at
+benchmark scale as of this writing; the 0.193 B3 avg_reward reported in PAPER.md
+§5.2 predates this fix.
+
+**B3 failure analysis notebook + benchmark-fit finding.** Added
+`notebooks/aaai_evals/B3_tau2_failure_analysis.ipynb` — read-only, loads the
+existing `tau2_*_telecom.json` files, splits Syringe's losses into (a) tasks a
+baseline solves (51% of Syringe's sub-0.3 tasks — a real, addressable gap) vs.
+(b) tasks nothing solves (30% — genuinely hard multi-fault compounding, avg 5.6
+faults vs 3.8 for the addressable set). Considered and declined building a
+"memory-affected holdout" subset selected to favor Syringe — any such subset
+must be defined by a reward-blind criterion (e.g. turn-distance from the
+deciding fact to the corrective action), not reverse-engineered from which
+condition already wins, or it's methodologically indefensible. Decided instead
+to state plainly in PAPER.md that τ²-telecom's single-continuous-session
+structure (avg ~53 messages, one customer/line throughout) exercises
+within-conversation tool-state tracking, not the cross-session/interleaved
+memory pressure Syringe is built for — B1-long and CORAL are the benchmarks
+that test the real thesis and where Syringe's actual wins show up.

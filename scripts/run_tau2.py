@@ -34,6 +34,12 @@ def main():
     ap.add_argument("--domain", default="telecom",
                     choices=["airline", "retail", "telecom", "mock"])
     ap.add_argument("--tasks", type=int, default=1)
+    ap.add_argument("--task-ids-file", default=None,
+                    help="JSON file with a list of task_ids. If given, run EXACTLY "
+                         "those tasks (ignores --tasks). Used to re-run a specific "
+                         "subset (e.g. the tasks missing after an interrupted run) "
+                         "into a fresh save file for later merge -- avoids tau2's "
+                         "resume subset-check on a scrambled checkpoint.")
     ap.add_argument("--budget", type=int, default=16000,
                     help="context budget (tokens). Tool-calling agents need a "
                          "production-realistic budget; 4000 starved the dose.")
@@ -108,7 +114,15 @@ def main():
         llamaindex_model=args.llamaindex_model, mem0_model=args.mem0_model,
         zep_model=args.zep_model, sliding_window_k=args.sliding_window_k)
 
-    tasks = registry.get_tasks_loader(args.domain)()[: args.tasks]
+    _all_tasks = registry.get_tasks_loader(args.domain)()
+    if args.task_ids_file:
+        import json as _json
+        _want = set(_json.load(open(args.task_ids_file)))
+        tasks = [t for t in _all_tasks if t.id in _want]
+        print(f"[task-ids-file] running {len(tasks)}/{len(_want)} requested tasks "
+              f"(rest not found in {args.domain})", flush=True)
+    else:
+        tasks = _all_tasks[: args.tasks]
     print(f"tau2 {args.domain}: {len(tasks)} tasks | agent {args.agent_model} | "
           f"user {args.user_model} | budget {args.budget}\n")
 
