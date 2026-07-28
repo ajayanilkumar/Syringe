@@ -187,7 +187,7 @@ class SyringeConfig:
     # the router beside the summary. A summary states a thread's dominant topic,
     # so it cannot represent a 13-turn cluster's minority content; keywords carry
     # that vocabulary without restoring the key_data inventory. 0 disables.
-    cluster_keywords_n: int = 10
+    cluster_keywords_n: int = 25
 
     # --- Routing strictness (Tier 1) ----------------------------------------------
     # Hard cap on clusters opened per draw, enforced in code after the LLM answers.

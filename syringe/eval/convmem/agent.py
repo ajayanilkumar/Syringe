@@ -179,7 +179,14 @@ class SlidingWindowConvContext(ConvContextManager):
 
     def record(self, role, content, dia_id=None, date=None):
         self._turns.append(f"{role}: {content}")
-        self._is_user.append(role == "user")
+        # LoCoMo/LongMemEval carry the SPEAKER NAME as the role ("Caroline",
+        # "Melanie"), not "user" -- the loader keeps it so "who said it"
+        # survives. `role == "user"` was therefore False for every line, leaving
+        # user_idxs empty, which fell into the `<= k` branch and returned the
+        # WHOLE conversation: this baseline was silently identical to
+        # full_history on every convmem run (byte-identical contexts, and
+        # recall 1.000 vs 0.990 in the published LoCoMo table).
+        self._is_user.append(role not in ("assistant", "system", "tool"))
 
     def context(self, query):
         user_idxs = [i for i, is_u in enumerate(self._is_user) if is_u]
