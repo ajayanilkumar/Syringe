@@ -106,7 +106,7 @@ run([PY, "{RUNNER}", "--dataset", "coral",
      "--samples", 3,             # interleaved sessions
      "--group-size", 4,          # G4 = the interference condition
      "--budget", 2000,           # context budget (tokens)
-     "--cap-usd", 1.00,
+     "--cap-usd", 0.60,
      "--graph-every", 10])
 '''),
     md("## §2 · State — safe to run any time, including mid-run from another kernel"),
@@ -212,7 +212,7 @@ run([PY, "{RUNNER}", "--dataset", "locomo",
      "--qa", 15,                 # probes per conversation
      "--categories", "",         # "" = all; or "multi_hop,temporal"
      "--budget", 3000,
-     "--cap-usd", 1.00,
+     "--cap-usd", 0.60,
      "--graph-every", 10])
 '''),
     md("## §2 · State — safe to run any time, including mid-run from another kernel"),
