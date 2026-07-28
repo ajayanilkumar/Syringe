@@ -77,6 +77,11 @@ Omit near-duplicates: if two artifacts hold the same rows, include the better on
 only. Include none if the answer does not depend on tool output.
 4. omitted — one line on what you deliberately left out.
 
+Turns marked (recent) are simply the latest turns in the conversation, included \
+so you can judge them. They are NOT privileged: keep one only if it helps answer \
+THIS query, and drop it otherwise. You are the last stage — whatever you leave \
+out does not reach the agent.
+
 Be dense and specific. Every sentence must earn its place."""
 
 
@@ -182,7 +187,9 @@ def run_narrator(query: str, memory, syringe: "Syringe",
         if t is None:
             continue
         valid_turn_ids.add(it.source_turn_id)
-        rendered_turns.append(f"[turn {it.source_turn_id}] {_render_turn_for_narrator(t)}")
+        tag = " (recent)" if (it.reasoning or "").startswith("recent") else ""
+        rendered_turns.append(
+            f"[turn {it.source_turn_id}]{tag} {_render_turn_for_narrator(t)}")
 
     rendered_arts, valid_artifact_ids = [], set()
     for aid in artifact_ids:
@@ -210,26 +217,6 @@ def run_narrator(query: str, memory, syringe: "Syringe",
             if not out.turns:
                 last_err = "narrator returned no usable turns"
                 continue
-            # Tier-2 selections are PINNED. Measured on the CoSQL holdout the
-            # narrator dropped the single selector-chosen turn and kept a recent
-            # turn instead ("MODEL LIST": selector [11] -> narrator kept [19],
-            # dropped [11,17,18,20]) -- throwing away the only real retrieval in
-            # favour of recency the dose appends anyway. The narrator decides
-            # HOW to present the dose and what to omit from the recent window;
-            # it does not get to overrule the retrieval cascade.
-            pinned = set(memory.cascade_trace.get("selected_turn_ids") or [])
-            have = {t.turn_id for t in out.turns}
-            for tid in sorted(pinned - have):
-                if tid not in valid_turn_ids:
-                    continue
-                t = syringe.turns.get(tid)
-                if t is None:
-                    continue
-                out.turns.append(NarratedTurn(
-                    turn_id=tid, content=_render_turn_for_narrator(t)[:600]))
-            if pinned - have:
-                memory.cascade_trace["narrator_pinned_turn_ids"] = sorted(pinned - have)
-
             out, spent = _enforce_budget(out, budget)
             memory.cascade_trace["narrator_kept_turn_ids"] = sorted(
                 t.turn_id for t in out.turns)

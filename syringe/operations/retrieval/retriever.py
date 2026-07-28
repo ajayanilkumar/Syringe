@@ -76,39 +76,17 @@ class Retriever:
         log_step("cluster_router", cluster_ids=route.cluster_ids,
                  resolved_query=resolved_query, reasoning=route.reasoning)
         if not route.cluster_ids:
-            # The router declined every cluster. This is a RECALL HOLE: at higher
-            # accumulation N the router sometimes rejects the correct (on-topic)
-            # cluster because its lossy summary doesn't state the queried fact. Rather
-            # than inject nothing, fall back to the embedding-nearest cluster(s) and
-            # let the turn_selector do its job — the answer lives in the turns, not
-            # the summary. Favors recall over the token-savings of bailing out.
-            fb_clusters = self._nearest_clusters(q_emb, syringe,
-                                                 k=syringe.config.cluster_router_fallback_k)
-            if fb_clusters:
-                route.cluster_ids = fb_clusters
-                mem.route_trace.routed_clusters = list(fb_clusters)
-                mem.route_trace.routed_via = "embedding_fallback"
-                # Recompute the topical anchors against the clusters we actually
-                # ended up routing to. They were derived above from the router's
-                # (empty) choice, so without this they stay [] for every draw that
-                # lands here -- and this fallback is the COMMON path once the
-                # session is large enough that lossy cluster summaries stop
-                # stating the queried fact.
-                mem.route_trace.cluster_entities = self._cluster_entities(
-                    fb_clusters, syringe,
-                    exclude=f"{resolved_query} {' '.join(getattr(route, 'query_entities', []))}")
-                log_step("cluster_router_fallback", cluster_ids=fb_clusters,
-                         reasoning="router returned []; embedding-nearest backstop")
-            else:
-                # Truly no clusters to fall back to — keep recent + completeness.
-                if recent_ids:
-                    self._add_turns(mem, recent_ids, syringe, kind="recent",
-                                    reasoning="recent context; no matching cluster")
-                self._run_completeness(mem, query, syringe)
-                mem.used_memory = not mem.is_empty()
-                log_step("draw_exit", via="no_cluster",
-                         injected_turns=len(mem.items), recent_ids=recent_ids)
-                return mem
+            # The router declined every cluster. That is now a FINAL answer:
+            # routing is an LLM decision and an embedding-nearest backstop would
+            # silently overrule it. Keep the recent window and exit.
+            if recent_ids:
+                self._add_turns(mem, recent_ids, syringe, kind="recent",
+                                reasoning="recent context; router selected no cluster")
+            self._run_completeness(mem, query, syringe)
+            mem.used_memory = not mem.is_empty()
+            log_step("draw_exit", via="no_cluster",
+                     injected_turns=len(mem.items), recent_ids=recent_ids)
+            return mem
 
         # --- Layer 2: turn selector ---
         turn_dec = run_turn_selector(query, q_emb, route.cluster_ids, syringe,
@@ -310,17 +288,6 @@ class Retriever:
             if lex:
                 overlap = len(query_entities & lex) / len(query_entities)
         return w * cos + (1.0 - w) * overlap
-
-    def _nearest_clusters(self, q_emb, syringe, k: int) -> List[str]:
-        """Embedding-nearest cluster ids (cosine to centroid), recall backstop for
-        when the LLM router returns []. Reuses the write-path shortlist util."""
-        from .shortlist import shortlist
-        clusters = list(syringe.clusters.values())
-        if not clusters:
-            return []
-        ranked = shortlist(clusters, max(1, k), query_embedding=q_emb,
-                           candidate_embeddings=[c.centroid for c in clusters])
-        return [c.cluster_id for c in ranked]
 
     def _enrich_query(self, query: str, recent_ids, syringe) -> str:
         """Win 2: query enrichment layer. Returns the current query prefixed with the

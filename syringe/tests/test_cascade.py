@@ -219,23 +219,26 @@ def test_cluster_router_fallback_injects_when_llm_rejects_all_clusters():
     assert dose.to_string() != ""
 
 
-def test_multicluster_backstop_reaches_sibling_cluster_evidence():
-    """N3 collapse: one thread scatters across clusters, the router picks one, and the
-    evidence in a SIBLING cluster is unreachable. The multi-cluster backstop (union the
-    embedding-nearest top-N clusters) must make sibling-cluster turns reachable even
-    when the LLM router returns nothing."""
-    from syringe.schemas import ClusterRouteDecision, RecencyDecision
+def test_router_returning_nothing_is_final_no_embedding_backstop():
+    """Routing is an LLM decision. When the router declines every cluster the
+    cascade must NOT reach for an embedding-nearest backstop -- that silently
+    overruled the only stage authorised to route. The draw falls back to the
+    recent window (here disabled) and injects no retrieved turns."""
+    from syringe.schemas import ClusterRouteDecision
     from syringe.llm import StubRetrievalLLM
 
     class _RouterPicksNothing(StubRetrievalLLM):
         def generate_structured(self, prompt, schema, max_tokens=1024):
-            if schema is ClusterRouteDecision:
-                return ClusterRouteDecision(cluster_ids=[], reasoning="picks nothing")
+            # The v4 read-path router asks for _RouteDecision, NOT the legacy
+            # ClusterRouteDecision -- stubbing the latter never fires and the
+            # base stub then routes to every cluster.
+            if schema.__name__ in ("_RouteDecision", "ClusterRouteDecision"):
+                return schema(resolved_query=prompt[:0], query_entities=[],
+                              cluster_ids=[], reasoning="picks nothing")
             return super().generate_structured(prompt, schema, max_tokens)
 
     s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
-                SyringeConfig(generate_summaries=False, router_top_n_clusters=2,
-                              adjacency_expand_k=1, query_enrich_recent_k=0,
+                SyringeConfig(generate_summaries=False, query_enrich_recent_k=0,
                               always_include_recent_k=0),
                 retrieval_llm=_RouterPicksNothing())
     for i in range(8):
@@ -243,10 +246,9 @@ def test_multicluster_backstop_reaches_sibling_cluster_evidence():
     for i in range(8):
         s.inject(user_query=f"different beta subject matter {i}", agent_response="")
     dose = s.draw("tell me about topic alpha discussion point 1")
-    # sibling-cluster evidence (an alpha turn) is reachable despite router=[]
-    assert dose.metadata["used_memory"] is True
-    refs = set(dose.referenced_turn_ids)
-    assert refs & set(range(8)), f"alpha turns 0-7 should be reachable; got {refs}"
+    assert not dose.referenced_turn_ids, (
+        f"router declined every cluster, so nothing should be retrieved; "
+        f"got {dose.referenced_turn_ids}")
 
 
 def test_adjacency_expansion_pulls_neighbors():
@@ -255,6 +257,8 @@ def test_adjacency_expansion_pulls_neighbors():
     from syringe.llm import StubRetrievalLLM
 
     class _SelectTurn5(StubRetrievalLLM):
+        # Router is left to the stub's default (routes to every cluster) so this
+        # test measures adjacency expansion, not the routing path.
         def generate_structured(self, prompt, schema, max_tokens=1024):
             if schema is TurnSelectionDecision:
                 return TurnSelectionDecision(
@@ -263,7 +267,7 @@ def test_adjacency_expansion_pulls_neighbors():
 
     s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
                 SyringeConfig(generate_summaries=False, adjacency_expand_k=1,
-                              router_top_n_clusters=1, query_enrich_recent_k=0,
+                              query_enrich_recent_k=0,
                               always_include_recent_k=0),
                 retrieval_llm=_SelectTurn5())
     for i in range(10):
@@ -364,9 +368,10 @@ def test_link_traversal_reaches_sibling_cluster_evidence():
     from syringe.schemas import ClusterRouteDecision, TurnSelectionDecision, TurnSelection
 
     class _Ctl(StubRetrievalLLM):
+        # Router left at the stub default (all clusters): this test is about
+        # link traversal reaching a SIBLING cluster's turn, and it used to get
+        # its clusters from the embedding backstop, which no longer exists.
         def generate_structured(self, prompt, schema, max_tokens=1024):
-            if schema is ClusterRouteDecision:
-                return ClusterRouteDecision(cluster_ids=[], reasoning="x")
             if schema is TurnSelectionDecision:
                 return TurnSelectionDecision(
                     selections=[TurnSelection(turn_id=0, reasoning="seed")])
@@ -376,7 +381,7 @@ def test_link_traversal_reaches_sibling_cluster_evidence():
                 SyringeConfig(generate_summaries=False, reference_link_threshold=0.1,
                               reference_link_m=2, link_traversal_hops=1,
                               adjacency_expand_k=0, always_include_recent_k=0,
-                              query_enrich_recent_k=0, router_top_n_clusters=1),
+                              query_enrich_recent_k=0),
                 retrieval_llm=_Ctl())
     for t in ["Caroline LGBTQ support group", "Melanie painting", "Bob fishing",
               "Caroline LGBTQ support group meeting"]:

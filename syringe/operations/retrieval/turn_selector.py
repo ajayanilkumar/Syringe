@@ -123,63 +123,6 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
             for t in ranked[:k]
         ]
 
-    # --- selection floor --------------------------------------------------------
-    # Top up a thin selection from cosine rank. Applied BEFORE the similarity
-    # floor so the floor still gets to reject anything genuinely off-topic.
-    min_k = int(getattr(cfg, "turn_select_min_k", 0))
-    pool_min = int(getattr(cfg, "turn_select_min_k_pool", 4))
-    if min_k > 1 and len(cands) >= pool_min and 0 < len(decision.selections) < min_k:
-        from ...schemas import TurnSelection
-        chosen = {s.turn_id for s in decision.selections}
-
-        def _q(t):
-            emb = (t.enriched_key_embedding if t.enriched_key_embedding is not None
-                   else t.user_query_embedding)
-            if emb is None or query_embedding is None:
-                return -1.0
-            return float(cosine_similarity(query_embedding, emb))
-
-        extra = sorted((t for t in cands if t.turn_id not in chosen),
-                       key=_q, reverse=True)[:min_k - len(decision.selections)]
-        decision.selections += [
-            TurnSelection(turn_id=t.turn_id,
-                          reasoning="selection floor: cosine-nearest top-up")
-            for t in extra]
-        tr["selection_floor_added"] = [t.turn_id for t in extra]
-
-    # --- similarity floor -------------------------------------------------------
-    # Drop selections whose RAW COSINE to the query is below
-    # turn_select_min_similarity. The LLM has already judged relevance and is not
-    # second-guessed on ranking; this only removes turns that are not about the
-    # query at all, and the narrator prunes further downstream.
-    #
-    # The floor is on raw cosine, NOT on _v4_turn_score. That score folds cosine
-    # into [0,1] (0.8*((cos+1)/2) + 0.2*lexical), so an ORTHOGONAL turn already
-    # scores 0.400 -- a "0.3 threshold" applied there would admit everything
-    # except negatively-correlated turns. Raw cosine keeps the number meaning
-    # what it says.
-    min_sim = float(getattr(cfg, "turn_select_min_similarity", 0.3))
-    if min_sim > 0 and decision.selections:
-        by_id_s = {t.turn_id: t for t in cands}
-
-        def _cos(sel):
-            t = by_id_s.get(sel.turn_id)
-            if t is None:
-                return -1.0
-            emb = (t.enriched_key_embedding if t.enriched_key_embedding is not None
-                   else t.user_query_embedding)
-            if emb is None or query_embedding is None:
-                return 1.0                      # cannot judge -> do not drop
-            return float(cosine_similarity(query_embedding, emb))
-
-        scored_sim = [(_cos(s), s) for s in decision.selections]
-        kept_sim = [s for c, s in scored_sim if c >= min_sim]
-        # Never return empty: the router and the selector both judged this thread
-        # relevant, so the closest turn beats nothing.
-        decision.selections = kept_sim or [max(scored_sim, key=lambda p: p[0])[1]]
-        tr["floor_dropped_turn_ids"] = sorted(
-            {s.turn_id for _, s in scored_sim} - {s.turn_id for s in decision.selections})
-
     # --- optional hard cap (OFF by default) --------------------------------------
     # A fixed top-k assumes the ranking is informative. On a query with no
     # discriminating content ("run that earlier Owners query again") several turns

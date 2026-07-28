@@ -85,16 +85,7 @@ class SyringeConfig:
     # Both backstops fired ZERO times across 3,349 recorded draws -- the router
     # and selector never returned empty in practice. Kept at 0 so a dead path
     # cannot silently widen the dose; >0 restores (ablation).
-    turn_selector_fallback_k: int = 0  # selector returned [] -> inject top-k similar turns
-    cluster_router_fallback_k: int = 2  # router returned [] -> embedding-nearest k clusters
-                                        # (kept: this is the ONLY path that saves a draw
-                                        #  from injecting nothing at all)
-    # Marks the embedding-nearest N clusters in the router prompt as
-    # "[~similar to the query]". Previously declared but NEVER READ -- its stated
-    # intent was to force-union those clusters into the route, which is the
-    # recall-widening pattern this design removed. It is now a HINT the router
-    # weighs; nothing is added to the route without the LLM choosing it. 0 = off.
-    router_top_n_clusters: int = 2
+    turn_selector_fallback_k: int = 0
     adjacency_expand_k: int = 0         # OFF: turn ids are GLOBAL order, so under
                                         # interleaving the 'neighbours' are other
                                         # conversations. >0 restores (ablation).
@@ -152,35 +143,7 @@ class SyringeConfig:
     # a draw that silently concatenated while claiming to be narrated is the
     # failure worth preventing.
     narrator_strict: bool = False
-    # Last-k turns appended ON TOP of the narrated dose, verbatim. Conversational
-    # continuity, not retrieved evidence: the narrator never sees or rewrites them.
-    narrator_recent_k: int = 3
 
-    # --- Selection strictness (Tier 2) --------------------------------------------
-    # After the selector answers, cap at turn_select_top_k. Meaningful only because the
-    # score is now a bounded blend comparable across turns and draws.
-    # A query depends on one or two turns in practice; the selector is told to be
-    # strict but it is also the ONLY stage that judges relevance, so the cap is
-    # enforced rather than trusted. 0 disables the gate (ablation arm).
-    # Similarity floor on RAW COSINE to the query. The LLM selector has already
-    # judged relevance; this only removes turns that are not about the query at
-    # all, and the narrator prunes further downstream.
-    #
-    # On raw cosine because _v4_turn_score folds cosine to [0,1] -- an orthogonal
-    # turn scores 0.400 there, so a "0.3 threshold" on the blended score would be
-    # a no-op.
-    turn_select_min_similarity: float = 0.3
-    # Hard cap, OFF by default. On queries with no discriminating content ("run
-    # that earlier Owners query again") several turns score alike, so a cap of 3
-    # is a coin flip: measured 0/4 source-turn recall vs 2/4 uncapped. >0 restores
-    # the cap (ablation arm).
-    # Floor on selections when the candidate pool is large enough that a single
-    # pick is a coin flip. Measured on the CoSQL holdout the selector returned
-    # exactly ONE turn on every callback draw (pool of 7-9), and the gold was in
-    # the shortlist but unpicked half the time. Filled from cosine rank, so this
-    # costs no LLM call and ~80 tokens against a 3000-token budget.
-    turn_select_min_k: int = 2
-    turn_select_min_k_pool: int = 4     # only applies when >= this many candidates
     turn_select_top_k: int = 0
 
     # Keywords pooled from every member turn's entities+keyphrases and shown to

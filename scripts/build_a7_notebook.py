@@ -20,7 +20,6 @@ because the four stages have opposite fixes:
 | `routing` | gold turn's cluster was never routed to | cluster summaries / router prompt |
 | `shortlist` | cluster routed, hybrid shortlist dropped it | embeddings, BM25 weight, `turn_shortlist_cap` |
 | `selector` | shortlisted, the LLM didn't pick it | selector prompt |
-| `floor` | selected, cut by `turn_select_min_similarity` | lower the floor |
 | `narrator` | survived selection, narrator omitted it | narrator prompt / budget |
 | `hit` | in the dose | — |
 
@@ -69,7 +68,7 @@ print("LLM stages:", {k: getattr(cfg, k) for k in
       ["generate_summaries","llm_cluster_assignment","extract_facts_llm",
        "use_fact_links","use_narrator","completeness_check"]})
 print("narrowing:", {k: getattr(cfg, k) for k in
-      ["route_max_clusters","turn_select_min_similarity","turn_select_top_k",
+      ["route_max_clusters","turn_select_top_k",
        "adjacency_expand_k","link_traversal_hops"]})
 assert ok, "preflight failed - fix the MISSING rows above before ingesting"
 RUN_T0 = time.time()      # everything recorded after this belongs to THIS re-ingest

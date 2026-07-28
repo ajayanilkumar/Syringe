@@ -358,32 +358,10 @@ class Syringe:
             txt = "\n\n".join(blocks)
             dose.add_section("referenced_artifacts", txt, count_tokens(txt))
 
-        # Recent-k appended ON TOP, untouched. These are previously-injected
-        # turns kept for conversational continuity, not retrieved evidence — the
-        # narrator neither sees nor rewrites them, so "what was just said" is
-        # always verbatim regardless of how the narration turned out.
-        # always_include_recent_k == 0 means the caller wants NO recent-turn
-        # context at all (a harness already showing the window verbatim, or a
-        # test isolating retrieval). It is the off-switch for both paths --
-        # otherwise narrator_recent_k silently re-adds turns the caller
-        # explicitly disabled.
-        recent_k = (0 if int(getattr(self.config, "always_include_recent_k", 4)) == 0
-                    else int(getattr(self.config, "narrator_recent_k", 3)))
-        if recent_k > 0 and self.turns:
-            shown = set(dose.referenced_turn_ids)
-            rl = []
-            for tid in sorted(self.turns)[-recent_k:]:
-                if tid in shown:
-                    continue
-                t = self.turns[tid]
-                d = getattr(t, "event_date", None)
-                head = f"[{d}] Turn {tid}: " if d else f"Turn {tid}: "
-                rl.append(head + (t.user_query or "").strip())
-                dose.referenced_turn_ids.append(tid)
-            if rl:
-                txt = "\n\n".join(rl)
-                dose.add_section("recent_context", txt, count_tokens(txt))
-
+        # NOTHING is appended after narration. The narrator sees the recent
+        # turns (the cascade puts them in memory like any other evidence) and
+        # decides whether they earn a place, exactly as it decides for retrieved
+        # turns. It is the last stage and it has the final say on the dose.
         dose.metadata["narrated"] = True
         return dose
 
