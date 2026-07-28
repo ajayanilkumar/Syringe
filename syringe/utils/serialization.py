@@ -59,6 +59,12 @@ def serialize_state(sg, drop_raw: bool = False) -> Dict[str, Any]:
             "keyphrases": t.keyphrases,
             "resources": t.resources,
             "user_query_embedding": _emb(t.user_query_embedding),
+            # The enriched key (turn + entities + keyphrases + facts) is the
+            # PRIMARY vector the turn selector matches against; user_query_embedding
+            # is only its fallback. Omitting it made a reloaded graph silently
+            # retrieve on the weaker signal.
+            "enriched_key_embedding": _emb(t.enriched_key_embedding),
+            "event_date": t.event_date,
             "tool_calls": [vars(tc) for tc in t.tool_calls],
             "artifact_ids": t.artifact_ids,
             "agent_response": t.agent_response,
@@ -79,6 +85,7 @@ def serialize_state(sg, drop_raw: bool = False) -> Dict[str, Any]:
             "turn_ids": c.turn_ids,
             "centroid": _emb(c.centroid),
             "summary": c.summary,
+            "keywords": list(getattr(c, "keywords", []) or []),
             "key_artifact_ids": c.key_artifact_ids,
             "turn_count": c.turn_count,
             "importance_score": c.importance_score,
@@ -131,6 +138,8 @@ def deserialize_state(cls, state, protocol, embedding_model, config, llm):
             keyphrases=d.get("keyphrases", []),
             resources=d.get("resources", []),
             user_query_embedding=_arr(d.get("user_query_embedding")),
+            enriched_key_embedding=_arr(d.get("enriched_key_embedding")),
+            event_date=d.get("event_date"),
             tool_calls=[ToolCallRecord(**tc) for tc in d.get("tool_calls", [])],
             artifact_ids=d.get("artifact_ids", []),
             agent_response=d.get("agent_response", ""),
@@ -151,12 +160,19 @@ def deserialize_state(cls, state, protocol, embedding_model, config, llm):
             turn_ids=d.get("turn_ids", []),
             centroid=_arr(d.get("centroid")),
             summary=d.get("summary", ""),
+            keywords=d.get("keywords", []),
             key_artifact_ids=d.get("key_artifact_ids", []),
             turn_count=d.get("turn_count", 0),
             importance_score=d.get("importance_score", 1.0),
             last_updated=datetime.fromisoformat(d["last_updated"]),
         )
         sg.clusters[cid] = cluster
+
+    # Older states predate cluster keywords; recompute rather than route without
+    # them. Deterministic and free — entities/keyphrases are already on the turns.
+    for cluster in sg.clusters.values():
+        if not getattr(cluster, "keywords", None):
+            sg._refresh_cluster_keywords(cluster)
 
     for e in state.get("edges", []):
         sg.edges.append(Edge(
