@@ -116,8 +116,11 @@ class StubRetrievalLLM(LLMInterface):
         clusters_blob = parts[0].split("PREVIOUS")[0]  # only the cluster summaries
         # The turn is the text after the marker, up to the trailing Instructions block.
         tail = (parts[1] if len(parts) > 1 else "")
-        # strip the trailing Instructions block AND the CURRENT TURN RESOURCES line
+        # strip the trailing Instructions block AND the CURRENT TURN DATE /
+        # RESOURCES lines -- their boilerplate words would otherwise land in
+        # turn_words and skew the content-overlap assignment.
         turn_text = tail.split("Instructions:")[0]
+        turn_text = turn_text.split("CURRENT TURN DATE:")[0]
         turn_text = turn_text.split("CURRENT TURN RESOURCES:")[0].strip()
         # Entities are drawn from the WHOLE exchange, mirroring the real Stage A:
         # a response routinely introduces alternate names ("also called BE-B")

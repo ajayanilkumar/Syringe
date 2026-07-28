@@ -81,6 +81,7 @@ PREVIOUS {k} TURNS (most recent last; each tagged with the cluster it went to):
 
 CURRENT TURN:
 {turn}
+CURRENT TURN DATE: {event_date}
 CURRENT TURN RESOURCES: {resources}
 FULL EXCHANGE DETAIL (user + tools + response; may be empty):
 {exchange}
@@ -99,6 +100,13 @@ resource is the same thread; do not start a new cluster just because of the gap.
 pronouns, "the same thing", "that one", and elliptical references using the previous \
 turns. If the turn is already self-contained, return it largely unchanged. Never \
 invent facts not present in the turn or recent context.
+   RESOLVE RELATIVE TIME AGAINST CURRENT TURN DATE. When the turn says \
+"yesterday", "last year", "two weeks ago", "last Saturday", compute the absolute \
+date from CURRENT TURN DATE and write BOTH: "... yesterday (7 May 2023)". Keep the \
+original wording so nothing is lost, and add the absolute form beside it. A later \
+question asks "WHEN did X happen" and is answered from this text alone — the reader \
+does not have the turn date and cannot do the arithmetic. If CURRENT TURN DATE is \
+"(unknown)", leave relative expressions as they are.
 3. entities: list the salient named entities / key noun phrases from the WHOLE \
 exchange — the resolved turn AND the response/tool output above (people, orgs, \
 places, events, tables, tasks, products). Do NOT include greetings, filler, or \
@@ -114,7 +122,7 @@ was about. This feeds the thread-level summary, not the answer — the turn's ow
 text is kept verbatim elsewhere, so do NOT restate its content, list its results, \
 or reproduce values. PRESERVE time expressions exactly as stated — absolute dates \
 AND relative ones like 'yesterday' or 'two years ago'; never drop or generalize \
-them, since later answers resolve those against the turn's date. If the exchange \
+them, and apply the same absolute-date resolution as in step 2. If the exchange \
 detail is empty, summarize the current turn instead. Describe THIS exchange only — \
 never copy or restate the cluster summaries or previous turns shown above."""
 
@@ -233,7 +241,8 @@ def _render_recent(syringe: "Syringe", k: int) -> str:
 
 def stage_a(raw_text: str, syringe: "Syringe",
             resources: "Optional[List[str]]" = None,
-            exchange_body: "Optional[str]" = None) -> StageADecision:
+            exchange_body: "Optional[str]" = None,
+            event_date: "Optional[str]" = None) -> StageADecision:
     """One structured LLM call: assignment + ellipsis-resolution + NER + turn
     summary, all on the raw turn with global cluster visibility. Hallucination-
     guarded against unknown cluster ids (forces 'new').
@@ -253,6 +262,7 @@ def stage_a(raw_text: str, syringe: "Syringe",
         clusters=_render_clusters(syringe), k=k,
         recent=_render_recent(syringe, k), turn=raw_text,
         resources=res_str,
+        event_date=(event_date or "(unknown)"),
         exchange=(exchange_body or "(none)"),
     )
     # Stage A is reasoning-heavy ("prefer new when in doubt" discrimination) — the lite

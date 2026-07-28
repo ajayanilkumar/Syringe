@@ -706,8 +706,22 @@ class Syringe:
             if (agent_response or "").strip():
                 lines.append(f"Response: {agent_response.strip()[:300]}")
             exchange_body = "\n".join(lines)
+        # The turn's narrative date, read BEFORE Stage A so relative time
+        # expressions can be resolved to absolute dates at ingest. Measured on the
+        # LoCoMo holdout: "When did Caroline go to the support group?" retrieved
+        # the right turn ("...support group yesterday", dated 8 May) and still
+        # answered "Not specified" -- the answer needed 8 May minus one day, and
+        # the agent never does that arithmetic. Resolving it here fixes the whole
+        # temporal category without touching the agent.
+        _event_date = None
+        for _m in (messages or []):
+            _d = (getattr(_m, "metadata", None) or {}).get("event_date")
+            if _d:
+                _event_date = _d
+                break
         resolved_text, stage_a_entities, cluster_id, stage_a_summary = \
-            self._assign_cluster_v4(user_query, resources, exchange_body)
+            self._assign_cluster_v4(user_query, resources, exchange_body,
+                                    event_date=_event_date)
         query_embedding = self.embedding_model.embed(resolved_text)
 
         artifact_ids = self._store_artifacts(turn_id, tool_calls, tool_outputs)
@@ -1033,7 +1047,8 @@ class Syringe:
     # ------------------------------------------------------------------ #
 
     def _assign_cluster_v4(self, user_query: str, resources: "Optional[list]" = None,
-                           exchange_body: "Optional[str]" = None):
+                           exchange_body: "Optional[str]" = None,
+                           event_date: "Optional[str]" = None):
         """Clustering v4 write-path: Stage A (assign + resolve + NER + turn summary)
         in one LLM call.
 
@@ -1048,7 +1063,7 @@ class Syringe:
         if not self.config.use_clustering:
             from ..operations.retrieval.cluster_assign_v4 import stage_a
             dec = stage_a(user_query, self, resources=resources,
-                          exchange_body=exchange_body)
+                          exchange_body=exchange_body, event_date=event_date)
             if not self.clusters:
                 cid = self._create_new_cluster(user_query)
                 self.clusters[cid].label = "Session"
@@ -1060,7 +1075,7 @@ class Syringe:
         if self.config.llm_cluster_assignment:
             from ..operations.retrieval.cluster_assign_v4 import stage_a
             dec = stage_a(user_query, self, resources=resources,
-                          exchange_body=exchange_body)
+                          exchange_body=exchange_body, event_date=event_date)
             if dec.decision == "new":
                 cid = self._create_new_cluster(user_query)
             else:
