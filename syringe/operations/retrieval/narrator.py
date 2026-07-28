@@ -210,6 +210,26 @@ def run_narrator(query: str, memory, syringe: "Syringe",
             if not out.turns:
                 last_err = "narrator returned no usable turns"
                 continue
+            # Tier-2 selections are PINNED. Measured on the CoSQL holdout the
+            # narrator dropped the single selector-chosen turn and kept a recent
+            # turn instead ("MODEL LIST": selector [11] -> narrator kept [19],
+            # dropped [11,17,18,20]) -- throwing away the only real retrieval in
+            # favour of recency the dose appends anyway. The narrator decides
+            # HOW to present the dose and what to omit from the recent window;
+            # it does not get to overrule the retrieval cascade.
+            pinned = set(memory.cascade_trace.get("selected_turn_ids") or [])
+            have = {t.turn_id for t in out.turns}
+            for tid in sorted(pinned - have):
+                if tid not in valid_turn_ids:
+                    continue
+                t = syringe.turns.get(tid)
+                if t is None:
+                    continue
+                out.turns.append(NarratedTurn(
+                    turn_id=tid, content=_render_turn_for_narrator(t)[:600]))
+            if pinned - have:
+                memory.cascade_trace["narrator_pinned_turn_ids"] = sorted(pinned - have)
+
             out, spent = _enforce_budget(out, budget)
             memory.cascade_trace["narrator_kept_turn_ids"] = sorted(
                 t.turn_id for t in out.turns)

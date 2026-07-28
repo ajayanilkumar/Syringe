@@ -123,6 +123,30 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
             for t in ranked[:k]
         ]
 
+    # --- selection floor --------------------------------------------------------
+    # Top up a thin selection from cosine rank. Applied BEFORE the similarity
+    # floor so the floor still gets to reject anything genuinely off-topic.
+    min_k = int(getattr(cfg, "turn_select_min_k", 0))
+    pool_min = int(getattr(cfg, "turn_select_min_k_pool", 4))
+    if min_k > 1 and len(cands) >= pool_min and 0 < len(decision.selections) < min_k:
+        from ...schemas import TurnSelection
+        chosen = {s.turn_id for s in decision.selections}
+
+        def _q(t):
+            emb = (t.enriched_key_embedding if t.enriched_key_embedding is not None
+                   else t.user_query_embedding)
+            if emb is None or query_embedding is None:
+                return -1.0
+            return float(cosine_similarity(query_embedding, emb))
+
+        extra = sorted((t for t in cands if t.turn_id not in chosen),
+                       key=_q, reverse=True)[:min_k - len(decision.selections)]
+        decision.selections += [
+            TurnSelection(turn_id=t.turn_id,
+                          reasoning="selection floor: cosine-nearest top-up")
+            for t in extra]
+        tr["selection_floor_added"] = [t.turn_id for t in extra]
+
     # --- similarity floor -------------------------------------------------------
     # Drop selections whose RAW COSINE to the query is below
     # turn_select_min_similarity. The LLM has already judged relevance and is not

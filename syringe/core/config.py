@@ -174,6 +174,13 @@ class SyringeConfig:
     # that earlier Owners query again") several turns score alike, so a cap of 3
     # is a coin flip: measured 0/4 source-turn recall vs 2/4 uncapped. >0 restores
     # the cap (ablation arm).
+    # Floor on selections when the candidate pool is large enough that a single
+    # pick is a coin flip. Measured on the CoSQL holdout the selector returned
+    # exactly ONE turn on every callback draw (pool of 7-9), and the gold was in
+    # the shortlist but unpicked half the time. Filled from cosine rank, so this
+    # costs no LLM call and ~80 tokens against a 3000-token budget.
+    turn_select_min_k: int = 2
+    turn_select_min_k_pool: int = 4     # only applies when >= this many candidates
     turn_select_top_k: int = 0
 
     # Keywords pooled from every member turn's entities+keyphrases and shown to
