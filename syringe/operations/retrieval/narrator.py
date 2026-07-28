@@ -37,6 +37,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from ...schemas import NarratedDose, NarratedTurn
+from ...observability import safe_call
 from ...utils.tokens import count_tokens
 from ...utils.tracelog import log_step
 
@@ -93,9 +94,14 @@ For each, give its EXACT turn_id and one or two sentences of what it contributes
 Keep names, numbers, dates and quoted values EXACTLY as written. DEDUPLICATE: if \
 two turns say the same thing, emit ONE. Drop turns the query does not need — a \
 shorter, sharper context is better than a complete one.
-3. artifact_ids — EXACT ids of artifacts whose actual values the agent needs. \
-Omit near-duplicates: if two artifacts hold the same rows, include the better one \
-only. Include none if the answer does not depend on tool output.
+3. artifact_ids — EXACT ids of artifacts whose actual VALUES the agent needs. \
+Each is listed with what it costs to include; that cost comes out of the same \
+budget as your turns, so an artifact you include is evidence you cannot write. \
+Include one only when the answer depends on reading the actual output — not to \
+show your work, and not because a turn happens to have one. Omit near-\
+duplicates: if two hold the same rows, take the better one. Artifacts are \
+rendered VERBATIM from the store, so you never need to copy their contents into \
+a turn.
 4. omitted — one line on what you deliberately left out.
 
 Turns marked (recent) are simply the latest turns in the conversation, included \
@@ -122,15 +128,16 @@ def _render_turn_for_narrator(turn, max_chars: int = 400) -> str:
 
 
 def _collect(memory, syringe: "Syringe") -> Tuple[List, List]:
-    """(turn_items, artifact_ids) currently in the assembled memory."""
+    """(turn_items, artifact_ids) — EVERY artifact carried by a retrieved turn.
+
+    There is no upstream artifact filter any more: the fragmenter is deleted, so
+    the narrator sees every candidate and decides. Nothing reaches the dose that
+    it did not name.
+    """
     turn_items, artifact_ids = [], []
     for it in memory.items:
-        if it.kind == "artifact_fragment":
-            if it.source_artifact_id:
-                artifact_ids.append(it.source_artifact_id)
-        elif it.source_turn_id is not None:
+        if it.source_turn_id is not None:
             turn_items.append(it)
-    # turns may also carry artifacts that were never fragmented
     for it in turn_items:
         t = syringe.turns.get(it.source_turn_id)
         for aid in (getattr(t, "artifact_ids", None) or []):
@@ -177,14 +184,30 @@ def _validate(out: NarratedDose, valid_turn_ids: set, valid_artifact_ids: set
     return out, problems
 
 
-def _enforce_budget(out: NarratedDose, budget: int) -> Tuple[NarratedDose, int]:
-    """Trim narrated turns (most-useful-first order) until the written text fits.
+def _enforce_budget(out: NarratedDose, budget: int,
+                    art_cost: Optional[Dict[str, int]] = None) -> Tuple[NarratedDose, int]:
+    """Trim narrated turns (most-useful-first order) until the dose fits.
 
     The prompt states the budget, but a token limit expressed in a prompt is a
     request. Turns are ordered by usefulness, so truncation drops the least
-    useful — and the summary is never cut, since it is what orients the agent.
+    useful — and the summary is never cut, since it carries the answer.
+
+    Artifacts are charged FIRST, at their real rendered cost. They are added to
+    the dose after narration, so leaving them out of the accounting let a
+    4000-token contract ship 5500 tokens — and on a benchmark where every turn
+    carries a result table that is most of the dose arriving unbudgeted.
     """
+    art_cost = art_cost or {}
     spent = count_tokens(out.summary or "")
+    kept_arts, art_spend = [], 0
+    for aid in out.artifact_ids:
+        c = art_cost.get(aid, 0)
+        if spent + art_spend + c > budget and kept_arts:
+            break
+        kept_arts.append(aid)
+        art_spend += c
+    out.artifact_ids = kept_arts
+    spent += art_spend
     kept: List[NarratedTurn] = []
     for nt in out.turns:
         cost = count_tokens(nt.content) + 4          # id/formatting overhead
@@ -222,13 +245,24 @@ def run_narrator(query: str, memory, syringe: "Syringe",
         rendered_turns.append(
             f"[turn {it.source_turn_id}]{tag} {_render_turn_for_narrator(t)}")
 
-    rendered_arts, valid_artifact_ids = [], set()
+    # Each artifact is offered with the EXACT token cost of including it, since
+    # that is what it will cost in the dose -- rendered verbatim from the store,
+    # never paraphrased. Without the number "include one only if the answer
+    # depends on it" is a blind choice: a preview looks the same whether the
+    # artifact behind it is 40 tokens or 600.
+    rendered_arts, valid_artifact_ids, art_cost = [], set(), {}
     for aid in artifact_ids:
         a = syringe.artifacts.get(aid)
         if a is None:
             continue
         valid_artifact_ids.add(aid)
-        rendered_arts.append(f"[{aid}] {(a.compact_repr or '')[:200]}")
+        cost = count_tokens(safe_call(
+            syringe.protocol.render_artifact_for_context, a,
+            fallback=(a.compact_repr or ""), name="render_artifact_for_context"))
+        art_cost[aid] = cost
+        rendered_arts.append(
+            f"[{aid}] (from turn {a.turn_id}; ~{cost} tokens to include) "
+            f"{(a.compact_repr or '')[:200]}")
 
     prompt = _PROMPT.format(
         query=query,
@@ -251,7 +285,7 @@ def run_narrator(query: str, memory, syringe: "Syringe",
             if not out.turns:
                 last_err = "narrator returned no usable turns"
                 continue
-            out, spent = _enforce_budget(out, budget)
+            out, spent = _enforce_budget(out, budget, art_cost)
             memory.cascade_trace["narrator_kept_turn_ids"] = sorted(
                 t.turn_id for t in out.turns)
             memory.cascade_trace["narrator_dropped_turn_ids"] = sorted(

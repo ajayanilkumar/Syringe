@@ -228,7 +228,6 @@ class SyringeConfig:
     # number of above-threshold candidates, which starved the turn-level cap).
     fact_link_m: int = 3
     retrieval_max_tokens: int = 1024   # max output tokens per cascade LLM decision
-    fragment_max_tokens: int = 600     # cap per rendered artifact fragment
     llm_cluster_assignment: bool = True  # write-path: v4 Stage A LLM assignment (else cosine fallback)
     # OFF: an add-only recall pass that self-skips once the dose exceeds 15% of
     # budget -- so on exactly the bloated doses where a miss matters, the stage

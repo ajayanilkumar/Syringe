@@ -3,7 +3,6 @@
     Layer 0 recency gate -> (early exit)
     Layer 1 cluster router -> (early exit if no clusters)
     Layer 2 turn selector
-    Layer 3 artifact fragmenter
     -> compound into Memory (items + per-layer reasoning trace)
 
 Early exits keep cost proportional to what's actually referenced and let a
@@ -17,7 +16,6 @@ from ...schemas import Memory, MemoryItem, RouteTrace, ScoredTurn
 from ...utils.similarity import cosine_similarity
 from ...utils.tracelog import log_step
 from .cluster_assign_v4 import run_v4_router
-from .fragmenter import run_fragmenter
 from .turn_selector import run_turn_selector
 
 if TYPE_CHECKING:
@@ -189,10 +187,6 @@ class Retriever:
                 reasoning=reason_by_turn.get(tid, ""),
             ))
 
-        # --- Layer 3: artifact fragmenter ---
-        # Only pull artifacts for turns that actually render, so a trimmed turn
-        # doesn't leave its tool output behind.
-        self._maybe_fragments(mem, query, render_ids, syringe)
 
         log_step("turn_selector", selected_ids=selected_ids,
                  n_selected=len(turn_dec.selections))
@@ -209,8 +203,9 @@ class Retriever:
     # -- helpers --
 
     def _run_completeness(self, mem: Memory, query: str, syringe) -> None:
-        """Recall-safety pass: back-fill any turns the cascade under-selected, then
-        pull fragments for the newly added turns. Shared by every memory-injecting
+        """Recall-safety pass: back-fill any turns the cascade under-selected.
+        Their artifacts ride along automatically — the narrator collects every
+        artifact carried by a retrieved turn. Shared by every memory-injecting
         exit (the two early-exits and the deep Layer-2 path) so recall safety is
         uniform — not only on the deepest path. No-op when disabled or empty.
 
@@ -230,12 +225,7 @@ class Retriever:
                     f"{ratio:.0%} of budget {syringe.config.context_budget}")
                 return
         from .completeness import run_completeness_check
-        before = {it.source_turn_id for it in mem.items}
         run_completeness_check(query, mem, syringe)
-        new_ids = [it.source_turn_id for it in mem.items
-                   if it.source_turn_id not in before and it.source_turn_id is not None]
-        if new_ids:
-            self._maybe_fragments(mem, query, new_ids, syringe)
 
     @staticmethod
     def _v4_turn_score(turn, q_emb, turn_emb, query_entities, syringe) -> float:
@@ -308,17 +298,6 @@ class Retriever:
                     kind=kind, source_turn_id=tid,
                     content=self._turn_text(turn, syringe.config), reasoning=reasoning))
 
-    def _maybe_fragments(self, mem: Memory, query, turn_ids, syringe):
-        frag_dec = run_fragmenter(query, turn_ids, syringe)
-        if frag_dec.fragments:
-            mem.cascade_trace["fragmenter"] = "; ".join(
-                f"{f.artifact_id}: {f.reasoning}" for f in frag_dec.fragments)
-        for f in frag_dec.fragments:
-            if f.rendered_fragment:
-                mem.items.append(MemoryItem(
-                    kind="artifact_fragment", source_artifact_id=f.artifact_id,
-                    source_turn_id=syringe.artifacts[f.artifact_id].turn_id,
-                    content=f.rendered_fragment, reasoning=f.reasoning))
 
     @staticmethod
     def _cluster_entities(cluster_ids, syringe, exclude: str = "") -> List[str]:

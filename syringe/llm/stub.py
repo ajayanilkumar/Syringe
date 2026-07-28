@@ -9,7 +9,6 @@ be unit-tested without a real model:
   "sufficient_in_recent" (forces the full cascade) unless configured.
 - cluster router: selects ALL shown clusters (recall-maximal, deterministic).
 - turn selector: selects ALL shown turns.
-- fragmenter: includes every artifact, whole (no fragment_spec).
 
 This is a TEST DOUBLE, not a production path. Real runs use Gemini.
 """
@@ -22,8 +21,6 @@ from pydantic import BaseModel
 
 from .base import LLMInterface
 from ..schemas import (
-    ArtifactFragment,
-    ArtifactFragmentDecision,
     ClusterAssignmentDecision,
     ClusterRouteDecision,
     RecencyDecision,
@@ -60,12 +57,6 @@ class StubRetrievalLLM(LLMInterface):
             ids = [int(x) for x in _TURN_ID.findall(prompt)]
             return TurnSelectionDecision(  # type: ignore[return-value]
                 selections=[TurnSelection(turn_id=i, reasoning="stub") for i in ids])
-        if schema is ArtifactFragmentDecision:
-            ids = _ART_ID.findall(prompt)
-            return ArtifactFragmentDecision(  # type: ignore[return-value]
-                fragments=[ArtifactFragment(artifact_id=a, include=True,
-                                            fragment_spec=None, reasoning="stub")
-                           for a in ids])
         if schema is ClusterAssignmentDecision:
             return self._assign_cluster_stub(prompt)
         if schema.__name__ == "StageADecision":

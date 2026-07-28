@@ -75,9 +75,9 @@ class NarratedTurn(BaseModel):
 class NarratedDose(BaseModel):
     """The assembled context, composed by one LLM call against a token contract.
 
-    Replaces three mechanisms: the artifact fragmenter (which decided inclusion
-    per artifact in isolation), the completeness back-fill (add-only, and it
-    self-disabled on large doses), and the fixed ``budget_allocation`` split
+    Replaced three mechanisms, all now deleted: the artifact fragmenter (which
+    decided inclusion per artifact in isolation), the completeness back-fill
+    (add-only, and it self-disabled on large doses), and the fixed allocation split
     across dose sections. One writer that can see all the evidence at once can
     drop a duplicate, spend its budget where the answer actually is, and say
     what it left out.
@@ -109,35 +109,6 @@ class NarratedDose(BaseModel):
 
 
 
-class ArtifactFragment(BaseModel):
-    """Layer 3 — one artifact's fragment decision (recall-first)."""
-
-    artifact_id: str
-    include: bool = Field(..., description="Whether this artifact is needed at all. "
-                          "When unsure, INCLUDE it — the agent depends on recall.")
-    form: str = Field(
-        default="full",
-        description="What FORM of the artifact the query needs: "
-                    "'full' (the whole artifact — safest default when unsure), "
-                    "'query' (just the producing code/SQL, to modify/reference), "
-                    "'result' (just the output data/rows, to recall an answer), "
-                    "'both' (code + result), or "
-                    "'slice' (a specific sub-part named in fragment_spec). "
-                    "Prefer a richer form when uncertain.")
-    fragment_spec: Optional[str] = Field(
-        None, description="Only for form='slice': a protocol-executable spec for "
-                          "the sub-part, e.g. 'rows 0-4', 'columns region,revenue', "
-                          "'function parse_config', 'fields id,status'.")
-    reasoning: str = Field(..., description="Why include (or exclude) and why this form.")
-    # Filled by the protocol after rendering (NOT produced by the LLM). Excluded
-    # from the response schema so JSON-mode output stays clean.
-    rendered_fragment: Optional[str] = Field(default=None, exclude=True)
-
-
-class ArtifactFragmentDecision(BaseModel):
-    """Layer 3 — artifact fragmenter. Decides which artifacts/fragments to inject."""
-
-    fragments: List[ArtifactFragment] = Field(default_factory=list)
 
 
 class ClusterAssignmentDecision(BaseModel):
