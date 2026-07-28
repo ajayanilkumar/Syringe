@@ -41,7 +41,7 @@ def main():
                          "assembled dose is under this fraction of --budget. "
                          "CoSQL turns are short (SQL + short rows), so the "
                          "default 0.5 almost always evaluates true and the "
-                         "back-fill pass re-adds turns the precision reranker "
+                         "back-fill pass re-adds turns the narrator "
                          "just trimmed, defeating it on every draw. 0.15 "
                          "only fires when the dose is genuinely thin.")
     ap.add_argument("--model", default=None,
@@ -75,12 +75,6 @@ def main():
     else:
         embed = GeminiEmbeddingModel()
     from syringe.core.config import apply_env_ablation
-    # rerank defaults OFF (deterministic budget-trim, matching every other
-    # benchmark's runner) so the T5 SYRINGE_ABLATION='{"rerank": true}' row
-    # is a real comparison against this baseline, not a no-op — it used to
-    # hardcode rerank=True here, which silently made that ablation row
-    # identical to the un-ablated syringe condition (see AAAI_EXECUTION_
-    # SCOPE.md's rerank-ablation-audit note).
     cfg = apply_env_ablation(
         SyringeConfig(context_budget=args.budget, generate_summaries=True,
                       cluster_threshold=0.5,

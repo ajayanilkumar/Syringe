@@ -22,20 +22,12 @@ class ContextAssembler:
         budget = self.config.context_budget
         dose = Dose()
 
-        # Ablation: w/o budget allocation -> split the budget uniformly across
-        # the (possibly reduced) set of active sections.
+        # The narrator owns budget allocation on the default path; this
+        # deterministic even split is what the use_narrator=False arm gets.
         use_artifacts = self.config.use_artifacts
-        if self.config.use_budget_allocation:
-            alloc = self.config.budget_allocation
-            cluster_budget = int(budget * alloc.get("cluster_summaries", 0.15))
-            recent_budget = int(budget * alloc.get("recent_context", 0.15))
-            ref_turn_budget = int(budget * alloc.get("referenced_turns", 0.35))
-            ref_artifact_budget = int(budget * alloc.get("referenced_artifacts", 0.25))
-        else:
-            n_sections = 4 if use_artifacts else 3
-            even = int(budget * 0.9 / n_sections)  # leave 10% overhead headroom
-            cluster_budget = recent_budget = ref_turn_budget = even
-            ref_artifact_budget = even
+        n_sections = 4 if use_artifacts else 3
+        even = int(budget * 0.9 / n_sections)   # leave 10% overhead headroom
+        cluster_budget = recent_budget = ref_turn_budget = ref_artifact_budget = even
 
         cluster_text = self._assemble_cluster_summaries(syringe, cluster_budget)
         dose.add_section("session_overview", cluster_text, count_tokens(cluster_text))

@@ -87,8 +87,6 @@ def run_fragmenter(query: str, turn_ids: List[int],
         # on any error, fall back to the whole artifact rather than dropping it).
         art = syringe.artifacts[frag.artifact_id]
         form = (frag.form or "full").lower()
-        if not cfg.enable_fragmenting:
-            form = "full"
         from ...observability import safe_call
         frag.rendered_fragment = safe_call(
             syringe.protocol.fragment, art, form=form,

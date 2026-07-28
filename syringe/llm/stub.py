@@ -104,15 +104,6 @@ class StubRetrievalLLM(LLMInterface):
             arts = re.findall(r"^\[(art_[^\]]+)\]", prompt, re.M)
             return schema(summary="stub narration", turns=turns,
                           artifact_ids=arts, omitted="stub")
-        if schema.__name__ == "RerankDecision":
-            # Phase-2 rerank stub: score every listed turn 1.0 (keep-all) so the
-            # default stub path is a no-op trim. Tests needing selective trimming
-            # supply their own scoring LLM. The reranker renders '[turn N]'.
-            from ..schemas import RerankedTurn
-            ids = [int(x) for x in re.findall(r"\[turn (\d+)\]", prompt)]
-            return schema(  # type: ignore[return-value]
-                ranked=[RerankedTurn(turn_id=i, relevance=1.0) for i in ids],
-                reasoning="stub: keep all")
         # default: empty instance
         from .base import _empty_instance
         return _empty_instance(schema)
@@ -128,6 +119,15 @@ class StubRetrievalLLM(LLMInterface):
         # strip the trailing Instructions block AND the CURRENT TURN RESOURCES line
         turn_text = tail.split("Instructions:")[0]
         turn_text = turn_text.split("CURRENT TURN RESOURCES:")[0].strip()
+        # Entities are drawn from the WHOLE exchange, mirroring the real Stage A:
+        # a response routinely introduces alternate names ("also called BE-B")
+        # that a later query will be phrased in, and reading the user side alone
+        # drops them. Assignment still keys off the turn text only.
+        exch = ""
+        if "FULL EXCHANGE DETAIL" in tail:
+            exch = tail.split("FULL EXCHANGE DETAIL", 1)[1]
+            exch = exch.split("Instructions:")[0]
+            exch = exch.split(":", 1)[-1].strip()
 
         def content_words(text):
             return {w for w in re.findall(r"[a-z]{3,}", text.lower())
@@ -144,7 +144,8 @@ class StubRetrievalLLM(LLMInterface):
                 best_overlap, best_id = overlap, m.group(1)
         decision = best_id if (best_id and best_overlap >= 1) else "new"
         return schema(decision=decision, reasoning="stub",
-                      resolved_text=turn_text, entities=sorted(turn_words))
+                      resolved_text=turn_text,
+                      entities=sorted(turn_words | content_words(exch)))
 
     def _assign_cluster_stub(self, prompt: str) -> ClusterAssignmentDecision:
         """Deterministic proxy: join the candidate cluster sharing the most

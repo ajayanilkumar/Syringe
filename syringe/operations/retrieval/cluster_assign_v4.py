@@ -99,9 +99,16 @@ resource is the same thread; do not start a new cluster just because of the gap.
 pronouns, "the same thing", "that one", and elliptical references using the previous \
 turns. If the turn is already self-contained, return it largely unchanged. Never \
 invent facts not present in the turn or recent context.
-3. entities: list the salient named entities / key noun phrases in resolved_text \
-(people, orgs, places, events, tables, tasks, products). Do NOT include greetings, \
-filler, or pronouns.
+3. entities: list the salient named entities / key noun phrases from the WHOLE \
+exchange — the resolved turn AND the response/tool output above (people, orgs, \
+places, events, tables, tasks, products). Do NOT include greetings, filler, or \
+pronouns.
+   INCLUDE ALTERNATE NAMES. When something is introduced with other names, \
+abbreviations, codes, or a parent entity — "Explorer 22 (known as S-66B; also \
+called BE-B or Beacon Explorer-B)", "the First Bulgarian Empire" — list EACH of \
+those forms as its own entity. A later question will name the thing one way while \
+the source that answers it uses another, and only the forms listed here can bridge \
+that gap.
 4. summary: ONE short sentence (two only if unavoidable) saying what this exchange \
 was about. This feeds the thread-level summary, not the answer — the turn's own \
 text is kept verbatim elsewhere, so do NOT restate its content, list its results, \

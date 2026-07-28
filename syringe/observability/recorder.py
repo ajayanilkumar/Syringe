@@ -210,7 +210,6 @@ class Recorder:
         self.session_id = graph.session_id
         meta = {
             "context_budget": getattr(graph.config, "context_budget", None),
-            "rerank": getattr(graph.config, "rerank", None),
             "summary_llm": getattr(getattr(graph, "summary_llm", None), "model", None),
             "reasoning_llm": getattr(getattr(graph, "reasoning_llm", None), "model", None),
             "embedding_model": type(getattr(graph, "embedding_model", None)).__name__,

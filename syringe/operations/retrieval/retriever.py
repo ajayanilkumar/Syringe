@@ -198,12 +198,7 @@ class Retriever:
             for tid in selected_ids
         ]
 
-        # --- Phase 2: precision rerank (recall-then-rerank; opt-in) ---
-        # selected_ids is the RECALL set. When enabled, an LLM scores each by
-        # direct relevance and we render only the turns clearing the threshold —
-        # recent-k stay exempt (they anchor the live thread). The recall set above
-        # is untouched, so recall@k is measured on Phase 1.
-        render_ids = self._apply_rerank(selected_ids, set(recent_ids), query, syringe, mem)
+        render_ids = selected_ids
 
         for tid in render_ids:
             turn = syringe.turns.get(tid)
@@ -216,8 +211,8 @@ class Retriever:
             ))
 
         # --- Layer 3: artifact fragmenter ---
-        # Follow the rerank decision: only pull artifacts for turns that actually
-        # render, so a trimmed turn doesn't leave its tool output behind.
+        # Only pull artifacts for turns that actually render, so a trimmed turn
+        # doesn't leave its tool output behind.
         self._maybe_fragments(mem, query, render_ids, syringe)
 
         log_step("turn_selector", selected_ids=selected_ids,
@@ -233,50 +228,6 @@ class Retriever:
         return mem
 
     # -- helpers --
-
-    def _apply_rerank(self, selected_ids, recent_set, query, syringe, mem):
-        """Phase-2 precision trim. Returns the subset of ``selected_ids`` to
-        RENDER, preserving order. No-op (returns all) unless config.rerank is on.
-
-        Keeps: recent-k turns (exempt) ∪ turns scoring >= rerank_min_score, with
-        a rerank_min_keep floor so a mis-scored draw never yields an empty Dose.
-        The reranker's failure fallback (empty scores) also keeps all — recall
-        stays the safe default."""
-        cfg = syringe.config
-        if not getattr(cfg, "rerank", False) or not selected_ids:
-            return selected_ids
-
-        exempt_recent = getattr(cfg, "rerank_exempt_recent", True)
-        # Only score the non-exempt candidates (recent-k always kept).
-        to_score = [t for t in selected_ids
-                    if not (exempt_recent and t in recent_set)]
-        if not to_score:
-            return selected_ids
-
-        from .reranker import rerank_turns
-        scores = rerank_turns(query, to_score, syringe)
-        if not scores:
-            return selected_ids  # rerank failed -> keep all (recall-first)
-
-        thr = getattr(cfg, "rerank_min_score", 0.3)
-        kept = [t for t in selected_ids
-                if (exempt_recent and t in recent_set) or scores.get(t, 1.0) >= thr]
-
-        # Safety floor: never drop below rerank_min_keep — if the threshold nuked
-        # everything, keep the highest-scored ones (selected_ids is already
-        # relevance-sorted, so the prefix is the best).
-        min_keep = max(1, getattr(cfg, "rerank_min_keep", 1))
-        if len(kept) < min_keep:
-            kept = selected_ids[:min_keep]
-
-        mem.cascade_trace["precision_rerank"] = (
-            f"kept {len(kept)}/{len(selected_ids)} turns "
-            f"(threshold {thr}, recent exempt={exempt_recent})")
-        log_step("precision_rerank", kept=kept, n_kept=len(kept),
-                 n_candidates=len(selected_ids), threshold=thr)
-        # Preserve original (relevance-sorted) order.
-        kept_set = set(kept)
-        return [t for t in selected_ids if t in kept_set]
 
     def _run_completeness(self, mem: Memory, query: str, syringe) -> None:
         """Recall-safety pass: back-fill any turns the cascade under-selected, then

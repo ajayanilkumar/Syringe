@@ -9,9 +9,9 @@ from syringe.core.config import apply_env_ablation
 
 def test_ablation_hook_applies_overrides(monkeypatch):
     monkeypatch.setenv("SYRINGE_ABLATION",
-                       json.dumps({"enforce_budget": False, "rerank": True}))
+                       json.dumps({"enforce_budget": False, "use_narrator": False}))
     cfg = apply_env_ablation(SyringeConfig())
-    assert cfg.enforce_budget is False and cfg.rerank is True
+    assert cfg.enforce_budget is False and cfg.use_narrator is False
 
 
 def test_ablation_hook_noop_when_unset(monkeypatch):

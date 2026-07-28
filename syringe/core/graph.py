@@ -162,56 +162,6 @@ class Syringe:
                          fallback=Memory(items=[], used_memory=False),
                          name="retriever.retrieve")
 
-    def _llm_rank_candidates(self, memory, candidates, spendable: int):
-        """Reorder budget candidates by bearing-on-the-query (config.budget_selector="llm").
-
-        Returns candidates most-useful-first. The greedy fill still enforces the
-        token budget, so this only changes WHICH items survive contention, never
-        how much is spent.
-
-        Failure is always safe: any exception, an unparseable reply, or an empty
-        selection returns the original cascade order, i.e. exactly the greedy
-        behaviour. Items the arbiter omits are appended in their original order
-        rather than discarded, so a terse reply degrades to a re-ranking instead
-        of silently dropping evidence.
-        """
-        query = getattr(getattr(memory, "route_trace", None), "resolved_query", "") or ""
-        idx = {i: it for i, it in enumerate(candidates)}
-        try:
-            from ..utils.tokens import count_tokens
-            listing = "\n".join(
-                f"[{i}] ({count_tokens(it.content)} tok) {(it.content or '')[:180]}"
-                for i, it in idx.items())
-            prompt = (
-                "You are choosing which retrieved conversation turns to keep as evidence "
-                "for answering a question, under a token budget.\n\n"
-                f"QUESTION: {query}\n\n"
-                f"TOKEN BUDGET: about {max(0, spendable)} tokens\n\n"
-                f"CANDIDATES:\n{listing}\n\n"
-                "Return the candidate numbers ORDERED BY HOW DIRECTLY THEY HELP ANSWER THE "
-                "QUESTION, most useful first. Prefer a turn that states a specific fact "
-                "(a date, a number, a name, a quantity) over one that merely discusses the "
-                "topic. Include every number that has any bearing; omit only the clearly "
-                "irrelevant. Reply with numbers separated by commas and nothing else."
-            )
-            raw = self.reasoning_llm.generate(prompt, max_tokens=256) or ""
-            order, seen = [], set()
-            for tok in re.findall(r"\d+", raw):
-                i = int(tok)
-                if i in idx and i not in seen:
-                    seen.add(i)
-                    order.append(idx[i])
-            if not order:
-                return candidates
-            # keep unmentioned items (in original order) as the tail, never drop them here
-            order += [it for i, it in idx.items() if i not in seen]
-            memory.cascade_trace["budget_selector"] = (
-                f"llm arbitration: ranked {len(seen)}/{len(candidates)} candidates")
-            return order
-        except Exception as e:                     # provider error, bad reply, anything
-            memory.cascade_trace["budget_selector"] = f"llm arbitration failed ({e}); greedy order"
-            return candidates
-
     def _budget_trim(self, memory) -> None:
         """Budget-as-precision: keep memory items, in cascade relevance order,
         until ``context_budget`` is spent; trim the rest. Deterministic (no LLM).
@@ -241,16 +191,6 @@ class Syringe:
         spent = sum(count_tokens(it.content) for it in exempt)
         min_keep = max(0, getattr(self.config, "budget_min_keep", 1))
 
-        # Optional LLM arbitration (config.budget_selector == "llm"): reorder the
-        # candidates by what actually bears on the query before the greedy fill,
-        # so an under-ranked but decisive turn is not lost to the tail. Runs only
-        # when the budget genuinely binds, and degrades to pure greedy on any
-        # failure -- the fill below is unchanged and remains the single place
-        # where tokens are counted.
-        if str(getattr(self.config, "budget_selector", "greedy")).lower() == "llm" and candidates:
-            contended = sum(count_tokens(it.content) for it in candidates) + spent > budget
-            if contended or not getattr(self.config, "budget_llm_only_when_contended", True):
-                candidates = self._llm_rank_candidates(memory, candidates, budget - spent)
 
         kept = []
         for it in candidates:
@@ -379,8 +319,13 @@ class Syringe:
         # turns kept for conversational continuity, not retrieved evidence — the
         # narrator neither sees nor rewrites them, so "what was just said" is
         # always verbatim regardless of how the narration turned out.
-        recent_k = int(getattr(self.config, "narrator_recent_k",
-                               getattr(self.config, "always_include_recent_k", 3)))
+        # always_include_recent_k == 0 means the caller wants NO recent-turn
+        # context at all (a harness already showing the window verbatim, or a
+        # test isolating retrieval). It is the off-switch for both paths --
+        # otherwise narrator_recent_k silently re-adds turns the caller
+        # explicitly disabled.
+        recent_k = (0 if int(getattr(self.config, "always_include_recent_k", 4)) == 0
+                    else int(getattr(self.config, "narrator_recent_k", 3)))
         if recent_k > 0 and self.turns:
             shown = set(dose.referenced_turn_ids)
             rl = []
@@ -739,24 +684,28 @@ class Syringe:
         # call also writes the turn summary (folds away the separate summarizer
         # call). Only built when LLM summaries are on — the extractive path
         # doesn't need it.
-        exchange_body = None
-        if self.config.generate_summaries:
-            if messages:
-                from .messages import render_exchange
-                exchange_body = render_exchange(messages, max_chars=600,
-                                                include_tool_output=True)
-            else:
-                lines = [f"Utterance: {user_query}"]
-                # result_summary may not be filled yet at this point (that happens
-                # after artifact storage) — fall back to the call parameters.
-                tools = ", ".join(
-                    f"{tc.tool_name}({tc.result_summary or tc.parameters})"
-                    for tc in tool_calls)
-                if tools:
-                    lines.append(f"Tools used: {tools}")
-                if (agent_response or "").strip():
-                    lines.append(f"Response: {agent_response.strip()[:300]}")
-                exchange_body = "\n".join(lines)
+        # Built unconditionally. It was gated on generate_summaries, but Stage A
+        # also reads it for ENTITY extraction -- and the response is where
+        # alternate names enter ("explorer 22 ... also called BE-B or Beacon
+        # Explorer-B"). Under generate_summaries=False, Stage A saw "(none)" for
+        # the exchange and silently lost every response-side term, so a cost
+        # setting quietly degraded retrieval. Building the string is free.
+        if messages:
+            from .messages import render_exchange
+            exchange_body = render_exchange(messages, max_chars=600,
+                                            include_tool_output=True)
+        else:
+            lines = [f"Utterance: {user_query}"]
+            # result_summary may not be filled yet at this point (that happens
+            # after artifact storage) — fall back to the call parameters.
+            tools = ", ".join(
+                f"{tc.tool_name}({tc.result_summary or tc.parameters})"
+                for tc in tool_calls)
+            if tools:
+                lines.append(f"Tools used: {tools}")
+            if (agent_response or "").strip():
+                lines.append(f"Response: {agent_response.strip()[:300]}")
+            exchange_body = "\n".join(lines)
         resolved_text, stage_a_entities, cluster_id, stage_a_summary = \
             self._assign_cluster_v4(user_query, resources, exchange_body)
         query_embedding = self.embedding_model.embed(resolved_text)
@@ -837,10 +786,27 @@ class Syringe:
 
         if getattr(self.config, "extract_metadata", True):
             from ..operations.metadata import extract_turn_metadata, build_enriched_key
-            _ents, kps = extract_turn_metadata(resolved_text)
-            turn.entities = stage_a_entities or _ents   # prefer Stage A NER
+            # Extract over the FULL EXCHANGE, not the user side alone. The answer
+            # to a question routinely introduces the vocabulary a later query will
+            # be phrased in -- alternate names, abbreviations, parent entities --
+            # and none of it is in the user's turn. Observed on CORAL: a response
+            # read "explorer 22 (known as s-66b pre-launch; also called be-b or
+            # beacon explorer-b)", the gold passage indexes those aliases, and the
+            # retrieval query carried only "Explorer 22" because NER never saw the
+            # response. Recall on those turns was 0.
+            #
+            # This is the same defect the fact extractor already carries a fix for
+            # (facts read resolved_text + agent_response); entities and keyphrases
+            # were simply never given the same treatment.
+            meta_source = resolved_text
+            if agent_response:
+                meta_source = f"{resolved_text}\n{agent_response}"
+            _ents, kps = extract_turn_metadata(meta_source)
+            # Stage A's NER is LLM-quality but reads the user turn only, so union
+            # rather than replace: keep its precision, add the response's terms.
+            turn.entities = list(dict.fromkeys(list(stage_a_entities or []) + _ents))
             turn.keyphrases = kps
-            key_text = build_enriched_key(resolved_text, turn.entities, kps, facts=turn.facts)
+            key_text = build_enriched_key(meta_source, turn.entities, kps, facts=turn.facts)
             turn.enriched_key_embedding = safe_call(
                 self.embedding_model.embed, key_text, fallback=None,
                 name="embedding_model.embed(enriched_key)")

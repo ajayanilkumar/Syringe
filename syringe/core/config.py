@@ -53,13 +53,6 @@ class SyringeConfig:
     # Maintenance (v4: merge/split/decay removed; clusters are self-contained)
     maintenance_interval: int = 5  # retained for back-compat; no maintenance pass runs
 
-    # Budget allocation (should sum to <= 0.90, leaving headroom for overhead)
-    budget_allocation: Dict[str, float] = field(default_factory=lambda: {
-        "cluster_summaries": 0.15,
-        "recent_context": 0.15,
-        "referenced_turns": 0.35,
-        "referenced_artifacts": 0.25,
-    })
 
     # Models (interpreted by the chosen provider)
     embedding_model: str = "gemini-embedding-001"
@@ -118,7 +111,7 @@ class SyringeConfig:
                                         # near-complete. >0 restores (ablation).
     # Per-turn metadata (Win 3): cheap extractive entities/keyphrases + multi-vector key
     extract_metadata: bool = True       # extract entities/keyphrases + enriched-key embedding at ingest (no LLM)
-    extract_facts_llm: bool = False     # OPTIONAL: also extract atomic facts via LLM (extra per-turn call)
+    extract_facts_llm: bool = True      # atomic facts via LLM (one extra call per turn)
     # Cap on facts extracted per turn (extract_facts_llm). NOTE: keep this generous.
     # A buried cross-reference is by nature the LEAST-salient, trailing claim in a turn,
     # so the fact extractor emits it LAST; a tight cap (was 4) systematically truncated
@@ -130,7 +123,7 @@ class SyringeConfig:
     # same reference_link_threshold/reference_link_m) so a buried, weakly-worded
     # claim can bridge clusters even when the whole-turn embeddings don't.
     # Requires extract_facts_llm=True to have any facts to compare.
-    use_fact_links: bool = False
+    use_fact_links: bool = True
 
     # Topical anchors from the routed cluster(s) attached to every RouteTrace
     # (see RouteTrace.cluster_entities). Grounds a resolved query in its thread's
@@ -164,14 +157,24 @@ class SyringeConfig:
     narrator_recent_k: int = 3
 
     # --- Selection strictness (Tier 2) --------------------------------------------
-    # After the selector answers, keep only turns scoring >= turn_select_min_score
-    # and cap at turn_select_top_k. Thresholding is only meaningful because the
+    # After the selector answers, cap at turn_select_top_k. Meaningful only because the
     # score is now a bounded blend comparable across turns and draws.
     # A query depends on one or two turns in practice; the selector is told to be
     # strict but it is also the ONLY stage that judges relevance, so the cap is
     # enforced rather than trusted. 0 disables the gate (ablation arm).
-    turn_select_top_k: int = 3
-    turn_select_min_score: float = 0.0     # absolute floor in [0,1]; 0 = cap only
+    # Similarity floor on RAW COSINE to the query. The LLM selector has already
+    # judged relevance; this only removes turns that are not about the query at
+    # all, and the narrator prunes further downstream.
+    #
+    # On raw cosine because _v4_turn_score folds cosine to [0,1] -- an orthogonal
+    # turn scores 0.400 there, so a "0.3 threshold" on the blended score would be
+    # a no-op.
+    turn_select_min_similarity: float = 0.3
+    # Hard cap, OFF by default. On queries with no discriminating content ("run
+    # that earlier Owners query again") several turns score alike, so a cap of 3
+    # is a coin flip: measured 0/4 source-turn recall vs 2/4 uncapped. >0 restores
+    # the cap (ablation arm).
+    turn_select_top_k: int = 0
 
     # Keywords pooled from every member turn's entities+keyphrases and shown to
     # the router beside the summary. A summary states a thread's dominant topic,
@@ -215,29 +218,6 @@ class SyringeConfig:
     cluster_summary_style: str = "topical"       # "topical" | "detailed"
     cluster_summary_max_tokens: int = 150        # hard ceiling, enforced post-hoc
 
-    # --- Budget arbitration -----------------------------------------------------
-    # How the dose is cut down when retrieved evidence exceeds context_budget.
-    #
-    #   "greedy" (default) — deterministic: keep items in cascade relevance order
-    #       until the budget is spent, drop the tail. Free, reproducible, and
-    #       correct whenever the ranking is correct.
-    #   "llm" — ask the reasoning tier which candidates actually bear on the
-    #       query, then greedy-fill in that order. Costs one extra call per
-    #       CONTENDED draw and falls back to greedy on any failure.
-    #
-    # Why the option exists: greedy trims the *tail of a ranking*, so a turn the
-    # v4 scorer under-ranks is dropped even when it is the only turn that answers
-    # the question — a silent recall loss that looks identical to a retrieval
-    # miss from outside. The LLM arbiter judges bearing-on-the-query rather than
-    # similarity, which is a different and usually better criterion at the margin.
-    #
-    # IMPORTANT SCOPE: arbitration runs on the ALREADY-RETRIEVED candidate set.
-    # It cannot recover evidence the cascade never selected. It addresses
-    # eviction, not retrieval misses.
-    budget_selector: str = "greedy"          # "greedy" | "llm"
-    # Skip the arbiter when everything already fits: an uncontended draw needs no
-    # decision, so the cost is paid only where the budget actually binds.
-    budget_llm_only_when_contended: bool = True
 
     # --- Dose fidelity (Tier 2) -------------------------------------------------
     # How a retrieved turn is rendered into the dose as *evidence*.
@@ -271,7 +251,6 @@ class SyringeConfig:
     # number of above-threshold candidates, which starved the turn-level cap).
     fact_link_m: int = 3
     retrieval_max_tokens: int = 1024   # max output tokens per cascade LLM decision
-    enable_fragmenting: bool = True    # Layer 3 fragment extraction (else whole-artifact)
     fragment_max_tokens: int = 600     # cap per rendered artifact fragment
     llm_cluster_assignment: bool = True  # write-path: v4 Stage A LLM assignment (else cosine fallback)
     # OFF: an add-only recall pass that self-skips once the dose exceeds 15% of
@@ -294,14 +273,6 @@ class SyringeConfig:
     enforce_budget: bool = True
     budget_min_keep: int = 1             # never trim below this many non-recent items
 
-    # Phase-2 precision rerank — ABLATION ARM. The default precision mechanism
-    # is the deterministic budget trim above (enforce_budget); this optional LLM
-    # pass exists to compare "LLM-scored trim" against it. When on, adds one
-    # reasoning_llm call per draw.
-    rerank: bool = False                  # enable the Phase-2 precision reranker
-    rerank_min_score: float = 0.3         # keep candidates scoring >= this (0-1)
-    rerank_exempt_recent: bool = True     # recent-k turns bypass the rerank trim
-    rerank_min_keep: int = 1              # never trim below this many turns (safety floor)
 
     # Ablation toggles (all True = full system). Used for the ablation study.
     use_clustering: bool = True          # Tier 1: topical clustering
@@ -309,5 +280,4 @@ class SyringeConfig:
     use_reference_detection: bool = True  # multi-signal reference detection
     use_entity_overlap: bool = True      # entity-overlap signal within detection
     use_semantic_refs: bool = True       # semantic-similarity signal within detection
-    use_budget_allocation: bool = True   # tiered budget vs. uniform split
     use_lineage: bool = True             # artifact derived-from tracking

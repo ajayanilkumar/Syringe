@@ -114,21 +114,46 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
             for t in ranked[:k]
         ]
 
-    # --- precision gate ---------------------------------------------------------
-    # Score every selected turn and keep only those that clear an absolute
-    # threshold, then cap the count. This is possible now that the score is a
-    # bounded blend (0.8*cos + 0.2*lexical, both in [0,1]) and therefore
-    # comparable across turns and draws; the previous length-damped score could
-    # exceed 1.0 and swing 3x on turn length alone, so no fixed cutoff existed.
+    # --- similarity floor -------------------------------------------------------
+    # Drop selections whose RAW COSINE to the query is below
+    # turn_select_min_similarity. The LLM has already judged relevance and is not
+    # second-guessed on ranking; this only removes turns that are not about the
+    # query at all, and the narrator prunes further downstream.
     #
-    # A query needs the turns it actually depends on — typically one or two. The
-    # selector is instructed to be strict, but it is also the only stage that
-    # judges relevance, so the cap is enforced here rather than trusted.
-    # turn_select_top_k=0 disables the gate (ablation arm).
-    top_k = int(getattr(cfg, "turn_select_top_k", 3))
+    # The floor is on raw cosine, NOT on _v4_turn_score. That score folds cosine
+    # into [0,1] (0.8*((cos+1)/2) + 0.2*lexical), so an ORTHOGONAL turn already
+    # scores 0.400 -- a "0.3 threshold" applied there would admit everything
+    # except negatively-correlated turns. Raw cosine keeps the number meaning
+    # what it says.
+    min_sim = float(getattr(cfg, "turn_select_min_similarity", 0.3))
+    if min_sim > 0 and decision.selections:
+        by_id_s = {t.turn_id: t for t in cands}
+
+        def _cos(sel):
+            t = by_id_s.get(sel.turn_id)
+            if t is None:
+                return -1.0
+            emb = (t.enriched_key_embedding if t.enriched_key_embedding is not None
+                   else t.user_query_embedding)
+            if emb is None or query_embedding is None:
+                return 1.0                      # cannot judge -> do not drop
+            return float(cosine_similarity(query_embedding, emb))
+
+        scored_sim = [(_cos(s), s) for s in decision.selections]
+        kept_sim = [s for c, s in scored_sim if c >= min_sim]
+        # Never return empty: the router and the selector both judged this thread
+        # relevant, so the closest turn beats nothing.
+        decision.selections = kept_sim or [max(scored_sim, key=lambda p: p[0])[1]]
+
+    # --- optional hard cap (OFF by default) --------------------------------------
+    # A fixed top-k assumes the ranking is informative. On a query with no
+    # discriminating content ("run that earlier Owners query again") several turns
+    # score alike, so a cap of 3 is a coin flip -- measured at 0/4 source-turn
+    # recall against 2/4 for the uncapped path on CoSQL callbacks. Set
+    # turn_select_top_k > 0 to restore it (ablation arm).
+    top_k = int(getattr(cfg, "turn_select_top_k", 0))
     if top_k > 0 and decision.selections:
         from .retriever import Retriever
-        floor = float(getattr(cfg, "turn_select_min_score", 0.0))
         q_ents = {e.lower() for e in (query_entities or [])}
         by_id = {t.turn_id: t for t in cands}
 
@@ -142,7 +167,7 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
 
         scored = sorted(((_score(s), s) for s in decision.selections),
                         key=lambda p: p[0], reverse=True)
-        kept = [s for sc, s in scored if sc >= floor][:top_k]
+        kept = [s for _, s in scored][:top_k]
         # Never return empty from the gate: the selector and router both judged
         # this thread relevant, so dropping everything would be a worse failure
         # than keeping the single best candidate.
