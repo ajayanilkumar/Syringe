@@ -100,9 +100,10 @@ own model, they'd triple the runtime, and they are not what this decision hinges
 | cell | holdout | conditions | est. |
 |---|---|---|---|
 | §2.0 | smoke: CORAL deterministic only, **no model loaded** | raw + gold_rewrite | ~2 min |
-| §2.1 | CORAL, 3 conversations | syringe + raw + gold_rewrite + full_history | ~10 min |
+| §2.1 | CORAL **G4** (interference) | syringe + gold_rewrite + raw | ~15 min |
+| §2.1b | CORAL G1 (optional) | syringe + gold_rewrite + raw | ~10 min |
 | §2.2 | CoSQL-long, 2 sessions | syringe + full_history + sliding_window_k3 | ~45 min |
-| §2.3 | LoCoMo, 1 sample / 15 QA | syringe + full_history + sliding_window_k3 | ~25 min |
+| §2.3 | LoCoMo, 1 sample / 15 QA, fresh | syringe only (see cell) | ~25 min |
 
 Note the estimates count the **agent**, which runs for every condition — only Syringe's *ingest*
 is Syringe-only. Total ~80 min.
@@ -132,7 +133,8 @@ def run(cmd, log):
     print(f"\\n--- exit {rc} in {(time.time()-t0)/60:.1f} min ---")
     return rc
 
-CORAL_OUT = HOLD / "coral_holdout.json"
+CORAL_OUT    = HOLD / "coral_holdout.json"       # G1
+CORAL_G4_OUT = HOLD / "coral_g4_holdout.json"    # G4 -- the interference condition
 COSQL_OUT = REPO / "results" / f"cosql_long_{E2B}.jsonl"   # run_cosql picks this path
 
 def locomo_ckpt():
@@ -161,10 +163,27 @@ else:
     print("smoke produced no output - fix this before running anything else")
 """)
 
-md("### §2.1 · CORAL — 3 conversations (~10 min)")
+md("""### §2.1 · CORAL **G4** — the interference condition (~15 min)
+
+G4 (group-size 4) is where Syringe currently loses. Recomputed correctly from the published
+details it scores **0.401**, behind gold_rewrite (0.543) and every framework baseline
+(0.510-0.524). G1 is a six-way tie at the top and decides nothing. So G4 is the number to
+watch: if it moves toward 0.54, CORAL is worth paying for.
+
+Framework baselines are omitted — each boots its own model locally, and they are not what
+this measures. `gold_rewrite` is the oracle ceiling, `raw` the floor; both are pure BM25 and
+free.""")
 code("""
 run([PY, "scripts/run_coral.py", "--provider", "gguf", "--observe", "--resume",
-     "--conditions", "syringe,raw,gold_rewrite,full_history",
+     "--conditions", "syringe,gold_rewrite,raw",
+     "--sessions", "3", "--group-size", "4", "--out", CORAL_G4_OUT],
+    "holdout_coral_g4.log")
+""")
+
+md("### §2.1b · CORAL G1 — optional, continuity with the published table (~10 min)")
+code("""
+run([PY, "scripts/run_coral.py", "--provider", "gguf", "--observe", "--resume",
+     "--conditions", "syringe,gold_rewrite,raw",
      "--sessions", "3", "--group-size", "1", "--out", CORAL_OUT],
     "holdout_coral.log")
 """)
@@ -178,12 +197,22 @@ run([PY, "scripts/run_cosql.py", "--provider", "gguf", "--observe",
 print("->", COSQL_OUT)
 """)
 
-md("### §2.3 · LoCoMo — 1 sample, 15 QA (~25 min)")
+md("""### §2.3 · LoCoMo — 1 sample, 15 QA, FRESH ingest (~25 min)
+
+`--fresh` is required: the temporal resolution, stopwords and cluster-keyword changes are
+all WRITE path, so a resumed checkpoint would replay the old graph.
+
+**Syringe only.** The previous run proved the local baselines cannot be scored here: e2b's
+context window is 4096 tokens and the full-history prompt is 4589, so every full_history
+and sliding_window_k3 answer came back
+`[answer error: Requested tokens (4589) exceed context window of 4096]`. Their reward of
+0.067 was the judge scoring an error string. The baseline comparison has to happen on the
+API run; what this cell measures is whether Syringe's own recall and per-category rewards
+moved.""")
 code("""
-run([PY, "scripts/run_convmem_local.py", "--provider", "gguf", "--observe",
+run([PY, "scripts/run_convmem_local.py", "--provider", "gguf", "--observe", "--fresh",
      "--dataset", "locomo", "--mode", "interleave", "--n-grid", "1",
-     "--max-qa", "15", "--max-turns", "60",
-     "--conditions", "syringe,full_history,sliding_window_k3"],
+     "--max-qa", "15", "--max-turns", "60", "--conditions", "syringe"],
     "holdout_locomo.log")
 print("->", locomo_ckpt())
 """)

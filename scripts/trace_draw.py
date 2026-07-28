@@ -24,6 +24,12 @@ import textwrap
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
+try:                                    # .env holds the API keys
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(REPO, ".env"))
+except Exception:
+    pass
+
 RULE = "=" * 100
 SUB = "-" * 100
 
@@ -61,13 +67,21 @@ def main():
     ap.add_argument("--turns", type=int, default=20, help="LoCoMo turns to ingest")
     ap.add_argument("--query", default="What is Caroline's identity?")
     ap.add_argument("--sample", type=int, default=0)
+    ap.add_argument("--draw-provider", default=None,
+                    help="run the DRAW on this provider (e.g. openai) while the "
+                         "ingest stays local. The router/selector/narrator calls "
+                         "are a few hundred tokens total.")
+    ap.add_argument("--draw-model", default="gpt-5.4-nano")
     args = ap.parse_args()
 
     os.environ.setdefault("SYRINGE_LLM_PROVIDER", "gguf")
     E2B = "gemma-4-e2b-it-qat-q4_0.gguf"
     for k in ("SYRINGE_SUMMARY_MODEL", "SYRINGE_REASONING_MODEL", "SYRINGE_AGENT_MODEL"):
         os.environ.setdefault(k, E2B)
-    os.environ.pop("OPENAI_API_KEY", None)
+    if not args.draw_provider:
+        # Local-only run: unset the key so a stray API call fails loudly rather
+        # than quietly spending budget.
+        os.environ.pop("OPENAI_API_KEY", None)
 
     from syringe.core.config import SyringeConfig
     from syringe.core.graph import Syringe
@@ -111,6 +125,17 @@ def main():
         print(f"    keywords: {getattr(c, 'keywords', [])}")
 
     # --- the draw ------------------------------------------------------------
+    if args.draw_provider:
+        os.environ["SYRINGE_LLM_PROVIDER"] = args.draw_provider
+        from syringe.llm.registry import create_llm
+        summary = CapturingLLM(create_llm("summary", provider=args.draw_provider,
+                                          model=args.draw_model))
+        reasoning = CapturingLLM(create_llm("reasoning", provider=args.draw_provider,
+                                            model=args.draw_model))
+        sg.summary_llm, sg.reasoning_llm = summary, reasoning
+        sg.retrieval_llm = reasoning
+        print(f"\n>>> DRAW runs on {args.draw_provider}:{args.draw_model} "
+              f"(ingest stayed local)\n")
     summary.calls.clear()
     reasoning.calls.clear()
     print(f"\n{RULE}\nDRAW: {args.query!r}\n{RULE}")
