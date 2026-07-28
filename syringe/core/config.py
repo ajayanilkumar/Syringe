@@ -133,6 +133,13 @@ class SyringeConfig:
     #
     # Artifacts are never rewritten -- the narrator names them and they render
     # verbatim from the store.
+    # The narrator's summary states the ANSWER the retrieved evidence supports,
+    # not just an orientation. It is the last stage and has seen every piece of
+    # evidence, so it is best placed to say what that evidence means. Set False
+    # for the ablation arm -- and say which arm produced a reported number, since
+    # a dose containing a stated answer is a different treatment from one
+    # containing only evidence.
+    narrator_answers: bool = True
     use_narrator: bool = True            # the dose is composed, not concatenated;
                                          # False restores greedy assembly (ablation)
     narrator_budget: int = 0             # 0 = use context_budget

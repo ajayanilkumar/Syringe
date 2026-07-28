@@ -89,8 +89,11 @@ class NarratedDose(BaseModel):
 
     summary: str = Field(
         default="",
-        description="One or two sentences orienting the agent: what thread this "
-                    "is and what was established. Not a restatement of the turns.")
+        description="The answer the evidence supports, stated directly, plus the "
+                    "one or two facts that establish it -- or an explicit "
+                    "statement that the evidence does not answer the query. "
+                    "(config.narrator_answers=False switches this to a "
+                    "non-committal orientation for the ablation arm.)")
     turns: List[NarratedTurn] = Field(
         default_factory=list,
         description="The evidence, most useful first, deduplicated. Two turns "

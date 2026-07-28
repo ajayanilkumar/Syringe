@@ -49,6 +49,28 @@ class NarratorError(RuntimeError):
     ``config.narrator_strict`` is set."""
 
 
+# The narrator's summary field, in two modes.
+#
+# ANSWER mode (default): the narrator has seen every piece of retrieved evidence
+# and is the last stage before the agent, so it is the best-placed component to
+# state what the evidence actually says. The agent still writes the reply; this
+# is the memory system handing over a conclusion rather than a pile of turns.
+#
+# ORIENT mode is the ablation arm. Report which one produced a number: a dose
+# that contains a stated answer is a materially different treatment from one
+# that contains only evidence, and baselines supply evidence only.
+_ANSWER_SUMMARY = """ANSWER THE QUERY, directly, from the evidence above. Lead \
+with the answer itself -- a date, a name, a value, a sentence -- then the one or \
+two facts that establish it. Keep names, numbers, dates and quoted values EXACTLY \
+as written; resolve relative time against the dates shown ("yesterday" on a turn \
+dated 8 May 2023 is 7 May 2023). If the evidence does NOT answer the query, say \
+so plainly and say what is missing -- never guess, and never pad with what the \
+thread is generally about. If the query is not a question, state instead what has \
+been established that bears on it."""
+
+_ORIENT_SUMMARY = """one or two sentences orienting the agent: what thread this \
+is and what has been established. Do not restate the turns."""
+
 _PROMPT = """You are assembling the context an agent will use to answer ONE query.
 You can see every piece of evidence that was retrieved. Write the briefing.
 
@@ -65,8 +87,7 @@ include them):
 TOKEN BUDGET: about {budget} tokens for everything you write.
 
 Produce:
-1. summary — one or two sentences orienting the agent: what thread this is and \
-what has been established. Do not restate the turns.
+1. summary — {summary_instruction}
 2. turns — the evidence that actually helps answer the query, MOST USEFUL FIRST. \
 For each, give its EXACT turn_id and one or two sentences of what it contributes. \
 Keep names, numbers, dates and quoted values EXACTLY as written. DEDUPLICATE: if \
@@ -86,8 +107,18 @@ Be dense and specific. Every sentence must earn its place."""
 
 
 def _render_turn_for_narrator(turn, max_chars: int = 400) -> str:
+    """Render a turn for the narrator, PREFIXED WITH ITS DATE when it has one.
+
+    The dose renderer stamps the date on its own, so the narrator never saw it --
+    which made "resolve relative time against the dates shown" impossible to
+    follow. Measured: asked "When did Caroline go to the LGBTQ support group?"
+    with the turn dated 8 May 2023 reading "...support group yesterday", the
+    narrator answered "yesterday" because that was genuinely all it had.
+    """
     from ...core.messages import render_turn
-    return render_turn(turn, max_chars=max_chars)
+    body = render_turn(turn, max_chars=max_chars)
+    d = getattr(turn, "event_date", None)
+    return f"[{d}] {body}" if d else body
 
 
 def _collect(memory, syringe: "Syringe") -> Tuple[List, List]:
@@ -204,6 +235,9 @@ def run_narrator(query: str, memory, syringe: "Syringe",
         turns="\n".join(rendered_turns) or "(none)",
         artifacts="\n".join(rendered_arts) or "(none)",
         budget=budget,
+        summary_instruction=(_ANSWER_SUMMARY
+                             if getattr(cfg, "narrator_answers", True)
+                             else _ORIENT_SUMMARY),
     )
 
     attempts = max(1, int(getattr(cfg, "narrator_retries", 2)))
