@@ -276,8 +276,10 @@ class Syringe:
         # fixes. Post-hoc dose provenance alone cannot tell them apart, so the
         # ids are captured here, at the only point where both sets exist.
         kept_id_set = {it.source_turn_id for it in kept if it.source_turn_id is not None}
-        memory.cascade_trace["selected_turn_ids"] = sorted(
-            {it.source_turn_id for it in turns if it.source_turn_id is not None})
+        # selected_turn_ids is recorded by the turn selector (retriever.py) so it
+        # survives the narrator path; only fill it here if the cascade never ran.
+        memory.cascade_trace.setdefault("selected_turn_ids", sorted(
+            {it.source_turn_id for it in turns if it.source_turn_id is not None}))
         memory.cascade_trace["budget_trimmed_turn_ids"] = sorted(
             {it.source_turn_id for it in candidates
              if it.source_turn_id is not None and it.source_turn_id not in kept_id_set})
@@ -290,6 +292,41 @@ class Syringe:
         keep_set = {id(it) for it in exempt} | {id(it) for it in kept} | \
                    {id(it) for it in kept_frags}
         memory.items = [it for it in memory.items if id(it) in keep_set]
+
+    def _refresh_cluster_keywords(self, cluster) -> None:
+        """Pool member turns' entities + keyphrases into ``cluster.keywords``.
+
+        Ranked by how many member turns mention each term, so a term shared
+        across the thread outranks one from a single turn — but a distinctive
+        single-turn term still appears, which is the whole point: the summary
+        already covers what the thread is mostly about, and this covers what it
+        also contains.
+
+        Deterministic and free — entities and keyphrases are extracted at ingest
+        for retrieval anyway.
+        """
+        cap = int(getattr(self.config, "cluster_keywords_n", 10))
+        if cap <= 0:
+            cluster.keywords = []
+            return
+        from collections import Counter
+        counts, first_seen = Counter(), {}
+        for i, tid in enumerate(cluster.turn_ids):
+            t = self.turns.get(tid)
+            if t is None:
+                continue
+            terms = list(getattr(t, "entities", None) or [])
+            terms += list(getattr(t, "keyphrases", None) or [])
+            for raw in terms:
+                w = (raw or "").strip()
+                if len(w) < 3:
+                    continue
+                k = w.lower()
+                counts[k] += 1
+                first_seen.setdefault(k, w)
+        # frequency desc, then stable by first appearance
+        ranked = sorted(counts, key=lambda k: (-counts[k], k))
+        cluster.keywords = [first_seen[k] for k in ranked[:cap]]
 
     def _narrated_dose(self, dose: Dose, memory, narrated) -> Dose:
         """Render a NarratedDose into the Dose surface.
@@ -827,6 +864,7 @@ class Syringe:
         cluster.update_centroid(query_embedding)
         cluster.key_artifact_ids.extend(artifact_ids)
         cluster.importance_score = 1.0
+        self._refresh_cluster_keywords(cluster)
         # Stage B — resummarize the affected cluster (incremental most turns; periodic
         # full re-read to fight summary drift). Self-contained by construction.
         if self.config.generate_summaries:

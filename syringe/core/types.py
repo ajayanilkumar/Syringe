@@ -147,6 +147,20 @@ class TopicCluster:
     turn_ids: List[int] = field(default_factory=list)
     centroid: Optional[np.ndarray] = None
     summary: str = ""
+    # Lexical coverage of the WHOLE cluster: entities + keyphrases pooled from
+    # every member turn, most frequent first. Shown to the router alongside the
+    # summary.
+    #
+    # A summary describes a thread's dominant topic in a sentence or two, which
+    # is what makes it a good routing signal — and also means a 13-turn cluster
+    # cannot represent its minority content. Observed: a cluster summarised as
+    # "a school event where one shared her personal transgender journey" also
+    # contained "I've known these friends for 4 years", and a query about
+    # friendship duration could not see it. Keywords carry that vocabulary
+    # without restoring the key_data inventory that made summaries unroutable.
+    #
+    # Derived from data already extracted at ingest, so it costs no LLM call.
+    keywords: List[str] = field(default_factory=list)
     key_artifact_ids: List[str] = field(default_factory=list)
     last_updated: datetime = field(default_factory=datetime.now)
     turn_count: int = 0

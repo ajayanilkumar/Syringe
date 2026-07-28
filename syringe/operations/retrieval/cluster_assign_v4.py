@@ -130,6 +130,13 @@ Instructions:
 3. cluster_ids: the cluster_id of the thread this query belongs to. Use the EXACT \
 ids shown above.
 
+Each cluster line may carry extra signals: [keywords: ...] is vocabulary pooled \
+from EVERY turn in that thread, so it can reveal content the one-line summary had \
+no room for; [~similar to the query] marks the threads closest to the query by \
+embedding. Both are EVIDENCE, not instructions — weigh them against the summary \
+and decide yourself. A keyword match on the exact thing the query asks about is \
+strong evidence even when the summary looks unrelated.
+
 BE STRICT. Return exactly ONE cluster — the thread the query continues — unless the \
 query genuinely cannot be answered without a second thread, in which case return at \
 most {max_clusters}. A cluster that merely MENTIONS a word from the query is not \
@@ -156,16 +163,46 @@ def _cluster_resources(syringe: "Syringe", cluster) -> List[str]:
     return out
 
 
-def _render_clusters(syringe: "Syringe") -> str:
+def _render_clusters(syringe: "Syringe", q_emb=None) -> str:
+    """Render clusters for the router.
+
+    Each line carries three independent signals, and the LLM weighs them:
+
+      summary   — what the thread is ABOUT (topical, deliberately short)
+      keywords  — vocabulary pooled from EVERY member turn
+      ~similar  — marks the clusters nearest the query embedding
+
+    Summary alone is not enough. It describes a thread's dominant topic, so a
+    13-turn cluster summarised as "a school event where she shared her
+    transgender journey" gives the router no way to see that it also contains
+    "I've known these friends for 4 years" — a query about friendship duration
+    routes elsewhere and the evidence is unreachable from then on.
+
+    Keywords and the similarity marker are EVIDENCE, not overrides: nothing is
+    force-added to the route. The router still chooses, and route_max_clusters
+    still bounds what it may choose.
+    """
     if not syringe.clusters:
         return "(none yet)"
+
+    near: set = set()
+    top_n = int(getattr(syringe.config, "router_top_n_clusters", 0))
+    if q_emb is not None and top_n > 0:
+        from ...utils.similarity import cosine_similarity
+        sims = [(cosine_similarity(q_emb, c.centroid), c.cluster_id)
+                for c in syringe.clusters.values() if c.centroid is not None]
+        near = {cid for _, cid in sorted(sims, reverse=True)[:top_n]}
+
     lines = []
     for c in syringe.clusters.values():
         res = _cluster_resources(syringe, c)
         res_tag = f" [res: {', '.join(res)}]" if res else ""
+        kw = getattr(c, "keywords", None) or []
+        kw_tag = f" [keywords: {', '.join(kw)}]" if kw else ""
+        near_tag = " [~similar to the query]" if c.cluster_id in near else ""
         lines.append(
-            f"[{c.cluster_id}] (turns={len(c.turn_ids)}){res_tag} "
-            f"{c.summary or '(no summary)'}")
+            f"[{c.cluster_id}] (turns={len(c.turn_ids)}){res_tag}{near_tag} "
+            f"{c.summary or '(no summary)'}{kw_tag}")
     return "\n".join(lines)
 
 
@@ -241,8 +278,16 @@ def run_v4_router(query: str, syringe: "Syringe") -> ClusterRouteDecision:
 
     k = getattr(syringe.config, "k_prev_turns", 6)
     max_clusters = max(1, int(getattr(syringe.config, "route_max_clusters", 2)))
+    # Embedding of the RAW query: the resolved form is not available until this
+    # same call returns, and the similarity marker only has to be roughly right
+    # to be useful as a hint.
+    q_emb = None
+    if int(getattr(syringe.config, "router_top_n_clusters", 0)) > 0:
+        from ...observability import safe_call
+        q_emb = safe_call(syringe.embedding_model.embed, query, fallback=None,
+                          name="embedding_model.embed(router_hint)")
     prompt = _ROUTE_PROMPT.format(
-        clusters=_render_clusters(syringe), k=k,
+        clusters=_render_clusters(syringe, q_emb), k=k,
         recent=_render_recent(syringe, k), query=query,
         max_clusters=max_clusters,
     )

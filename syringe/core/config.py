@@ -96,7 +96,12 @@ class SyringeConfig:
     cluster_router_fallback_k: int = 2  # router returned [] -> embedding-nearest k clusters
                                         # (kept: this is the ONLY path that saves a draw
                                         #  from injecting nothing at all)
-    router_top_n_clusters: int = 2      # always union the embedding-nearest N clusters into the route (thread-scatter backstop)
+    # Marks the embedding-nearest N clusters in the router prompt as
+    # "[~similar to the query]". Previously declared but NEVER READ -- its stated
+    # intent was to force-union those clusters into the route, which is the
+    # recall-widening pattern this design removed. It is now a HINT the router
+    # weighs; nothing is added to the route without the LLM choosing it. 0 = off.
+    router_top_n_clusters: int = 2
     adjacency_expand_k: int = 0         # OFF: turn ids are GLOBAL order, so under
                                         # interleaving the 'neighbours' are other
                                         # conversations. >0 restores (ablation).
@@ -167,6 +172,12 @@ class SyringeConfig:
     # enforced rather than trusted. 0 disables the gate (ablation arm).
     turn_select_top_k: int = 3
     turn_select_min_score: float = 0.0     # absolute floor in [0,1]; 0 = cap only
+
+    # Keywords pooled from every member turn's entities+keyphrases and shown to
+    # the router beside the summary. A summary states a thread's dominant topic,
+    # so it cannot represent a 13-turn cluster's minority content; keywords carry
+    # that vocabulary without restoring the key_data inventory. 0 disables.
+    cluster_keywords_n: int = 10
 
     # --- Routing strictness (Tier 1) ----------------------------------------------
     # Hard cap on clusters opened per draw, enforced in code after the LLM answers.

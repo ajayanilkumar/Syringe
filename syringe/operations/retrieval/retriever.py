@@ -163,6 +163,12 @@ class Retriever:
                 break
         mem.cascade_trace["turn_selector"] = "; ".join(
             f"{s.turn_id}: {s.reasoning}" for s in turn_dec.selections) or "none"
+        # Record what Tier 2 actually chose, HERE rather than in _budget_trim.
+        # The narrator bypasses the trim entirely, so recording it there left
+        # every narrated draw reporting "selected: []" -- an instrumentation
+        # blind spot that reads exactly like a selector failure.
+        mem.cascade_trace["selected_turn_ids"] = sorted(
+            {s.turn_id for s in turn_dec.selections})
 
         # Rank selected turns by relevance to the query before rendering.
         # Temporal/insertion order buries the most relevant turn when 20-35 turns
