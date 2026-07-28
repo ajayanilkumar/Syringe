@@ -233,18 +233,6 @@ class Syringe:
                    {id(it) for it in kept_frags}
         memory.items = [it for it in memory.items if id(it) in keep_set]
 
-    # Dialogue scaffolding: verbs and fillers that describe HOW something was
-    # said rather than what it was about. They come from summary-derived
-    # keyphrases ("Caroline greeted Mel and asked how she had been") and carry
-    # no routing signal.
-    _KEYWORD_STOP = {
-        "asked", "shared", "expressed", "said", "mentioned", "greeted", "had",
-        "got", "all", "about", "great", "cool", "feel", "been", "have", "being",
-        "happened", "doing", "went", "good", "nice", "really", "much", "lot",
-        "like", "just", "this", "that", "also", "stated", "sounds", "looks",
-        "look", "glad", "any",
-    }
-
     def _refresh_cluster_keywords(self, cluster) -> None:
         """Pool member turns' entities + keyphrases into ``cluster.keywords``.
 
@@ -253,7 +241,8 @@ class Syringe:
         so a term unique to this thread must outrank one the whole session
         shares. Three filters, all deterministic and free:
 
-          1. dialogue scaffolding (``_KEYWORD_STOP``) is dropped outright;
+          1. stopwords are already gone -- ``metadata.is_stopword`` filtered
+             them at ingest, so entities/keyphrases never carried them;
           2. terms carried by >=60% of clusters are dropped as ubiquitous --
              on dialogue benchmarks that is exactly the speaker names, which
              otherwise topped every cluster's list and made them all look alike;
@@ -271,6 +260,7 @@ class Syringe:
             cluster.keywords = []
             return
         from collections import Counter
+        from ..operations.metadata import is_stopword
 
         def _terms(c, drop=frozenset()):
             cnt = Counter()
@@ -282,7 +272,7 @@ class Syringe:
                             + list(getattr(t, "keyphrases", None) or [])):
                     w = (raw or "").strip()
                     k = w.lower()
-                    if len(k) < 3 or k in self._KEYWORD_STOP or k in drop:
+                    if is_stopword(k) or k in drop:
                         continue
                     cnt[k] += 1
             return cnt

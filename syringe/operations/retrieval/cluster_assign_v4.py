@@ -178,6 +178,23 @@ def _cluster_resources(syringe: "Syringe", cluster) -> List[str]:
     return out
 
 
+def _topic_embedding(cluster, syringe):
+    """Embedding of "<summary> | <keywords>", cached per cluster and invalidated
+    when either changes. Falls back to the centroid when embedding fails."""
+    text = f"{cluster.summary or ''} | {', '.join(getattr(cluster, 'keywords', None) or [])}"
+    if not text.strip(" |"):
+        return getattr(cluster, "centroid", None)
+    if getattr(cluster, "_topic_key", None) != text:
+        from ...observability import safe_call
+        emb = safe_call(syringe.embedding_model.embed, text, fallback=None,
+                        name="embedding_model.embed(cluster_topic)")
+        if emb is None:
+            return getattr(cluster, "centroid", None)
+        cluster._topic_key = text
+        cluster._topic_emb = emb
+    return getattr(cluster, "_topic_emb", None)
+
+
 def _render_clusters(syringe: "Syringe", q_emb=None) -> str:
     """Render clusters for the router.
 
@@ -204,8 +221,18 @@ def _render_clusters(syringe: "Syringe", q_emb=None) -> str:
     top_n = int(getattr(syringe.config, "router_top_n_clusters", 0))
     if q_emb is not None and top_n > 0:
         from ...utils.similarity import cosine_similarity
-        sims = [(cosine_similarity(q_emb, c.centroid), c.cluster_id)
-                for c in syringe.clusters.values() if c.centroid is not None]
+        # Score against the cluster's TOPIC vector (summary + keywords), not its
+        # centroid. The centroid is the mean of member-turn embeddings, so on a
+        # 6-turn thread that opens with "Hey Mel! Good to see you!" it points at
+        # dialogue chatter. Measured live: "What is Caroline's identity?" marked
+        # the career and painting clusters as ~similar and left the LGBTQ thread
+        # -- whose keywords literally contain "transgender" -- unmarked, and the
+        # router followed the marker.
+        sims = []
+        for c in syringe.clusters.values():
+            emb = _topic_embedding(c, syringe)
+            if emb is not None:
+                sims.append((cosine_similarity(q_emb, emb), c.cluster_id))
         near = {cid for _, cid in sorted(sims, reverse=True)[:top_n]}
 
     lines = []

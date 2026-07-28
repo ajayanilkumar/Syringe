@@ -73,13 +73,99 @@ class MetadataExtractor(ABC):
 # Regex extractor (no-deps fallback)
 # --------------------------------------------------------------------------- #
 
+# Stopwords. These are filtered from BOTH entities and keyphrases, which means
+# they are also absent from cluster keywords and from the enriched key embedding
+# -- every downstream consumer reads the same filtered terms.
+#
+# Three groups, because dialogue benchmarks produce all three and none of them
+# discriminate between threads:
+#   function words   - the usual closed class
+#   reporting verbs  - "asked", "shared", "expressed": how something was said,
+#                      not what it was about. Summary-derived keyphrases are
+#                      dense with these ("Caroline greeted Mel and asked how
+#                      she had been" yields greeted/asked/had).
+#   generic evaluation - "great", "nice", "awesome": present in every friendly
+#                      exchange. Emotion words that carry content ("thankful",
+#                      "accepted", "proud") are deliberately NOT here.
 _STOP = {
+    # function words
     "the", "a", "an", "and", "or", "but", "of", "to", "in", "on", "at", "for", "with",
-    "is", "are", "was", "were", "be", "been", "i", "you", "he", "she", "it", "we",
-    "they", "this", "that", "what", "when", "where", "who", "how", "why", "did", "do",
-    "does", "my", "your", "his", "her", "their", "so", "if", "as", "by", "from", "me",
-    "im", "ive", "yeah", "hey", "hi", "oh", "wow", "thanks", "turn", "session", "date",
+    "is", "are", "was", "were", "be", "been", "being", "am", "i", "you", "he", "she",
+    "it", "we", "they", "this", "that", "these", "those", "what", "when", "where",
+    "who", "whom", "which", "how", "why", "did", "do", "does", "done", "my", "your",
+    "his", "her", "hers", "its", "our", "ours", "their", "theirs", "so", "if", "as",
+    "by", "from", "me", "him", "them", "us", "not", "no", "nor", "too", "very", "just",
+    "also", "about", "all", "any", "both", "each", "few", "more", "most", "other",
+    "some", "such", "only", "own", "same", "than", "then", "there", "here", "now",
+    "out", "up", "down", "over", "under", "again", "once", "into", "onto", "off",
+    "because", "while", "during", "before", "after", "between", "through", "against",
+    "above", "below", "further", "until", "upon", "within", "without",
+    # auxiliaries / modals / light verbs
+    "have", "has", "had", "having", "will", "would", "can", "could", "shall",
+    "should", "may", "might", "must", "get", "gets", "got", "getting", "make",
+    "makes", "made", "take", "takes", "took", "taking", "give", "gives", "gave",
+    "go", "goes", "went", "going", "gone", "come", "comes", "came", "coming",
+    "let", "put", "keep", "kept", "seem", "seems", "seemed",
+    # reporting / dialogue verbs
+    "said", "says", "say", "asked", "asks", "ask", "asking", "shared", "shares",
+    "share", "sharing", "expressed", "expresses", "express", "mentioned",
+    "mentions", "mention", "greeted", "greets", "greet", "replied", "replies",
+    "added", "adds", "told", "tells", "tell", "stated", "states", "noted",
+    "notes", "explained", "explains", "discussed", "discusses", "discussing",
+    "talked", "talks", "talking", "responded", "responds", "answered", "answers",
+    "described", "describes", "wrote", "writes", "happened", "happens", "happen",
+    "doing", "did", "thinks", "think", "thought", "know", "knows", "knew",
+    "want", "wants", "wanted", "need", "needs", "needed", "like", "likes", "liked",
+    # generic evaluation / filler
+    "great", "good", "nice", "cool", "awesome", "amazing", "wonderful", "lovely",
+    "really", "much", "many", "lot", "lots", "well", "sure", "okay", "yes",
+    "thing", "things", "stuff", "way", "ways", "bit", "kind", "sort",
+    "look", "looks", "looking", "sounds", "sound", "glad", "hey", "hi", "oh",
+    "wow", "thanks", "thank", "yeah", "yep", "hello", "please", "sorry",
+    "im", "ive", "id", "ill", "youre", "youve", "thats", "its", "dont", "cant",
+    # harness scaffolding
+    "turn", "session", "date", "user", "assistant", "message", "response",
 }
+
+# Contraction/possessive suffixes stripped before the stopword test, so
+# "you've" and "that's" are caught by "you" and "that" rather than surviving
+# as their own "keyphrases" (both were in the LoCoMo cluster lists).
+_SUFFIXES = ("'s", "'ve", "'re", "'ll", "'d", "'m", "n't")
+
+
+def _normalize(tok: str) -> str:
+    low = (tok or "").strip().lower()
+    for suf in _SUFFIXES:
+        if low.endswith(suf):
+            low = low[: -len(suf)]
+            break
+    return low.strip("'")
+
+
+def trim_stopwords(term: str) -> str:
+    """Strip leading/trailing stopwords from a multi-word term.
+
+    Entity spans routinely start with a greeting ("Hey Caroline") or a filler
+    ("Good to see you"). The whole-span stopword test keeps them because the
+    span as a whole is not a stopword, so they reach cluster keywords and burn
+    slots. Interior words are left alone -- "Bank of England" must survive.
+    """
+    words = re.findall(r"[A-Za-z0-9']+", term or "")
+    if len(words) < 2:
+        return term.strip()
+    lo, hi = 0, len(words)
+    while lo < hi and is_stopword(words[lo]):
+        lo += 1
+    while hi > lo and is_stopword(words[hi - 1]):
+        hi -= 1
+    return " ".join(words[lo:hi])
+
+
+def is_stopword(tok: str) -> bool:
+    """Shared predicate. Used by the extractors AND by cluster-keyword pooling,
+    so a term filtered at ingest cannot reappear at the cluster level."""
+    n = _normalize(tok)
+    return (not n) or len(n) < 3 or n in _STOP
 
 
 def _tokens(text: str) -> List[str]:
@@ -102,7 +188,13 @@ class RegexExtractor(MetadataExtractor):
         for s in spans:
             s = s.strip()
             low = s.lower()
-            if low in _STOP or len(s) < 2:
+            # A capitalized span is dropped when EVERY word in it is a stopword
+            # ("Good", "Hey There") -- sentence-initial capitals otherwise slip
+            # through the entity path, which only checked the whole span.
+            s = trim_stopwords(s)
+            low = s.lower()
+            words = re.findall(r"[A-Za-z0-9']+", s)
+            if len(s) < 2 or not words or all(is_stopword(w) for w in words):
                 continue
             if low not in seen:
                 seen.add(low)
@@ -112,7 +204,7 @@ class RegexExtractor(MetadataExtractor):
         return out
 
     def _keyphrases(self, text: str) -> List[str]:
-        toks = [t.lower() for t in _tokens(text) if t.lower() not in _STOP and len(t) > 2]
+        toks = [_normalize(t) for t in _tokens(text) if not is_stopword(t)]
         if not toks:
             return []
         return [w for w, _ in Counter(toks).most_common(self.max_keyphrases)]
