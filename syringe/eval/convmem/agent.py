@@ -66,6 +66,14 @@ class ConvContextManager:
         structural provenance — score recall by content match' (verbatim baselines)."""
         return None
 
+    def turn_ids_for(self, dia_ids) -> "Optional[list]":
+        """Graph turn_ids for the given gold dia_ids, when the system keeps that
+        mapping (Syringe). Needed to attribute a recall MISS to a cascade stage:
+        the cascade trace speaks in turn_ids, the gold speaks in dia_ids, and
+        dia_ids are only unique WITHIN a sample so the strings cannot be joined
+        directly under interleaving. ``None`` = not trackable for this condition."""
+        return None
+
 
 class LoggedConvContext(ConvContextManager):
     """Wraps any ConvContextManager and logs what it STORED (record) and RETRIEVED
@@ -98,6 +106,9 @@ class LoggedConvContext(ConvContextManager):
 
     def injected_provenance(self):
         return self._inner.injected_provenance()
+
+    def turn_ids_for(self, dia_ids):
+        return self._inner.turn_ids_for(dia_ids)
 
 
 # --------------------------------------------------------------------------- #
@@ -434,3 +445,7 @@ class SyringeConvContext(ConvContextManager):
 
     def injected_provenance(self):
         return self._last_provenance
+
+    def turn_ids_for(self, dia_ids):
+        want = set(dia_ids or [])
+        return sorted(t for t, d in self._turn_dia.items() if d in want)

@@ -301,6 +301,9 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
                 "gold_ingestible_ids": gold_ingestible,
                 "retrieved_evidence_ids": retrieved_dia,
                 "missed_evidence_ids": [g for g in gold_ingestible if g not in retrieved_dia],
+                # turn_ids of the gold evidence (None for conditions with no such
+                # mapping) -- the join key for stage-attributed miss analysis.
+                "gold_turn_ids": getattr(cm, "turn_ids_for", lambda _ids: None)(gold_ingestible),
             }
             per_qa_details.append(detail)
             if _qa_resumable:

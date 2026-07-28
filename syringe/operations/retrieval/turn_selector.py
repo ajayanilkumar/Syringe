@@ -58,8 +58,14 @@ def _candidate_turn_ids(cluster_ids: List[str], syringe: "Syringe") -> List[int]
 def run_turn_selector(query: str, query_embedding: np.ndarray,
                       cluster_ids: List[str], syringe: "Syringe",
                       hybrid_query: Optional[str] = None,
-                      query_entities: Optional[set] = None) -> TurnSelectionDecision:
+                      query_entities: Optional[set] = None,
+                      trace: Optional[dict] = None) -> TurnSelectionDecision:
+    """``trace`` (usually ``memory.cascade_trace``) is filled with the id sets at
+    each narrowing step. Without it a missed gold turn is unattributable: it could
+    have been lost to routing, to the shortlist, to the selector, or to the floor,
+    and those have opposite fixes."""
     cfg = syringe.config
+    tr = trace if trace is not None else {}
     turn_ids = _candidate_turn_ids(cluster_ids, syringe)
     turns = [syringe.turns[t] for t in turn_ids if t in syringe.turns]
     if not turns:
@@ -87,12 +93,15 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
         semantic_weight=cfg.hybrid_semantic_weight,
         keep_threshold=cfg.hybrid_keep_threshold,
     )
+    tr["cluster_turn_ids"] = sorted(t.turn_id for t in turns)
+    tr["shortlist_turn_ids"] = sorted(t.turn_id for t in cands)
     rendered = [render_turn(t, max_chars=220) for t in cands]
     prompt = _PROMPT.format(turns="\n".join(rendered), query=query)
     decision = syringe.reasoning_llm.generate_structured(
         prompt, TurnSelectionDecision, max_tokens=cfg.retrieval_max_tokens)
     valid = {t.turn_id for t in cands}
     decision.selections = [s for s in decision.selections if s.turn_id in valid]
+    tr["selector_raw_turn_ids"] = sorted(s.turn_id for s in decision.selections)
 
     # Recall backstop: the router already judged this cluster relevant, so injecting
     # NOTHING is almost always a selector miss (esp. on fact-recall QA over dialogue,
@@ -144,6 +153,8 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
         # Never return empty: the router and the selector both judged this thread
         # relevant, so the closest turn beats nothing.
         decision.selections = kept_sim or [max(scored_sim, key=lambda p: p[0])[1]]
+        tr["floor_dropped_turn_ids"] = sorted(
+            {s.turn_id for _, s in scored_sim} - {s.turn_id for s in decision.selections})
 
     # --- optional hard cap (OFF by default) --------------------------------------
     # A fixed top-k assumes the ranking is informative. On a query with no

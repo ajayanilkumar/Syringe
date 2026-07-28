@@ -211,6 +211,10 @@ def run_narrator(query: str, memory, syringe: "Syringe",
                 last_err = "narrator returned no usable turns"
                 continue
             out, spent = _enforce_budget(out, budget)
+            memory.cascade_trace["narrator_kept_turn_ids"] = sorted(
+                t.turn_id for t in out.turns)
+            memory.cascade_trace["narrator_dropped_turn_ids"] = sorted(
+                valid_turn_ids - {t.turn_id for t in out.turns})
             memory.cascade_trace["narrator"] = (
                 f"attempt {attempt + 1}/{attempts}: {len(out.turns)} turns, "
                 f"{len(out.artifact_ids)} artifacts, ~{spent} tokens"

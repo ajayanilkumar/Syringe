@@ -540,6 +540,11 @@ class TurnResult:
     # callback's SOURCE turn? None when the condition doesn't expose
     # referenced_turn_indices (e.g. a fact-store baseline) -- not a miss.
     source_in_context: Optional[bool] = None
+    # The gold source turn's 0-based index, and what the condition actually
+    # referenced. Recorded so a post-hoc report can attribute a MISS to a
+    # cascade stage rather than only counting it.
+    source_turn_index: Optional[int] = None
+    referenced_turn_indices: Optional[List[int]] = None
 
 
 @dataclass
@@ -579,6 +584,7 @@ class CoSQLAgent:
             # capture what that specific call actually referenced, before the
             # next context() call overwrites the condition's cached state.
             source_in_context: Optional[bool] = None
+            refs: Optional[List[int]] = None
             if getattr(turn, "is_callback", False) and turn.source_turn_index is not None:
                 refs = self.ctx.referenced_turn_indices(turn.utterance)
                 if refs is not None:
@@ -623,5 +629,7 @@ class CoSQLAgent:
                 is_callback=getattr(turn, "is_callback", False),
                 callback_distance=getattr(turn, "callback_distance", None),
                 source_in_context=source_in_context,
+                source_turn_index=getattr(turn, "source_turn_index", None),
+                referenced_turn_indices=(list(refs) if refs is not None else None),
             ))
         return trace

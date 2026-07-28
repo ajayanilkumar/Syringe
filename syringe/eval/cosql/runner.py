@@ -73,7 +73,10 @@ def run_cosql_checkpointed(checkpoint, conditions: dict,
                         # by-distance analysis (F2) and recall@k (Axis-2).
                         metrics["callbacks"] = [
                             {"distance": t.callback_distance, "correct": bool(t.correct),
-                             "source_in_context": t.source_in_context}
+                             "source_in_context": t.source_in_context,
+                             "query": t.question,
+                             "source_turn_index": t.source_turn_index,
+                             "referenced_turn_indices": t.referenced_turn_indices}
                             for t in cb
                         ]
                         # recall@k: fraction of callbacks whose source turn was

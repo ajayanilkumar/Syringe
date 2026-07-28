@@ -113,7 +113,8 @@ class Retriever:
         # --- Layer 2: turn selector ---
         turn_dec = run_turn_selector(query, q_emb, route.cluster_ids, syringe,
                                      hybrid_query=enriched_query,
-                                     query_entities=query_entities)
+                                     query_entities=query_entities,
+                                     trace=mem.cascade_trace)
         selected_ids = [s.turn_id for s in turn_dec.selections]
         reason_by_turn = {s.turn_id: s.reasoning for s in turn_dec.selections}
         # always fold in the recency-relevant turns the gate flagged
