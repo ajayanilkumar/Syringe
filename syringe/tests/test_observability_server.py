@@ -29,7 +29,13 @@ def client():
                               "scored_turns": [{"turn_id": 0, "score": 0.9}],
                               "referenced_turn_ids": [0], "dose_text": "Turn 0: hi",
                               "dose_sections": {"referenced_turns": "Turn 0: hi"},
-                              "used_memory": True})
+                              "used_memory": True, "op_id": "op_1"})
+    s.record_llm_call({"session_id": "ses_api", "op_id": "op_1",
+                       "call_site": "router", "role": "reasoning",
+                       "provider": "gguf", "model": "e4b", "kind": "structured",
+                       "prompt": "route: what did i say", "schema_name": "Decision",
+                       "response": '{"cluster_ids": ["c0"]}', "parse_ok": True,
+                       "fallback_path": "native", "latency_ms": 12.5})
     s.close()
     app = create_app(db)
     yield TestClient(app)
@@ -78,6 +84,18 @@ def test_full_bundle(client):
     b = r.json()
     assert b["session"]["label"] == "api run"
     assert len(b["turns"]) == 1 and len(b["draws"]) == 1 and len(b["snapshots"]) == 1
+    assert len(b["llm_calls"]) == 1
+
+
+def test_llm_calls_endpoint_serves_the_prompt_chain(client):
+    r = client.get("/api/sessions/ses_api/llm_calls")
+    assert r.status_code == 200
+    calls = r.json()
+    assert len(calls) == 1
+    assert calls[0]["prompt"] == "route: what did i say"
+    assert calls[0]["call_site"] == "router"
+    # the join key the UI uses to show a draw's prompts inline
+    assert calls[0]["op_id"] == client.get("/api/sessions/ses_api/draws").json()[0]["op_id"]
 
 
 def test_404_unknown_session(client):

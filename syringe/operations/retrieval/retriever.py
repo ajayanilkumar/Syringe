@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, List
 from ...schemas import Memory, MemoryItem, RouteTrace, ScoredTurn
 from ...utils.similarity import cosine_similarity
 from ...utils.tracelog import log_step
-from .cluster_assign_v4 import run_v4_router
+from .cluster_assign_v4 import run_cluster_router
 from .turn_selector import run_turn_selector
 
 if TYPE_CHECKING:
@@ -53,7 +53,7 @@ class Retriever:
         # self-contained resolved_query + query_entities; we embed the resolved query
         # (enriched with recent turns) for the dense signals, and feed query_entities
         # into the within-cluster NER-overlap ranking below.
-        route = run_v4_router(query, syringe)
+        route = run_cluster_router(query, syringe)
         resolved_query = getattr(route, "resolved_query", query) or query
         query_entities = {e.lower() for e in getattr(route, "query_entities", [])}
         enriched_query = self._enrich_query(resolved_query, recent_ids, syringe)

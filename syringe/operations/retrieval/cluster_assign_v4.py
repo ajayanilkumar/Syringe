@@ -12,7 +12,7 @@ WRITE path — one structured LLM call per turn (Stage A):
     Stage B (cluster resummarization) lives in graph.py (_resummarize_cluster):
     incremental most turns, periodic full re-read to fight summary drift.
 
-READ path — query resolution + global routing (run_v4_router):
+READ path — query resolution + global routing (run_cluster_router):
     resolve the query to self-contained form, then reason over ALL cluster
     summaries (no centroid shortlist) to pick relevant clusters. Returns a
     ClusterRouteDecision (drop-in for the v3 router) with resolved_query/
@@ -298,7 +298,7 @@ def stage_a(raw_text: str, syringe: "Syringe",
 # READ: query resolution + global routing
 # --------------------------------------------------------------------------- #
 
-def run_v4_router(query: str, syringe: "Syringe") -> ClusterRouteDecision:
+def run_cluster_router(query: str, syringe: "Syringe") -> ClusterRouteDecision:
     """Resolve the query + route over ALL cluster summaries (no centroid shortlist).
     Returns a ClusterRouteDecision (drop-in for the v3 router) with resolved_query
     and query_entities attached as attributes for the retriever's embed + NER step."""

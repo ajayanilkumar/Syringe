@@ -96,6 +96,12 @@ def create_app(db_path: Optional[str] = None):
     def spans(session_id: str):
         return [_decode(s, "spans") for s in store.get_spans(session_id)]
 
+    @app.get("/api/sessions/{session_id}/llm_calls")
+    def llm_calls(session_id: str):
+        """The prompt chain: every LLM call, with the exact prompt and response.
+        ``op_id`` joins each call to the draw/turn it produced."""
+        return store.get_llm_calls(session_id)
+
     @app.get("/api/sessions/{session_id}/full")
     def full(session_id: str):
         """Everything for one session in one payload (convenience for the UI)."""
@@ -109,6 +115,7 @@ def create_app(db_path: Optional[str] = None):
             "snapshots": [_decode(sn, "snapshots") for sn in store.get_snapshots(session_id)],
             "artifacts": [_decode(a, "artifacts") for a in store.get_artifacts(session_id)],
             "spans": [_decode(sp, "spans") for sp in store.get_spans(session_id)],
+            "llm_calls": store.get_llm_calls(session_id),
         }
 
     @app.get("/api/runs")

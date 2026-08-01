@@ -147,7 +147,7 @@ derived_from: List[str]                        # lineage edges
 
 > **Status: PORTED & DEFAULT (2026-06-28).** v4 is now the production path in
 > `syringe/core/graph.py` (write: `_assign_cluster_v4` + `_resummarize_cluster`) and
-> `syringe/operations/retrieval/{cluster_assign_v4.py,retriever.py}` (read: `run_v4_router`
+> `syringe/operations/retrieval/{cluster_assign_v4.py,retriever.py}` (read: `run_cluster_router`
 > + length-normalized/NER within-cluster ranking). The v3 `cluster_assign.py`,
 > `cluster_router.py`, and all merge/split/decay code were deleted. New `TurnNode.resolved_text`
 > holds the Stage A self-contained paraphrase (embedded + rendered to CoN). Knobs live in
@@ -338,7 +338,7 @@ At retrieval, `link_traversal_hops=1` expands selected turns along reference edg
 
 ## Retrieval Cascade (`syringe/operations/retrieval/retriever.py`) — v4 routing on a v3 cascade body
 
-> **Status (2026-06-28).** Layer 1 routing is now v4: `run_v4_router` does LLM
+> **Status (2026-06-28).** Layer 1 routing is now v4: `run_cluster_router` does LLM
 > query-resolution + global routing over ALL cluster summaries (no centroid shortlist) and
 > returns `resolved_query`/`query_entities`. The retriever embeds the *resolved* query
 > (still enriched with recent turns) and the final turn ranking uses the v4 score
@@ -544,6 +544,31 @@ selector, completeness check, `inject`) is trace-aware for free — no cascade c
 **Span status is three-valued:** `ok` (default) / `degraded` (caught an exception, returned
 a fallback — see below) / `error` (uncaught, span records it and re-raises). A degraded
 span is expected/handled; only `error` means something actually broke the call.
+
+**Prompt capture (`syringe/llm/tracing.py`, `llm_calls` table).** The records above keep
+what the cascade *decided* (`draws.reasoning`, `routed_clusters`, `cascade_trace`) but not
+what it was *asked*. `TracingLLM` wraps every client built by `create_llm(...)` — one
+chokepoint, no call-site changes — and writes each exchange to the `llm_calls` table:
+prompt in, raw response out, plus model/role/latency.
+
+- **`call_site`** is the *calling function* (`stage_a`, `run_cluster_router`, `run_narrator`,
+  `turn_summary`), derived from the stack frame. The span stack can't be used for this:
+  the cascade stages don't open their own spans, so every call inside a draw would be
+  labelled `draw`. `degrade.safe_call` frames are skipped for the same reason (it's handed
+  a bound LLM method, so it would otherwise name every guarded call `safe_call`).
+- **`op_id`** joins each call back to the `draws`/`turns` row it produced, so "which
+  prompts built this dose" is one query. Legacy rows predate the column and read `NULL`.
+- **`parse_ok` / `fallback_path`** make a previously invisible failure legible.
+  `parse_json_into` returns an *all-defaults* schema instance when the model's JSON won't
+  parse, so a router that degraded emits `cluster_ids=[]` — byte-identical to a correct
+  "routed nowhere". `fallback_path` is `native` when the provider's own structured output
+  worked, `prompt_embedded_json` when it fell back to the base class; `parse_ok=0` means
+  that fallback then failed and the caller got defaults, not a decision.
+
+On when observability is on; `SYRINGE_CAPTURE_PROMPTS=0` drops prompt bytes (they're the
+bulk of the volume — each carries the cluster summaries plus the recent window) while
+leaving spans and records intact. `SYRINGE_PROMPT_MAX_CHARS` (default 20000) caps one row.
+Browse it in the UI's **prompts** tab, or inline per-draw under "Prompt chain".
 
 ## Graceful Degradation (`syringe/observability/degrade.py`)
 

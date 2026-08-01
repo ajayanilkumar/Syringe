@@ -114,11 +114,17 @@ def create_llm(role: str = "reasoning", provider: Optional[str] = None,
 
     ``role`` ∈ {"summary","reasoning","agent"}. ``provider``/``model`` override
     env+config. Extra ``kwargs`` pass through to the provider builder
-    (temperature, api_key, base_url, ...)."""
+    (temperature, api_key, base_url, ...).
+
+    The result is wrapped in ``TracingLLM`` so every prompt is captured — the
+    wrapper is inert (a straight delegate) unless observability is on, and this
+    is the one place that has to know about it, so no call site changes."""
     config = config or SyringeConfig()
     prov = resolve_provider(provider, config)
     resolved_model = resolve_model(role, prov, model=model, config=config)
-    return _REGISTRY[prov].builder(model=resolved_model, **kwargs)
+    llm = _REGISTRY[prov].builder(model=resolved_model, **kwargs)
+    from .tracing import TracingLLM
+    return TracingLLM(llm, role=role, provider=prov)
 
 
 _BUILTINS_LOADED = False

@@ -10,8 +10,10 @@ from .factory import make_agent_llm, make_reasoning_llm, make_summary_llm, make_
 from .registry import (create_llm, register_provider, registered_providers,
                        resolve_model, resolve_provider)
 from .stub import StubRetrievalLLM
+from .tracing import TracingLLM, unwrap
 
 __all__ = ["LLMInterface", "ExtractiveLLM", "StubRetrievalLLM",
+           "TracingLLM", "unwrap",
            "create_llm", "register_provider", "registered_providers",
            "resolve_provider", "resolve_model",
            "make_summary_llm", "make_reasoning_llm", "make_agent_llm", "make_tier_llms",

@@ -3,6 +3,7 @@ import { api } from './api'
 import { Eyebrow, Id, Pill, KV, Panel, Score, Pre, Empty } from './components'
 import { ClusterSnapshot } from './ClusterSnapshot'
 import { TraceView } from './TraceView'
+import { PromptsView, CallsForOp } from './PromptsView'
 
 // Merge turns + draws into one chronological timeline. Turns carry turn_id;
 // draws happen "at" a turn_count. We interleave: after turn N, any draws whose
@@ -115,7 +116,7 @@ function ArtifactData({ art }) {
   )
 }
 
-function TurnDetail({ turn, artifacts }) {
+function TurnDetail({ turn, artifacts, llmCalls }) {
   const turnArtifacts = (artifacts || []).filter((a) => a.turn_id === turn.turn_id)
   return (
     <div className="space-y-3">
@@ -183,6 +184,8 @@ function TurnDetail({ turn, artifacts }) {
           </div>
         </Panel>
       ) : null}
+
+      <CallsForOp calls={llmCalls} opId={turn.op_id} />
     </div>
   )
 }
@@ -199,7 +202,7 @@ const TagRow = ({ label, tags }) => (!tags || !tags.length) ? null : (
 )
 
 // ---- detail: a DRAW (dose + route + cascade trace) ----
-function DrawDetail({ draw }) {
+function DrawDetail({ draw, llmCalls }) {
   return (
     <div className="space-y-3">
       <Panel eyebrow="Read path · draw()" title={`Draw #${draw.seq}`}
@@ -246,6 +249,8 @@ function DrawDetail({ draw }) {
           </div>
         </Panel>
       ) : null}
+
+      <CallsForOp calls={llmCalls} opId={draw.op_id} />
 
       <Panel eyebrow="Output" title="Dose (assembled context)">
         {draw.dose_text
@@ -344,7 +349,7 @@ function BaselineSessionView({ bundle, sessionId, tab, setTab, onDeleted }) {
   React.useEffect(() => { if (spans.length && sel === null) setSel(spans.length - 1) }, [spans, sel])
 
   const TabBtn = ({ id, children }) => (
-    <button onClick={() => { setTab(id); window.location.hash = id === 'trace' ? 'trace' : '' }}
+    <button onClick={() => { setTab(id); window.location.hash = id === 'timeline' ? '' : id }}
       className={`text-xs px-2.5 py-1 rounded mono transition-colors
         ${tab === id ? 'bg-accent/15 text-accent' : 'text-muted hover:text-ink'}`}>
       {children}
@@ -363,6 +368,7 @@ function BaselineSessionView({ bundle, sessionId, tab, setTab, onDeleted }) {
         </div>
         <div className="flex items-center gap-2">
           <TabBtn id="timeline">timeline</TabBtn>
+          <TabBtn id="prompts">prompts</TabBtn>
           <TabBtn id="trace">trace</TabBtn>
           <button onClick={() => { if (confirm('Delete this run?')) api.del(sessionId).then(onDeleted) }}
             className="text-[10px] text-muted hover:text-crit mono ml-2">delete</button>
@@ -373,6 +379,8 @@ function BaselineSessionView({ bundle, sessionId, tab, setTab, onDeleted }) {
         <div className="flex-1 overflow-y-auto p-4">
           <TraceView spans={bundle.spans} />
         </div>
+      ) : tab === 'prompts' ? (
+        <PromptsView calls={bundle.llm_calls} />
       ) : (
         <div className="flex-1 flex min-h-0">
           <div className="w-80 border-r border-line flex flex-col shrink-0 bg-ground">
@@ -421,8 +429,10 @@ function MetaBar({ session }) {
 export function SessionView({ sessionId, onDeleted }) {
   const [bundle, setBundle] = React.useState(null)
   const [sel, setSel] = React.useState(null)
-  const [tab, setTab] = React.useState(
-    () => (window.location.hash === '#trace' ? 'trace' : 'timeline'))
+  const [tab, setTab] = React.useState(() => {
+    const h = window.location.hash.replace('#', '')
+    return ['trace', 'prompts'].includes(h) ? h : 'timeline'
+  })
   const [filter, setFilter] = React.useState('all')  // all | turn | draw
 
   React.useEffect(() => {
@@ -456,7 +466,7 @@ export function SessionView({ sessionId, onDeleted }) {
   const shown = filter === 'all' ? timeline : timeline.filter((e) => e.kind === filter)
 
   const TabBtn = ({ id, children }) => (
-    <button onClick={() => { setTab(id); window.location.hash = id === 'trace' ? 'trace' : '' }}
+    <button onClick={() => { setTab(id); window.location.hash = id === 'timeline' ? '' : id }}
       className={`text-xs px-2.5 py-1 rounded mono transition-colors
         ${tab === id ? 'bg-accent/15 text-accent' : 'text-muted hover:text-ink'}`}>
       {children}
@@ -473,6 +483,7 @@ export function SessionView({ sessionId, onDeleted }) {
         </div>
         <div className="flex items-center gap-2">
           <TabBtn id="timeline">timeline</TabBtn>
+          <TabBtn id="prompts">prompts</TabBtn>
           <TabBtn id="trace">trace</TabBtn>
           <button onClick={() => { if (confirm('Delete this run?')) api.del(sessionId).then(onDeleted) }}
             className="text-[10px] text-muted hover:text-crit mono ml-2">delete</button>
@@ -484,6 +495,8 @@ export function SessionView({ sessionId, onDeleted }) {
         <div className="flex-1 overflow-y-auto p-4">
           <TraceView spans={bundle.spans} />
         </div>
+      ) : tab === 'prompts' ? (
+        <PromptsView calls={bundle.llm_calls} />
       ) : (
         <div className="flex-1 flex min-h-0">
           {/* timeline column */}
@@ -516,8 +529,9 @@ export function SessionView({ sessionId, onDeleted }) {
           <div className="flex-1 min-w-0 overflow-y-auto p-4">
             {active
               ? (active.kind === 'turn'
-                  ? <TurnDetail turn={active.data} artifacts={bundle.artifacts} />
-                  : <DrawDetail draw={active.data} />)
+                  ? <TurnDetail turn={active.data} artifacts={bundle.artifacts}
+                      llmCalls={bundle.llm_calls} />
+                  : <DrawDetail draw={active.data} llmCalls={bundle.llm_calls} />)
               : <Empty>Select an event.</Empty>}
           </div>
 
