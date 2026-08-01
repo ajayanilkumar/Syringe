@@ -11,6 +11,10 @@ captures the DURABLE session history the UI needs:
   snapshots  — the graph state (clusters + summaries, turn ids) captured AFTER
                each turn, so the UI can scrub to any point in the session
   spans      — the observability span tree (mirrors JSONLSink), keyed by session
+  llm_calls  — the PROMPT chain: one row per LLM call (every cascade stage, the
+               summarizer, the agent), with the exact prompt text in and the raw
+               response out. ``op_id`` joins these back to the draw/turn they
+               produced, so "which prompt produced this dose" is one query.
 
 One local .db file (default ``.syringe/observability.db``) survives shutdown and
 is fast to query for the run-list + drill-down UI. Large/structured payloads
@@ -144,7 +148,35 @@ CREATE TABLE IF NOT EXISTS eval_runs (
     notes        TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_eval_bench ON eval_runs (benchmark, condition);
+CREATE TABLE IF NOT EXISTS llm_calls (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id    TEXT,
+    op_id         TEXT,                        -- joins to draws.op_id / turns.op_id
+    parent_span_id TEXT,
+    call_site     TEXT,                        -- enclosing span: stage_a|router|...
+    role          TEXT,                        -- summary | reasoning | agent
+    provider      TEXT,
+    model         TEXT,
+    created_at    REAL NOT NULL,
+    latency_ms    REAL,
+    kind          TEXT,                        -- generate | structured
+    prompt        TEXT,                        -- THE prompt sent to the model
+    schema_name   TEXT,                        -- pydantic schema, structured calls
+    response      TEXT,                        -- raw text / JSON of parsed object
+    parse_ok      INTEGER,                     -- 0 = silently degraded to empty
+    fallback_path TEXT,                        -- native | prompt_embedded_json
+    error         TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_llm_session ON llm_calls (session_id);
+CREATE INDEX IF NOT EXISTS ix_llm_op ON llm_calls (session_id, op_id);
 """
+
+# Columns added after the first release — existing .db files predate them, and
+# SQLite has no "ADD COLUMN IF NOT EXISTS", so they're applied by inspection.
+_MIGRATIONS = (
+    ("turns", "op_id", "TEXT"),
+    ("draws", "op_id", "TEXT"),
+)
 
 
 def _j(obj: Any) -> Optional[str]:
@@ -178,7 +210,16 @@ class SQLiteObservabilityStore:
         # durable (SQLite retries internally for the duration).
         self._conn.execute("PRAGMA busy_timeout=30000")
         self._conn.executescript(_SCHEMA)
+        self._migrate()
         self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after a .db was first created. Idempotent."""
+        for table, column, decl in _MIGRATIONS:
+            cols = {r["name"] for r in
+                    self._conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if column not in cols:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
     # ----- writes ------------------------------------------------------- #
     def upsert_session(self, session_id: str, label: Optional[str] = None,
@@ -198,15 +239,17 @@ class SQLiteObservabilityStore:
             self._conn.execute(
                 """INSERT OR REPLACE INTO turns (session_id,turn_id,created_at,
                      user_query,resolved_text,agent_response,turn_summary,cluster_id,
-                     event_date,entities,keyphrases,resources,tool_calls,messages,token_count)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     event_date,entities,keyphrases,resources,tool_calls,messages,
+                     token_count,op_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (session_id, turn["turn_id"], time.time(),
                  turn.get("user_query"), turn.get("resolved_text"),
                  turn.get("agent_response"), turn.get("turn_summary"),
                  turn.get("cluster_id"), turn.get("event_date"),
                  _j(turn.get("entities")), _j(turn.get("keyphrases")),
                  _j(turn.get("resources")), _j(turn.get("tool_calls")),
-                 _j(turn.get("messages")), turn.get("token_count")))
+                 _j(turn.get("messages")), turn.get("token_count"),
+                 turn.get("op_id")))
             self._conn.execute(
                 "UPDATE sessions SET n_turns=n_turns+1, updated_at=? WHERE session_id=?",
                 (time.time(), session_id))
@@ -222,8 +265,8 @@ class SQLiteObservabilityStore:
                 """INSERT INTO draws (session_id,seq,at_turn_count,created_at,query,
                      resolved_query,routed_via,routed_clusters,query_entities,reasoning,
                      scored_turns,cascade_trace,referenced_turn_ids,referenced_artifact_ids,
-                     dose_sections,dose_text,total_tokens,used_memory)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     dose_sections,dose_text,total_tokens,used_memory,op_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (session_id, seq, draw.get("at_turn_count", 0), time.time(),
                  draw.get("query"), draw.get("resolved_query"), draw.get("routed_via"),
                  _j(draw.get("routed_clusters")), _j(draw.get("query_entities")),
@@ -231,7 +274,7 @@ class SQLiteObservabilityStore:
                  _j(draw.get("cascade_trace")), _j(draw.get("referenced_turn_ids")),
                  _j(draw.get("referenced_artifact_ids")), _j(draw.get("dose_sections")),
                  draw.get("dose_text"), draw.get("total_tokens"),
-                 1 if draw.get("used_memory") else 0))
+                 1 if draw.get("used_memory") else 0, draw.get("op_id")))
             self._conn.execute(
                 "UPDATE sessions SET n_draws=n_draws+1, updated_at=? WHERE session_id=?",
                 (time.time(), session_id))
@@ -262,6 +305,27 @@ class SQLiteObservabilityStore:
                  time.time(), artifact.get("tool_name"), artifact.get("artifact_type"),
                  artifact.get("compact_repr"), _j(artifact.get("schema")),
                  artifact.get("row_count"), _j(artifact.get("raw_content"))))
+            self._conn.commit()
+
+    def record_llm_call(self, call: Dict[str, Any]) -> None:
+        """Persist ONE LLM exchange — the exact prompt in, the raw response out.
+
+        This is the layer the derived records (draws.reasoning, cascade_trace)
+        are computed FROM; without it a bad decision is indistinguishable from
+        a bad prompt."""
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO llm_calls (session_id,op_id,parent_span_id,call_site,
+                     role,provider,model,created_at,latency_ms,kind,prompt,
+                     schema_name,response,parse_ok,fallback_path,error)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (call.get("session_id"), call.get("op_id"), call.get("parent_span_id"),
+                 call.get("call_site"), call.get("role"), call.get("provider"),
+                 call.get("model"), call.get("created_at") or time.time(),
+                 call.get("latency_ms"), call.get("kind"), call.get("prompt"),
+                 call.get("schema_name"), call.get("response"),
+                 None if call.get("parse_ok") is None else int(bool(call["parse_ok"])),
+                 call.get("fallback_path"), call.get("error")))
             self._conn.commit()
 
     def record_span(self, span: Dict[str, Any]) -> None:
@@ -314,6 +378,11 @@ class SQLiteObservabilityStore:
         return self._rows("SELECT * FROM spans WHERE session_id=? ORDER BY start_ts",
                           (session_id,))
 
+    def get_llm_calls(self, session_id: str) -> List[dict]:
+        return self._rows(
+            "SELECT * FROM llm_calls WHERE session_id=? ORDER BY created_at, id",
+            (session_id,))
+
     # ----- eval runs (the AAAI results ledger) --------------------------- #
 
     def record_eval_run(self, run: Dict[str, Any]) -> None:
@@ -343,7 +412,8 @@ class SQLiteObservabilityStore:
 
     def delete_session(self, session_id: str) -> None:
         with self._lock:
-            for t in ("turns", "draws", "snapshots", "artifacts", "spans", "sessions"):
+            for t in ("turns", "draws", "snapshots", "artifacts", "spans",
+                      "llm_calls", "sessions"):
                 self._conn.execute(f"DELETE FROM {t} WHERE session_id=?", (session_id,))
             self._conn.commit()
 

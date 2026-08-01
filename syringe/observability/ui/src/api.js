@@ -13,5 +13,6 @@ export const api = {
   session: (id) => get(`/sessions/${id}`),
   full: (id) => get(`/sessions/${id}/full`),
   snapshotAt: (id, turnCount) => get(`/sessions/${id}/snapshot?turn_count=${turnCount}`),
+  llmCalls: (id) => get(`/sessions/${id}/llm_calls`),
   del: (id) => fetch(`${base}/sessions/${id}`, { method: 'DELETE' }),
 }

@@ -40,6 +40,33 @@ def set_store(store: Optional[SQLiteObservabilityStore]) -> None:
     _STORE = store
 
 
+def record_llm_call(call: Dict[str, Any]) -> None:
+    """Write one captured LLM exchange (see ``syringe.llm.tracing``) to the
+    shared store. Never raises.
+
+    Reaching here means an observed session is active (the caller gates on a
+    live tracer), so this deliberately does NOT re-check ``observe_enabled()``
+    — that only reads the env var and would drop every call from a run enabled
+    via ``Syringe(observe=True)``."""
+    if not call.get("session_id"):
+        return
+    try:
+        get_store().record_llm_call(call)
+    except Exception:
+        pass  # capture must never break a run
+
+
+def _current_op_id() -> Optional[str]:
+    """op_id of the enclosing draw/ingest span — the join key from a turn or
+    draw to the LLM calls that produced it."""
+    try:
+        from .trace import _span_stack
+        stack = _span_stack.get()
+        return stack[-1].op_id if stack else None
+    except Exception:
+        return None
+
+
 def _tool_calls(turn) -> List[dict]:
     out = []
     for tc in getattr(turn, "tool_calls", []) or []:
@@ -262,6 +289,7 @@ class Recorder:
                 "tool_calls": _tool_calls(turn),
                 "messages": _messages(turn),
                 "token_count": getattr(turn, "token_count", 0),
+                "op_id": _current_op_id(),
             })
             # Tier 3: persist this turn's artifacts with their FULL data (rows),
             # so the UI shows real results, not just the row-count shape.
@@ -325,6 +353,7 @@ class Recorder:
                 "dose_text": dose_text,
                 "total_tokens": dose.total_tokens,
                 "used_memory": meta.get("used_memory", False),
+                "op_id": _current_op_id(),
             })
         except Exception:
             pass
