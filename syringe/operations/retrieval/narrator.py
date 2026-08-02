@@ -87,8 +87,17 @@ is and what has been established. Do not restate the turns."""
 _PROMPT = """You are assembling the context an agent will use to answer ONE query.
 You can see every piece of evidence that was retrieved. Write the briefing.
 
-QUERY:
+QUERY (already resolved to self-contained form -- pronouns/ellipsis from the raw \
+utterance are already filled in; every name here is the actual subject):
 {query}
+
+WHY THIS THREAD WAS ROUTED HERE (the router's own reasoning -- context, not \
+instruction; it may name the specific sub-topic the query is really after):
+{router_reasoning}
+
+QUERY SHAPE: {query_shape_upper} (decided upstream at routing time; do not \
+re-decide, apply it):
+{query_shape_instruction}
 
 RETRIEVED TURNS:
 {turns}
@@ -104,11 +113,10 @@ Produce:
 2. turns — the evidence that actually helps answer the query, MOST USEFUL FIRST. \
 For each, give its EXACT turn_id and one or two sentences of what it contributes. \
 Keep names, numbers, dates and quoted values EXACTLY as written. DEDUPLICATE: if \
-two turns say the same thing, emit ONE. Drop turns the query does not need — for \
-a POINTED query a shorter, sharper context is better than a complete one. For an \
-AGGREGATING query ("what activities", "in what ways", "list all") the opposite \
-holds: keep every turn that contributes a DISTINCT item, since dropping one \
-silently truncates the answer.
+two turns say the same thing, emit ONE. Apply the QUERY SHAPE above: for a \
+POINTED query a shorter, sharper context is better than a complete one; for an \
+AGGREGATING query keep every turn that contributes a DISTINCT item, since \
+dropping one silently truncates the answer rather than just shortening it.
 3. artifact_ids — EXACT ids of artifacts whose actual VALUES the agent needs. \
 Each is listed with what it costs to include; that cost comes out of the same \
 budget as your turns, so an artifact you include is evidence you cannot write. \
@@ -125,6 +133,18 @@ THIS query, and drop it otherwise. You are the last stage — whatever you leave
 out does not reach the agent.
 
 Be dense and specific. Every sentence must earn its place."""
+
+_SHAPE_INSTRUCTIONS = {
+    "pointed": (
+        "Usually one or two turns earn a place. Every extra turn dilutes the "
+        "briefing, so do not keep one \"just in case\" — it must carry "
+        "information the query needs."),
+    "aggregating": (
+        "Keep EVERY turn contributing a DISTINCT item to the answer, however "
+        "many that is. Dropping one does not make the answer shorter, it makes "
+        "it WRONG — the agent reports part of the list as though it were all "
+        "of it."),
+}
 
 
 def _render_turn_for_narrator(turn, max_chars: int = 400) -> str:
@@ -233,10 +253,17 @@ def _enforce_budget(out: NarratedDose, budget: int,
 
 
 def run_narrator(query: str, memory, syringe: "Syringe",
-                 budget: Optional[int] = None) -> Optional[NarratedDose]:
+                 budget: Optional[int] = None,
+                 router_reasoning: str = "",
+                 query_shape: str = "pointed") -> Optional[NarratedDose]:
     """Compose the dose. Returns ``None`` when narration is off or there is
     nothing to narrate; raises ``NarratorError`` only under ``narrator_strict``.
-    """
+
+    ``query`` MUST be the router's ``resolved_query`` (see graph.py's
+    ``_memory_to_dose``) — a narrator composing against a raw pronoun-laden
+    query cannot judge relevance any better than the selector could.
+    ``router_reasoning``/``query_shape`` are the router's own judgment, passed
+    through instead of the narrator re-deriving "is this aggregating?" cold."""
     cfg = syringe.config
     if not getattr(cfg, "use_narrator", False) or memory.is_empty():
         return None
@@ -254,9 +281,16 @@ def run_narrator(query: str, memory, syringe: "Syringe",
         if t is None:
             continue
         valid_turn_ids.add(it.source_turn_id)
-        tag = " (recent)" if (it.reasoning or "").startswith("recent") else ""
+        reason = (it.reasoning or "").strip()
+        tag = " (recent)" if reason.startswith("recent") else ""
+        # Selector reasoning propagated forward, not just logged: WHY the
+        # selector kept this turn is exactly what the narrator needs to decide
+        # whether it still earns a place under a token budget -- without it the
+        # narrator re-derives relevance from the turn text alone, blind to what
+        # the prior stage already concluded.
+        reason_tag = f" (selector: {reason})" if reason and not tag else ""
         rendered_turns.append(
-            f"[turn {it.source_turn_id}]{tag} {_render_turn_for_narrator(t)}")
+            f"[turn {it.source_turn_id}]{tag}{reason_tag} {_render_turn_for_narrator(t)}")
 
     # Each artifact is offered with the EXACT token cost of including it, since
     # that is what it will cost in the dose -- rendered verbatim from the store,
@@ -277,8 +311,12 @@ def run_narrator(query: str, memory, syringe: "Syringe",
             f"[{aid}] (from turn {a.turn_id}; ~{cost} tokens to include) "
             f"{(a.compact_repr or '')[:200]}")
 
+    shape = query_shape if query_shape in _SHAPE_INSTRUCTIONS else "pointed"
     prompt = _PROMPT.format(
         query=query,
+        router_reasoning=router_reasoning.strip() or "(none given)",
+        query_shape_upper=shape.upper(),
+        query_shape_instruction=_SHAPE_INSTRUCTIONS[shape],
         turns="\n".join(rendered_turns) or "(none)",
         artifacts="\n".join(rendered_arts) or "(none)",
         budget=budget,
@@ -291,7 +329,11 @@ def run_narrator(query: str, memory, syringe: "Syringe",
     last_err = ""
     for attempt in range(attempts):
         try:
-            out = syringe.reasoning_llm.generate_structured(
+            # Light tier: the narrator composes/trims already-retrieved evidence
+            # against a token budget -- a narrower task than the reasoning tier's
+            # job (Stage A ingest, cluster routing), which decide the SESSION's
+            # structure. See turn_selector.py for the same tier choice.
+            out = syringe.summary_llm.generate_structured(
                 prompt, NarratedDose,
                 max_tokens=int(getattr(cfg, "narrator_max_tokens", 1200)))
             out, problems = _validate(out, valid_turn_ids, valid_artifact_ids)

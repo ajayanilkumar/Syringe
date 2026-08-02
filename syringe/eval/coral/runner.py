@@ -37,10 +37,16 @@ from .loader import CoralSession, CoralTurn
 # --------------------------------------------------------------------------- #
 
 _TOK = re.compile(r"[a-z0-9']+")
+_CURLY_QUOTES = str.maketrans({"’": "'", "‘": "'"})
 
 
 def _tok(text: str) -> List[str]:
-    return _TOK.findall((text or "").lower())
+    # Normalize typographic apostrophes (’) to straight ('): LLM-generated text
+    # (resolved queries, entities) defaults to curly quotes, and without this
+    # normalization "Harris's" tokenizes as one discriminative token but
+    # "Harris’s" splits into "harris" + "s", silently destroying the BM25
+    # signal on any possessive of a corpus-rare name.
+    return _TOK.findall((text or "").translate(_CURLY_QUOTES).lower())
 
 
 class BM25Index:

@@ -245,9 +245,9 @@ Return ONLY a JSON list of {n} objects: [{{"user": "...", "assistant": "..."}}, 
 # Leak gate (doc §1 design trap, FINDINGS F4)
 # --------------------------------------------------------------------------- #
 # The experiment's whole validity rests on the ELLIPTICAL bridge being lexically
-# WEAK: it must NOT re-share the anchor's CONCEPT NOUNS, or the existing entity/
-# keyword-overlap reference link (graph.py:_wire_reference_links) bridges it with
-# ZERO fact-level machinery — a baseline "pass" for the wrong reason.
+# WEAK: it must NOT re-share the anchor's CONCEPT NOUNS, or the existing turn-level
+# embedding similarity in Stage 1 of the reference link (graph.py:_wire_reference_link)
+# bridges it with ZERO fact-level machinery — a baseline "pass" for the wrong reason.
 #
 # F4 reported bridge∩anchor = 7-11 "content words", but that raw metric counts
 # CONVERSATIONAL FILLER ("hey", "thing", "way", "definitely") as leaks. Measured

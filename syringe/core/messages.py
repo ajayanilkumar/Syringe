@@ -200,7 +200,8 @@ def _call_name(tc: Any) -> str:
 
 
 def render_turn(turn: Any, *, max_chars: int = 300, with_id: bool = True,
-                prefer_summary: bool = True, with_date: bool = True) -> str:
+                prefer_summary: bool = True, with_date: bool = True,
+                with_entities: bool = False) -> str:
     """Render a TurnNode for a cascade prompt — THE single rendering path.
 
     Uses the turn's ``.messages`` exchange when present (message path); otherwise
@@ -219,6 +220,14 @@ def render_turn(turn: Any, *, max_chars: int = 300, with_id: bool = True,
     group "made me feel accepted" over the one saying she "went yesterday" --
     from undated summaries the two look equally on-topic, and the dose then had
     no way to yield the right date.
+
+    ``with_entities``: append the turn's own extracted entities/keyphrases as a
+    trailing ``[entities: ...]`` tag, OUTSIDE the ``max_chars`` truncation (a
+    long body must not crowd out the short entity list the selector needs to
+    discriminate "mentions this org in passing" from "the entity this query is
+    actually about"). Off by default (most render_turn call sites are the
+    router's recent-turns view or the narrator, which already gets the full
+    text) — turned on for the turn selector's candidate rendering.
     """
     tid = getattr(turn, "turn_id", "?")
     prefix = f"Turn {tid}: " if with_id else ""
@@ -248,4 +257,11 @@ def render_turn(turn: Any, *, max_chars: int = 300, with_id: bool = True,
         text = f"{summary} || {body}" if body else summary
     else:
         text = body or summary
-    return (prefix + text)[:len(prefix) + max_chars]
+    rendered = (prefix + text)[:len(prefix) + max_chars]
+    if with_entities:
+        ents = list(getattr(turn, "entities", None) or [])
+        kps = list(getattr(turn, "keyphrases", None) or [])
+        tags = ents + [k for k in kps if k not in ents]
+        if tags:
+            rendered += f"  [entities: {', '.join(tags)}]"
+    return rendered

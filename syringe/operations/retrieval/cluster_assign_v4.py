@@ -24,7 +24,7 @@ by construction because Stage A reasons with global cluster visibility.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -62,6 +62,11 @@ class _RouteDecision(BaseModel):
     cluster_ids: List[str] = Field(default_factory=list,
                                    description="relevant cluster_ids, most relevant first")
     reasoning: str = Field(default="")
+    # Computed here because the router already has to reason about "how many
+    # clusters does this need" (the exact same pointed-vs-aggregating judgment);
+    # reused downstream by the selector, completeness check, and narrator instead
+    # of each re-deriving it cold from raw text.
+    query_shape: Literal["pointed", "aggregating"] = Field(default="pointed")
 
 
 # --------------------------------------------------------------------------- #
@@ -112,15 +117,28 @@ question asks "WHEN did X happen" and is answered from this text alone — the r
 does not have the turn date and cannot do the arithmetic. If CURRENT TURN DATE is \
 "(unknown)", leave relative expressions as they are.
 3. entities: list the salient named entities / key noun phrases from the WHOLE \
-exchange — the resolved turn AND the response/tool output above (people, orgs, \
-places, events, tables, tasks, products). Do NOT include greetings, filler, or \
-pronouns.
+exchange — the resolved turn AND the response/tool output above. Include:
+   - people, organizations, places, events
+   - named things this exchange is ABOUT: products, tables, tasks, files, ids, \
+titles, campaigns
+   - the SPECIFIC sub-topic if one is named (not just the parent entity) — \
+"horse fighting", "wildlife poaching", "the Michaelis-Menten equation" are each \
+their own entity alongside the org/person they belong to, not folded into it.
+   Do NOT include: greetings, filler, pronouns, generic common nouns with no \
+identifying value ("the organization", "the report", "an event").
+   CASING: write each entity in its natural, title/proper-noun casing as it \
+normally appears ("Network for Animals", not "NETWORK FOR ANIMALS" or "network \
+for animals") — downstream matching is case-insensitive, so casing only affects \
+readability, not correctness; consistency is not required across turns.
    INCLUDE ALTERNATE NAMES. When something is introduced with other names, \
 abbreviations, codes, or a parent entity — "Explorer 22 (known as S-66B; also \
 called BE-B or Beacon Explorer-B)", "the First Bulgarian Empire" — list EACH of \
 those forms as its own entity. A later question will name the thing one way while \
 the source that answers it uses another, and only the forms listed here can bridge \
 that gap.
+   Aim for the smallest list that covers everything a later, differently-worded \
+question about THIS exchange would need to match against — usually 3-8 entries; \
+do not pad with restatements of the same entity.
 4. summary: ONE short sentence (two only if unavoidable) saying what this exchange \
 was about. This feeds the thread-level summary, not the answer — the turn's own \
 text is kept verbatim elsewhere, so do NOT restate its content, list its results, \
@@ -148,6 +166,9 @@ Instructions:
 2. query_entities: salient entities/noun phrases in the resolved query.
 3. cluster_ids: the cluster_id of the thread this query belongs to. Use the EXACT \
 ids shown above.
+4. query_shape: "pointed" or "aggregating" (see below). Every downstream stage \
+(turn selection, completeness, narration) reuses THIS judgment instead of \
+re-deciding it, so get it right once here.
 
 Each cluster line may carry [keywords: ...] — vocabulary pooled from EVERY turn \
 in that thread, so it can reveal content the one-line summary had no room for. \
@@ -306,6 +327,7 @@ def run_v4_router(query: str, syringe: "Syringe") -> ClusterRouteDecision:
         out = ClusterRouteDecision(cluster_ids=[], reasoning="No clusters yet.")
         out.resolved_query = query
         out.query_entities = []
+        out.query_shape = "pointed"
         return out
 
     k = getattr(syringe.config, "k_prev_turns", 6)
@@ -321,4 +343,5 @@ def run_v4_router(query: str, syringe: "Syringe") -> ClusterRouteDecision:
     out = ClusterRouteDecision(cluster_ids=cluster_ids, reasoning=route.reasoning or "")
     out.resolved_query = (route.resolved_query or query).strip()
     out.query_entities = [e.strip() for e in (route.query_entities or []) if e.strip()]
+    out.query_shape = route.query_shape if route.query_shape in ("pointed", "aggregating") else "pointed"
     return out

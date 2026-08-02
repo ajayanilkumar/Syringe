@@ -148,8 +148,7 @@ def main():
             SyringeConfig(context_budget=args.budget,
                           generate_summaries=True,
                           always_include_recent_k=4, use_reference_links=True,
-                          reference_link_m=3, reference_link_threshold=0.5,
-                          link_traversal_hops=1, query_enrich_recent_k=2,
+                          reference_expand=True, query_enrich_recent_k=2,
                           extract_metadata=True),
             summary_llm=summary_llm, reasoning_llm=reasoning_llm,
             observe_label=f"convmem syringe · {args.provider}")

@@ -9,7 +9,7 @@ empty (a self-contained turn that legitimately needs nothing).
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Set
+from typing import TYPE_CHECKING, List, Optional, Set
 
 from ...schemas import CompletenessCheck, MemoryItem
 
@@ -19,15 +19,24 @@ if TYPE_CHECKING:
 
 _PROMPT = """An agent is about to handle the CURRENT query using the assembled \
 context below. Your job is a RECALL safety check: is anything the query plainly \
-needs MISSING from this context?
+needs MISSING from this context? This is an ADVERSARIAL re-check of the turn \
+selector's own decision -- the selector already rejected every "AVAILABLE" turn \
+below once; your job is to catch it if that rejection was wrong for even one of \
+them, not to rubber-stamp it.
 
 CURRENT QUERY:
 {query}
 
+QUERY SHAPE: {query_shape_upper}
+{query_shape_instruction}
+
 ASSEMBLED CONTEXT (turn ids already included: {included}):
 {context}
 
-AVAILABLE PAST TURNS NOT YET INCLUDED:
+EVERY OTHER TURN IN THIS CLUSTER, NOT YET INCLUDED (the selector saw these and \
+chose not to select them -- check each one specifically: does it state, imply, \
+or contribute a fact this query needs that the assembled context above does not \
+already have?):
 {candidates}
 
 If the assembled context is sufficient, set complete=true. Otherwise list \
@@ -35,26 +44,76 @@ missing_turn_ids from the available turns that should be added. Bias toward \
 completeness — if a turn is plausibly needed and isn't included, add it. Do not \
 add turns that are clearly irrelevant."""
 
+_SHAPE_INSTRUCTIONS = {
+    "pointed": "One missed turn here is a wrong answer, not a short one -- check "
+              "carefully, but do not add turns just because they mention the "
+              "same entity.",
+    "aggregating": "This query's answer is the FULL set of distinct items the "
+                   "evidence supports. A dose that already looks complete "
+                   "(several turns, reasonable length) can still be silently "
+                   "missing one sibling item -- that failure does NOT show up "
+                   "as an empty or short context, so judge each candidate "
+                   "individually: does it add an item not already covered?",
+}
 
-def run_completeness_check(query: str, memory: "Memory", syringe: "Syringe") -> None:
-    """Mutate ``memory`` in place, adding any missing turns the LLM flags."""
+
+def run_completeness_check(query: str, memory: "Memory", syringe: "Syringe",
+                          candidate_turn_ids: Optional[List[int]] = None,
+                          query_shape: str = "pointed") -> None:
+    """Mutate ``memory`` in place, adding any missing turns the LLM flags.
+
+    ``candidate_turn_ids``: restrict the "not yet included" pool to these turns
+    (the routed cluster's own candidates) rather than every turn in the session.
+    Once routing has committed to a cluster, checking turns from unrelated
+    threads both wastes budget and dilutes the one LLM call across candidates
+    that were never in play. ``None`` keeps the old whole-session behavior (used
+    only when no cluster was routed at all, so there is nothing to scope to).
+
+    This is the "no way we can miss any context within the correct cluster" recall
+    backstop: framed adversarially (re-check the selector's OWN rejections, not a
+    generic "is anything missing"), shows every within-cluster candidate the
+    selector saw rather than a truncated/undifferentiated slice, and — for an
+    AGGREGATING query — runs on the REASONING tier (not the light summary tier):
+    "did we drop a sibling item" is exactly the judgment call the light tier was
+    shown to get wrong (LoCoMo multi-hop/temporal doses missing gold siblings)."""
     if memory.is_empty():
         return
     included: Set[int] = {it.source_turn_id for it in memory.items
                           if it.source_turn_id is not None}
-    candidates = [t for tid, t in sorted(syringe.turns.items()) if tid not in included]
+    if candidate_turn_ids is not None:
+        pool = [(tid, syringe.turns[tid]) for tid in candidate_turn_ids
+                if tid in syringe.turns]
+    else:
+        pool = list(syringe.turns.items())
+    candidates = [t for tid, t in sorted(pool) if tid not in included]
     if not candidates:
         return
 
     from ...core.messages import render_turn
-    cand_lines = "\n".join(
-        render_turn(t, max_chars=140) for t in candidates[-30:]  # cap the prompt
-    )
-    ctx = memory.to_string() if hasattr(memory, "to_string") else "\n".join(
-        it.content for it in memory.items)
+    # Cluster-scoped candidates are the routed cluster's OWN turns, already a
+    # small pool by construction -- show all of them rather than truncating to
+    # the most-recent 30 (the old whole-session cap), since a dropped-but-real
+    # candidate from earlier in a long cluster is exactly what this check exists
+    # to catch. Still cap defensively against a pathologically huge cluster.
+    shown = candidates if len(candidates) <= 60 else candidates[-60:]
+    cand_lines = "\n".join(render_turn(t, max_chars=140, with_entities=True) for t in shown)
+    # Include WHY each already-included item is there (the selector's own
+    # reasoning), not just its text -- so this check can weigh "the selector
+    # kept this because X" against a rejected candidate, instead of judging
+    # both sides on raw content alone.
+    ctx = "\n".join(
+        f"{it.content}" + (f"  (kept because: {it.reasoning})" if it.reasoning else "")
+        for it in memory.items)
+    shape = query_shape if query_shape in _SHAPE_INSTRUCTIONS else "pointed"
     prompt = _PROMPT.format(query=query, included=sorted(included),
-                            context=ctx[:4000], candidates=cand_lines)
+                            context=ctx[:4000], candidates=cand_lines,
+                            query_shape_upper=shape.upper(),
+                            query_shape_instruction=_SHAPE_INSTRUCTIONS[shape])
     from ...observability import safe_call
+    # Light tier: only Stage A (ingest) and the cluster router use the
+    # reasoning tier. This check re-examines an already-narrowed candidate set
+    # (the routed cluster's own turns), a narrower task than deciding the
+    # session's structure.
     check = safe_call(
         syringe.summary_llm.generate_structured, prompt, CompletenessCheck,
         max_tokens=syringe.config.retrieval_max_tokens, fallback=None,

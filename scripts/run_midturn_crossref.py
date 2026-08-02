@@ -86,19 +86,20 @@ def _overlap(a: str, b: str) -> List[str]:
 #     key is out of credit, and the codebase default provider is now OpenAI, so we
 #     let the provider factory build the LLM from config (needs OPENAI_API_KEY).
 #   * The EMBEDDING side stays on GEMINI on purpose. Syringe's reference-link
-#     threshold (reference_link_threshold=0.5) is an absolute cosine cutoff
-#     calibrated to Gemini's distribution. Swapping the embedding model (e.g. to
-#     OpenAI or MiniLM) changes that distribution and can flip baseline recall — a
-#     model-swap artifact, NOT a real architecture gap (see FINDINGS F5). Holding
-#     the embedding space constant means any miss we see is a genuine chained-
-#     reference gap, and the baseline-vs-treatment delta stays comparable.
+#     Stage-1 gate (reference_similarity_threshold=0.70) is an absolute cosine
+#     cutoff calibrated to Gemini's distribution. Swapping the embedding model
+#     (e.g. to OpenAI or MiniLM) changes that distribution and can flip baseline
+#     recall — a model-swap artifact, NOT a real architecture gap (see FINDINGS
+#     F5). Holding the embedding space constant means any miss we see is a
+#     genuine chained-reference gap, and the baseline-vs-treatment delta stays
+#     comparable.
 # Override via SYRINGE_EMBED_MODEL / SYRINGE_LLM_PROVIDER / SYRINGE_{SUMMARY,REASONING}_MODEL.
 # SYRINGE_EMBED_PROVIDER: "gemini" (default) | "openai". OpenAI is a fallback for when
 # the Gemini free-tier embedding quota is exhausted (F12). IMPORTANT (F5): OpenAI's cosine
-# distribution differs from Gemini's, so absolute numbers and the reference_link_threshold
-# calibration are NOT comparable across providers — but the baseline-vs-treatment DELTA
-# stays valid as long as BOTH runs use the same provider. Never mix providers in one
-# comparison.
+# distribution differs from Gemini's, so absolute numbers and the
+# reference_similarity_threshold calibration are NOT comparable across providers —
+# but the baseline-vs-treatment DELTA stays valid as long as BOTH runs use the
+# same provider. Never mix providers in one comparison.
 EMBED_PROVIDER = os.getenv("SYRINGE_EMBED_PROVIDER", "gemini").lower()
 _DEFAULT_EMBED_MODEL = {"gemini": "gemini-embedding-001", "openai": "text-embedding-3-small"}
 EMBED_MODEL = os.getenv("SYRINGE_EMBED_MODEL", _DEFAULT_EMBED_MODEL.get(EMBED_PROVIDER, "gemini-embedding-001"))

@@ -23,6 +23,7 @@ from .base import LLMInterface
 from ..schemas import (
     ClusterAssignmentDecision,
     ClusterRouteDecision,
+    ReferenceLinkVerification,
     RecencyDecision,
     TurnSelection,
     TurnSelectionDecision,
@@ -59,6 +60,11 @@ class StubRetrievalLLM(LLMInterface):
                 selections=[TurnSelection(turn_id=i, reasoning="stub") for i in ids])
         if schema is ClusterAssignmentDecision:
             return self._assign_cluster_stub(prompt)
+        if schema is ReferenceLinkVerification:
+            # Recall-maximal, same philosophy as the router/turn-selector stubs
+            # above: Stage 1 already did the cross-cluster + similarity
+            # filtering, so the stub always confirms what Stage 1 found.
+            return ReferenceLinkVerification(is_reference=True, reasoning="stub")  # type: ignore[return-value]
         if schema.__name__ == "StageADecision":
             # v4 write-path Stage A: deterministic assignment (content-word overlap),
             # resolved_text == raw turn, entities == its content words.

@@ -10,16 +10,35 @@ self-contained turn inject NOTHING.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List
+from typing import TYPE_CHECKING, List, Optional
 
 from ...schemas import Memory, MemoryItem, RouteTrace, ScoredTurn
 from ...utils.similarity import cosine_similarity
 from ...utils.tracelog import log_step
 from .cluster_assign_v4 import run_v4_router
-from .turn_selector import run_turn_selector
+from .turn_selector import (
+    _candidate_turn_ids,
+    run_turn_selector,
+    run_turn_selector_iteration2,
+)
 
 if TYPE_CHECKING:
     from ...core.graph import Syringe
+
+
+def _reference_candidate_ids(selected_ids: List[int], syringe: "Syringe") -> List[int]:
+    """Iteration-2 candidates: each iteration-1-selected turn's own reference
+    link (at most one, per graph.py::_wire_reference_link), deduped against
+    selected_ids itself. Order-preserving, first-seen."""
+    out: List[int] = []
+    seen = set(selected_ids)
+    for tid in selected_ids:
+        turn = syringe.turns.get(tid)
+        for ref in (turn.references if turn else []):
+            if ref in syringe.turns and ref not in seen:
+                out.append(ref)
+                seen.add(ref)
+    return out
 
 
 class Retriever:
@@ -70,6 +89,7 @@ class Retriever:
                 exclude=f"{resolved_query} {' '.join(getattr(route, 'query_entities', []))}"),
             routed_via="router" if route.cluster_ids else "no_cluster",
             reasoning=route.reasoning,
+            query_shape=getattr(route, "query_shape", "pointed"),
         )
         log_step("cluster_router", cluster_ids=route.cluster_ids,
                  resolved_query=resolved_query, reasoning=route.reasoning)
@@ -80,17 +100,30 @@ class Retriever:
             if recent_ids:
                 self._add_turns(mem, recent_ids, syringe, kind="recent",
                                 reasoning="recent context; router selected no cluster")
-            self._run_completeness(mem, query, syringe)
+            # No cluster was routed, so there is nothing to scope to —
+            # candidate_turn_ids stays None (whole-session fallback).
+            self._run_completeness(mem, resolved_query, syringe,
+                                   query_shape=route.query_shape)
             mem.used_memory = not mem.is_empty()
             log_step("draw_exit", via="no_cluster",
                      injected_turns=len(mem.items), recent_ids=recent_ids)
             return mem
 
         # --- Layer 2: turn selector ---
-        turn_dec = run_turn_selector(query, q_emb, route.cluster_ids, syringe,
+        # resolved_query, NOT the raw query: the router already resolved pronouns/
+        # ellipsis ("it" -> "the Network for Animals") -- passing the raw query
+        # here threw that resolution away and made the selector reason over the
+        # same ambiguous pronoun the router had just fixed. Measured on CORAL:
+        # every "How does it ..." query resolved correctly at the router but the
+        # selector still saw "it", and fixated on whichever candidate merely
+        # NAMES the entity (the introductory turn) since nothing distinguished it
+        # from the turn that actually answers the specific sub-question.
+        turn_dec = run_turn_selector(resolved_query, q_emb, route.cluster_ids, syringe,
                                      hybrid_query=enriched_query,
                                      query_entities=query_entities,
-                                     trace=mem.cascade_trace)
+                                     trace=mem.cascade_trace,
+                                     router_reasoning=route.reasoning,
+                                     query_shape=route.query_shape)
         selected_ids = [s.turn_id for s in turn_dec.selections]
         reason_by_turn = {s.turn_id: s.reasoning for s in turn_dec.selections}
         # always fold in the recency-relevant turns the gate flagged
@@ -114,30 +147,35 @@ class Retriever:
                         if nb in syringe.turns and nb not in selected_ids:
                             selected_ids.append(nb)
                             reason_by_turn.setdefault(nb, "adjacent to selected turn")
-        # LINK TRAVERSAL (OFF by default; link_traversal_hops=0).
-        # Rationale when it was on: reference links bridge clusters, so a selected
-        # turn reaches related evidence that scattered into a cluster the router
-        # did not pick. The problem is what those links are: _wire_reference_links
-        # promotes ANY pair sharing one entity straight to threshold
-        # (`sim = max(sim, thr)`), so in a conversation where one name recurs the
-        # reference graph is near-complete — and traversal then admitted whatever it
-        # reached, unjudged. Set >0 to restore (ablation arm). Note the fact-link
-        # mechanism (use_fact_links) also writes into turn.references, so enabling
-        # that for its own ablation implies re-enabling traversal here.
-        hops = getattr(syringe.config, "link_traversal_hops", 0)
-        frontier = list(selected_ids)
-        for _ in range(max(0, hops)):
-            nxt = []
-            for tid in frontier:
-                turn = syringe.turns.get(tid)
-                for ref in (turn.references if turn else []):
-                    if ref in syringe.turns and ref not in selected_ids:
-                        selected_ids.append(ref)
-                        reason_by_turn.setdefault(ref, "linked to selected turn")
-                        nxt.append(ref)
-            frontier = nxt
-            if not frontier:
-                break
+        # ITERATION 2: cross-cluster reference expansion (replaces the old flat,
+        # unjudged link-traversal BFS — see turn_selector.run_turn_selector_iteration2
+        # for the full rationale). Each iteration-1-selected turn's (at most one,
+        # per graph.py::_wire_reference_link) cross-cluster reference is collected
+        # as a candidate and put through a SECOND turn-selector call that judges
+        # each one against the query — iteration 1's own selections are never
+        # revisited. Off via config.reference_expand=False (ablation arm; replaces
+        # link_traversal_hops).
+        if getattr(syringe.config, "reference_expand", True):
+            ref_cand_ids = _reference_candidate_ids(selected_ids, syringe)
+            if ref_cand_ids:
+                iter2_dec = run_turn_selector_iteration2(
+                    resolved_query, ref_cand_ids, turn_dec.selections, syringe,
+                    trace=mem.cascade_trace,
+                    router_reasoning=route.reasoning,
+                    query_shape=route.query_shape)
+                for s in iter2_dec.selections:
+                    if s.turn_id not in selected_ids:
+                        selected_ids.append(s.turn_id)
+                        reason_by_turn[s.turn_id] = (
+                            f"pulled in via cross-cluster reference from a "
+                            f"selected turn, judged useful: {s.reasoning}")
+                mem.cascade_trace["turn_selector_iteration2"] = "; ".join(
+                    f"{s.turn_id}: {s.reasoning}" for s in iter2_dec.selections
+                ) or "none accepted"
+            else:
+                mem.cascade_trace["turn_selector_iteration2"] = "skipped: no reference candidates"
+        else:
+            mem.cascade_trace["turn_selector_iteration2"] = "skipped: reference_expand=False"
         mem.cascade_trace["turn_selector"] = "; ".join(
             f"{s.turn_id}: {s.reasoning}" for s in turn_dec.selections) or "none"
         # Record what Tier 2 actually chose, HERE rather than in _budget_trim.
@@ -192,8 +230,14 @@ class Retriever:
                  n_selected=len(turn_dec.selections))
 
         # --- Completeness check (recall safety): back-fill missing turns + their
-        #     artifacts. Runs last so it sees the full assembled context. ---
-        self._run_completeness(mem, query, syringe)
+        #     artifacts. Runs last so it sees the full assembled context. Scoped to
+        #     the ROUTED cluster(s)' own candidates (same set the selector saw) --
+        #     once routing has committed to a cluster, "anything missing" means
+        #     missing from THIS cluster, not the whole session. resolved_query so
+        #     this reasons over the same self-contained form the selector did.
+        self._run_completeness(mem, resolved_query, syringe,
+                               candidate_turn_ids=_candidate_turn_ids(route.cluster_ids, syringe),
+                               query_shape=route.query_shape)
 
         mem.used_memory = not mem.is_empty()
         log_step("draw_exit", via="full_cascade", injected_turns=len(mem.items),
@@ -202,21 +246,35 @@ class Retriever:
 
     # -- helpers --
 
-    def _run_completeness(self, mem: Memory, query: str, syringe) -> None:
+    def _run_completeness(self, mem: Memory, query: str, syringe,
+                         candidate_turn_ids: Optional[List[int]] = None,
+                         query_shape: str = "pointed") -> None:
         """Recall-safety pass: back-fill any turns the cascade under-selected.
         Their artifacts ride along automatically — the narrator collects every
         artifact carried by a retrieved turn. Shared by every memory-injecting
         exit (the two early-exits and the deep Layer-2 path) so recall safety is
         uniform — not only on the deepest path. No-op when disabled or empty.
 
-        Gated on dose fill: only fires when the assembled memory is small
-        relative to the budget (completeness_trigger_ratio). A well-filled dose
-        means the cascade already found plenty — a second recall pass there only
-        back-fills noise that the budget trim would cut anyway."""
+        ``candidate_turn_ids``: scope the check to these turns (the routed
+        cluster's own candidates) rather than the ENTIRE session. Once routing
+        has already committed to a cluster, "is anything missing" should mean
+        "anything missing from what this cluster actually contains" — checking
+        the whole session both wastes tokens re-considering turns from unrelated
+        threads and dilutes the one LLM call across far more candidates than are
+        ever going to matter. ``None`` (the no-cluster early-exit path, where
+        there IS no cluster to scope to) falls back to the whole session.
+
+        Gated on dose fill (``completeness_trigger_ratio``) for a POINTED query —
+        a well-filled dose there means the cascade already found plenty. An
+        AGGREGATING query bypasses the gate entirely: a query asking "what
+        activities" can produce a dose that already LOOKS full (several turns,
+        healthy token count) while still having silently dropped one sibling
+        item, and that failure is exactly invisible to a token-count heuristic —
+        the fix has to look at content, not size."""
         if not getattr(syringe.config, "completeness_check", True):
             return
         ratio = getattr(syringe.config, "completeness_trigger_ratio", 0.5)
-        if ratio < 1.0 and mem.items:
+        if query_shape != "aggregating" and ratio < 1.0 and mem.items:
             from ...utils.tokens import count_tokens
             est = sum(count_tokens(it.content) for it in mem.items)
             if est >= ratio * syringe.config.context_budget:
@@ -225,7 +283,9 @@ class Retriever:
                     f"{ratio:.0%} of budget {syringe.config.context_budget}")
                 return
         from .completeness import run_completeness_check
-        run_completeness_check(query, mem, syringe)
+        run_completeness_check(query, mem, syringe,
+                               candidate_turn_ids=candidate_turn_ids,
+                               query_shape=query_shape)
 
     @staticmethod
     def _v4_turn_score(turn, q_emb, turn_emb, query_entities, syringe) -> float:

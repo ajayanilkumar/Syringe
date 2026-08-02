@@ -4,7 +4,7 @@ Tests written first (TDD) against the planned API:
   - ``LLMFactExtractor`` in ``operations/metadata.py``
   - ``TurnNode.facts`` / ``TurnNode.fact_embeddings``
   - ``config.extract_facts_llm`` wired into ingest (Run 3: facts_nolink)
-  - ``config.use_fact_links`` wired into ``_wire_reference_links`` (Run 4: facts_link)
+  - ``config.use_fact_links`` wired into ``_wire_reference_link`` (Run 4: facts_link)
 
 All offline: ``HashingEmbeddingModel`` (deterministic, no API) + small local fake
 LLMs. No network calls.
@@ -56,6 +56,20 @@ class _BrokenLLM(LLMInterface):
 
     def generate_structured(self, prompt: str, schema: Type[T], max_tokens: int = 1024) -> T:
         raise RuntimeError("boom")
+
+
+class _AlwaysVerifyLLM(LLMInterface):
+    """Confirms every Stage-2 reference-link candidate — for tests exercising
+    Stage 1's candidate selection (embedding/fact similarity) in isolation."""
+
+    def generate(self, prompt: str, max_tokens: int = 256) -> str:
+        return ""
+
+    def generate_structured(self, prompt: str, schema: Type[T], max_tokens: int = 1024) -> T:
+        from syringe.schemas import ReferenceLinkVerification
+        if schema is ReferenceLinkVerification:
+            return ReferenceLinkVerification(is_reference=True, reasoning="test")  # type: ignore[return-value]
+        return schema.model_construct()
 
 
 # --------------------------------------------------------------------------- #
@@ -178,8 +192,9 @@ def test_facts_change_the_enriched_key_embedding():
 
 
 # --------------------------------------------------------------------------- #
-# Fact-level linking (Run 4: facts_link — extends _wire_reference_links with a
-# fact<->fact similarity boost, mirroring the existing entity-overlap boost)
+# Fact-level linking (Run 4: facts_link — Stage 1 of _wire_reference_link scores
+# a candidate as max(turn_sim, best_fact_sim), so a fact match can clear the bar
+# even when the whole-turn embeddings don't)
 # --------------------------------------------------------------------------- #
 
 def _turn(turn_id: int, *, query_vec: np.ndarray,
@@ -195,7 +210,8 @@ def _turn(turn_id: int, *, query_vec: np.ndarray,
 
 def test_use_fact_links_off_forms_no_edge_when_turn_embeddings_are_far():
     sg = Syringe(protocol=ResearchProtocol(), embedding_model=HashingEmbeddingModel(dim=8),
-                config=SyringeConfig(use_fact_links=False))
+                config=SyringeConfig(use_fact_links=False),
+                retrieval_llm=_AlwaysVerifyLLM())
     far_a = np.array([1.0, 0.0, 0.0, 0.0])
     far_b = np.array([-1.0, 0.0, 0.0, 0.0])       # cosine = -1, well below threshold
     close_fact = np.array([0.0, 1.0, 0.0, 0.0])
@@ -205,7 +221,7 @@ def test_use_fact_links_off_forms_no_edge_when_turn_embeddings_are_far():
     sg.turns[0] = anchor
     sg.turns[1] = bridge
 
-    sg._wire_reference_links(bridge)
+    sg._wire_reference_link(bridge)
 
     assert 0 not in bridge.references
     assert 1 not in anchor.references
@@ -213,7 +229,8 @@ def test_use_fact_links_off_forms_no_edge_when_turn_embeddings_are_far():
 
 def test_use_fact_links_on_forms_edge_when_facts_match_but_turns_dont():
     sg = Syringe(protocol=ResearchProtocol(), embedding_model=HashingEmbeddingModel(dim=8),
-                config=SyringeConfig(use_fact_links=True))
+                config=SyringeConfig(use_fact_links=True),
+                retrieval_llm=_AlwaysVerifyLLM())
     far_a = np.array([1.0, 0.0, 0.0, 0.0])
     far_b = np.array([-1.0, 0.0, 0.0, 0.0])       # turn-level cosine = -1: no bridge here
     close_fact = np.array([0.0, 1.0, 0.0, 0.0])   # identical fact vectors: cosine = 1.0
@@ -223,17 +240,18 @@ def test_use_fact_links_on_forms_edge_when_facts_match_but_turns_dont():
     sg.turns[0] = anchor
     sg.turns[1] = bridge
 
-    sg._wire_reference_links(bridge)
+    sg._wire_reference_link(bridge)
 
     assert 0 in bridge.references, "fact similarity should bridge turns whose embeddings don't"
-    assert 1 in anchor.references, "the edge must be bidirectional, like the entity-overlap boost"
+    assert 1 in anchor.references, "the edge must be bidirectional"
 
 
 def test_use_fact_links_on_but_no_facts_present_behaves_like_off():
     """Guard: turns with no facts (the common case when extract_facts_llm=False)
     must not crash or spuriously link just because use_fact_links=True."""
     sg = Syringe(protocol=ResearchProtocol(), embedding_model=HashingEmbeddingModel(dim=8),
-                config=SyringeConfig(use_fact_links=True))
+                config=SyringeConfig(use_fact_links=True),
+                retrieval_llm=_AlwaysVerifyLLM())
     far_a = np.array([1.0, 0.0, 0.0, 0.0])
     far_b = np.array([-1.0, 0.0, 0.0, 0.0])
 
@@ -242,7 +260,7 @@ def test_use_fact_links_on_but_no_facts_present_behaves_like_off():
     sg.turns[0] = anchor
     sg.turns[1] = bridge
 
-    sg._wire_reference_links(bridge)  # must not raise
+    sg._wire_reference_link(bridge)  # must not raise
 
     assert 0 not in bridge.references
     assert 1 not in anchor.references

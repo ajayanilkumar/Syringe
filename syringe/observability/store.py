@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS turns (
     tool_calls   TEXT,
     messages     TEXT,
     token_count  INTEGER,
+    reference_turn_ids TEXT,                   -- [turn_id, ...] (bidirectional; mixes inbound+outbound)
     PRIMARY KEY (session_id, turn_id)
 );
 CREATE INDEX IF NOT EXISTS ix_turns_session ON turns (session_id);
@@ -198,15 +199,17 @@ class SQLiteObservabilityStore:
             self._conn.execute(
                 """INSERT OR REPLACE INTO turns (session_id,turn_id,created_at,
                      user_query,resolved_text,agent_response,turn_summary,cluster_id,
-                     event_date,entities,keyphrases,resources,tool_calls,messages,token_count)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     event_date,entities,keyphrases,resources,tool_calls,messages,
+                     token_count,reference_turn_ids)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (session_id, turn["turn_id"], time.time(),
                  turn.get("user_query"), turn.get("resolved_text"),
                  turn.get("agent_response"), turn.get("turn_summary"),
                  turn.get("cluster_id"), turn.get("event_date"),
                  _j(turn.get("entities")), _j(turn.get("keyphrases")),
                  _j(turn.get("resources")), _j(turn.get("tool_calls")),
-                 _j(turn.get("messages")), turn.get("token_count")))
+                 _j(turn.get("messages")), turn.get("token_count"),
+                 _j(turn.get("references"))))
             self._conn.execute(
                 "UPDATE sessions SET n_turns=n_turns+1, updated_at=? WHERE session_id=?",
                 (time.time(), session_id))

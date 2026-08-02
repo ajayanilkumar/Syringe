@@ -29,6 +29,30 @@ from .types import (
 )
 
 
+_REFERENCE_VERIFY_PROMPT = """A new conversation turn was just recorded. A \
+different, earlier turn (from a DIFFERENT topic thread) came back as similar \
+enough to be worth checking. Decide whether it is actually a genuine reference \
+-- the new turn depends on, follows up from, or is really about the same \
+underlying subject as the candidate -- or whether the similarity is superficial \
+(same entity or wording mentioned in passing, unrelated otherwise).
+
+NEW TURN:
+{new_turn}
+
+CANDIDATE EARLIER TURN (different thread):
+{candidate_turn}
+
+A genuine reference means: understanding or answering something about the NEW \
+turn would benefit from also knowing the CANDIDATE turn -- e.g. it continues the \
+same thread under a different topic, it states a fact the new turn builds on or \
+contradicts, or it is the earlier half of the same ongoing subject that drifted \
+into a new cluster. Merely mentioning the same name, tool, or generic term is NOT \
+enough on its own -- that is exactly the false-positive this check exists to \
+catch. If in doubt, say no: a missed link costs nothing (evidence still reachable \
+via routing); a wrong link pollutes retrieval for every future query that reaches \
+this turn."""
+
+
 class Syringe:
     def __init__(
         self,
@@ -368,8 +392,12 @@ class Syringe:
     def _memory_to_dose(self, memory, query: str = "") -> Dose:
         """Render a cascade Memory into the stable Dose surface.
 
-        ``query`` is needed by the narrator, which composes the dose against
-        the question actually being asked."""
+        ``query`` is the RAW query; the narrator instead uses
+        ``memory.route_trace.resolved_query`` (falling back to ``query`` only if
+        routing never ran, e.g. an empty graph) — same reasoning as the turn
+        selector fix: a narrator composing the dose against "how does it..."
+        cannot resolve "it" any better than the selector could, and the router
+        already did that work once."""
         from ..utils.tokens import count_tokens
         dose = Dose()
         dose.metadata["memory"] = memory
@@ -386,7 +414,13 @@ class Syringe:
         narrated = None
         if getattr(self.config, "use_narrator", False):
             from ..operations.retrieval.narrator import run_narrator
-            narrated = run_narrator(query, memory, self)
+            rt = memory.route_trace
+            resolved_query = (getattr(rt, "resolved_query", "") or query) if rt else query
+            router_reasoning = getattr(rt, "reasoning", "") if rt else ""
+            query_shape = getattr(rt, "query_shape", "pointed") if rt else "pointed"
+            narrated = run_narrator(resolved_query, memory, self,
+                                    router_reasoning=router_reasoning,
+                                    query_shape=query_shape)
         if narrated is not None:
             return self._narrated_dose(dose, memory, narrated)
 
@@ -839,8 +873,15 @@ class Syringe:
             _ents, kps = extract_turn_metadata(meta_source)
             # Stage A's NER is LLM-quality but reads the user turn only, so union
             # rather than replace: keep its precision, add the response's terms.
-            turn.entities = list(dict.fromkeys(list(stage_a_entities or []) + _ents))
-            turn.keyphrases = kps
+            # Case-insensitive dedupe: Stage A's LLM-cased "Network for Animals"
+            # and the regex/GLiNER extractor's differently-cased form for the
+            # same entity must collapse to ONE entry, first-seen casing kept --
+            # otherwise every downstream entity-overlap check (reference links,
+            # cluster keywords, NER-overlap scoring) silently misses matches
+            # that are really the same term.
+            from ..operations.metadata import dedupe_case_insensitive
+            turn.entities = dedupe_case_insensitive(list(stage_a_entities or []) + _ents)
+            turn.keyphrases = dedupe_case_insensitive(kps)
             key_text = build_enriched_key(meta_source, turn.entities, kps, facts=turn.facts)
             turn.enriched_key_embedding = safe_call(
                 self.embedding_model.embed, key_text, fallback=None,
@@ -879,69 +920,103 @@ class Syringe:
                  n_clusters=len(self.clusters), n_turns=len(self.turns))
 
         self._wire_edges(turn_id, cluster_id, artifact_ids)
-        self._wire_reference_links(turn)
+        self._wire_reference_link(turn)
         # v4: no merge/split/decay maintenance pass — clusters are self-contained.
         _sp.set(turn_id=turn_id, cluster_id=cluster_id, n_turns=len(self.turns))
         if self._recorder is not None:
             self._recorder.on_turn(turn)
         return turn
 
-    def _wire_reference_links(self, turn: "TurnNode") -> None:
-        """Inter-cluster reference links (Win 1b): connect this turn to the most
-        embedding-similar PRIOR turns above a threshold (bidirectional). These links
-        bridge clusters — one conversation thread scatters across clusters as its topic
-        drifts, but pairwise similarity links survive that drift, so retrieval can reach
-        related evidence regardless of which cluster it landed in (the N3 scatter fix;
-        A-Mem's linking insight). Domain-general: same mechanism connects conversational
-        entity-mentions and tool data-flow (similar tool outputs/queries)."""
+    def _wire_reference_link(self, turn: "TurnNode") -> None:
+        """Two-stage cross-cluster reference linking (Win 1b/1d): connects this
+        turn to AT MOST ONE prior turn, in a DIFFERENT cluster, that an LLM has
+        actually judged to be a genuine reference — not just similar.
+
+        The old version (single-stage, blind threshold) scanned every prior turn
+        regardless of cluster and force-promoted any pair sharing a named entity
+        past threshold (``sim = max(sim, thr)``) with no relevance judgment. That
+        made the reference graph near-complete whenever one entity recurred often
+        (see retriever.py's own comment on why link-traversal used to be disabled
+        by default) and let intra-cluster turns link to each other even though
+        the whole point is bridging turns the router/cluster machinery can't
+        already reach on its own.
+
+        Stage 1 (``_reference_candidates``): cheap, deterministic, no LLM. Cross-
+        cluster candidates only, ranked by embedding similarity (or fact-level
+        similarity when stronger); keep the single best if it clears
+        ``reference_similarity_threshold``. Most turns reference nothing, so this
+        is the common, cheap path.
+
+        Stage 2 (``_verify_reference_link``): only runs if Stage 1 found a
+        candidate. One light-tier LLM call judges whether the connection is
+        genuine (the actual thread continuing under a different topic) or
+        merely superficial (same entity mentioned in passing). A missed link
+        costs nothing; a wrong one pollutes retrieval for every future query
+        that reaches this turn — so Stage 2 is deliberately conservative."""
         if not getattr(self.config, "use_reference_links", True):
             return
-        emb = turn.user_query_embedding
-        if emb is None or len(self.turns) <= 1:
+        if turn.user_query_embedding is None or len(self.turns) <= 1:
             return
-        m = getattr(self.config, "reference_link_m", 3)
-        thr = getattr(self.config, "reference_link_threshold", 0.5)
-        use_facts = getattr(self.config, "use_fact_links", False)
-        fact_m = getattr(self.config, "fact_link_m", 3)
-        my_ents = {e.lower() for e in turn.entities}
-        scored = []       # turn-level (+ entity-overlap boost) candidates
-        fact_scored = []  # FACT-LEVEL candidates — own top-M budget (F11)
+        candidate = self._reference_candidates(turn)
+        if candidate is None:
+            return
+        verified = self._verify_reference_link(turn, candidate)
+        if verified is None:
+            return
+        if verified not in turn.references:
+            turn.references.append(verified)
+        if turn.turn_id not in self.turns[verified].references:   # bidirectional
+            self.turns[verified].references.append(turn.turn_id)
+        from ..utils.tracelog import log_step
+        log_step("reference_link", turn_id=turn.turn_id, target=verified,
+                 cross_cluster=True)
+
+    def _reference_candidates(self, turn: "TurnNode") -> Optional["TurnNode"]:
+        """Stage 1: the single best CROSS-CLUSTER candidate above threshold, or
+        None. Same-cluster turns are excluded — they're already reachable via
+        the cluster itself, so a same-cluster link would add nothing and is
+        exactly the kind of over-linking the old single-stage version allowed."""
+        thr = getattr(self.config, "reference_similarity_threshold", 0.70)
+        use_facts = getattr(self.config, "use_fact_links", True)
+        emb = turn.user_query_embedding
+        best_sim, best_tid = -1.0, None
         for tid, other in self.turns.items():
             if tid == turn.turn_id or other.user_query_embedding is None:
                 continue
+            if other.cluster_id is not None and other.cluster_id == turn.cluster_id:
+                continue   # same cluster: not a candidate (cross-cluster only)
             sim = cosine_similarity(emb, other.user_query_embedding)
-            # ENTITY-OVERLAP boost (Win 3 feeds Win 1b): turns naming the same entity
-            # ("Caroline") are linked even if embeddings drifted — directly bridges a
-            # thread that scattered by topic but shares a subject.
-            shared = my_ents & {e.lower() for e in other.entities}
-            if shared:
-                sim = max(sim, thr)  # ensure an entity-shared pair clears the bar
-            if sim >= thr:
-                scored.append((sim, tid))
-            # FACT-LEVEL boost (Phase 2, use_fact_links): the mid-turn cross-reference
-            # fix. A buried, weakly-worded claim ("that nightly thing from before") can
-            # embed close to an earlier fact ("password rotation restarts auth pods")
-            # even though the two WHOLE turns don't — the dominant topic of each turn
-            # drowns the connection out at turn-embedding granularity. Scored as its
-            # OWN candidate pool (not folded into `sim` above) — F11 found that adding
-            # fact comparisons multiplies the number of above-threshold candidates,
-            # so letting them compete for the SAME reference_link_m slots as strong
-            # turn-level matches silently starved the fact edge out on some runs.
+            # Fact-level match can also clear the bar (a buried, weakly-worded
+            # claim that doesn't move the whole-turn embedding) — but it's just
+            # another way to REACH Stage 1's threshold, not a bypass of Stage 2's
+            # judgment, unlike the old entity-overlap force-promotion.
             if use_facts and turn.fact_embeddings and other.fact_embeddings:
                 best_fact_sim = max(
                     cosine_similarity(fe, ofe)
                     for fe in turn.fact_embeddings for ofe in other.fact_embeddings
                 )
-                if best_fact_sim >= thr:
-                    fact_scored.append((best_fact_sim, tid))
-        scored.sort(reverse=True)
-        fact_scored.sort(reverse=True)
-        winners = {tid for _, tid in scored[:m]} | {tid for _, tid in fact_scored[:fact_m]}
-        for tid in winners:
-            if tid not in turn.references:
-                turn.references.append(tid)
-            if turn.turn_id not in self.turns[tid].references:   # bidirectional
-                self.turns[tid].references.append(turn.turn_id)
+                sim = max(sim, best_fact_sim)
+            if sim >= thr and sim > best_sim:
+                best_sim, best_tid = sim, tid
+        return self.turns[best_tid] if best_tid is not None else None
+
+    def _verify_reference_link(self, turn: "TurnNode", candidate: "TurnNode") -> Optional[int]:
+        """Stage 2: one light-tier LLM call, only reached when Stage 1 already
+        found a candidate. Returns candidate.turn_id if verified, else None."""
+        from ..observability import safe_call
+        from ..schemas import ReferenceLinkVerification
+        from .messages import render_turn
+        prompt = _REFERENCE_VERIFY_PROMPT.format(
+            new_turn=render_turn(turn, max_chars=300, with_entities=True),
+            candidate_turn=render_turn(candidate, max_chars=300, with_entities=True),
+        )
+        out = safe_call(
+            self.summary_llm.generate_structured, prompt, ReferenceLinkVerification,
+            max_tokens=getattr(self.config, "retrieval_max_tokens", 1024),
+            fallback=None, name="reference_link_verify")
+        if out is not None and out.is_reference:
+            return candidate.turn_id
+        return None
 
     # Backwards-friendly aliases.
     get_context = draw

@@ -262,6 +262,7 @@ class Recorder:
                 "tool_calls": _tool_calls(turn),
                 "messages": _messages(turn),
                 "token_count": getattr(turn, "token_count", 0),
+                "references": list(getattr(turn, "references", []) or []),
             })
             # Tier 3: persist this turn's artifacts with their FULL data (rows),
             # so the UI shows real results, not just the row-count shape.

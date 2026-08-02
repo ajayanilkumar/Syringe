@@ -46,10 +46,6 @@ class SyringeConfig:
     length_norm_cap: int = 40              # token cap for sqrt length-normalization
     route_fallback_k: int = 2              # embedding-nearest clusters if router returns []
 
-    # Reference detection
-    reference_similarity_threshold: float = 0.70
-    max_references: int = 10
-
     # Maintenance (v4: merge/split/decay removed; clusters are self-contained)
     maintenance_interval: int = 5  # retained for back-compat; no maintenance pass runs
 
@@ -96,14 +92,17 @@ class SyringeConfig:
     _adjacency_expand_k_doc: str = ""   # (see retriever.py for the measurement)
     # legacy comment: pull +-k temporal neighbors of each selected turn (free conversation/tool locality)
     query_enrich_recent_k: int = 2      # enrich the RETRIEVAL EMBEDDING with the last-k turns (anaphora/thread anchoring; LLM prompts keep the clean query)
-    # Inter-cluster reference links (Win 1b/1c): bridge clusters so retrieval reaches
-    # related evidence regardless of cluster scatter.
+    # Inter-cluster reference links (Win 1b/1c -> Win 1d, two-stage): bridge clusters
+    # so retrieval reaches related evidence regardless of cluster scatter, WITHOUT
+    # the old mechanism's failure mode (entity-overlap force-promoted ANY
+    # shared-entity pair past threshold, so the graph went near-complete whenever
+    # one name recurred). See graph.py::_wire_reference_link for the two-stage
+    # replacement: Stage 1 finds the single best CROSS-CLUSTER candidate above
+    # this threshold (cheap, no LLM); Stage 2 verifies it with one LLM call, only
+    # if Stage 1 found something. At most one outgoing link per turn.
     use_reference_links: bool = True
-    reference_link_m: int = 3           # link each new turn to its top-M similar prior turns
-    reference_link_threshold: float = 0.5   # only link above this cosine similarity
-    link_traversal_hops: int = 0        # OFF: entity-overlap forces links past
-                                        # threshold, so the reference graph is
-                                        # near-complete. >0 restores (ablation).
+    reference_similarity_threshold: float = 0.70  # Stage 1 gate; repurposed from
+                                                    # the old dead field of the same name
     # Per-turn metadata (Win 3): cheap extractive entities/keyphrases + multi-vector key
     extract_metadata: bool = True       # extract entities/keyphrases + enriched-key embedding at ingest (no LLM)
     extract_facts_llm: bool = True      # atomic facts via LLM (one extra call per turn)
@@ -113,12 +112,20 @@ class SyringeConfig:
     # exactly the connecting fact the fact-links exist to catch (F17). 8 leaves headroom
     # for a turn's dominant-topic facts plus the trailing dependency clause.
     max_facts_per_turn: int = 8
-    # Sub-turn fact-level reference links: extends _wire_reference_links with a
-    # fact<->fact similarity boost (same mechanism as the entity-overlap boost,
-    # same reference_link_threshold/reference_link_m) so a buried, weakly-worded
-    # claim can bridge clusters even when the whole-turn embeddings don't.
-    # Requires extract_facts_llm=True to have any facts to compare.
+    # Sub-turn fact-level reference links: Stage 1 (_reference_candidates) scores
+    # a candidate as max(turn_embedding_sim, best_fact_sim) when both turns have
+    # facts, so a buried, weakly-worded claim can still clear
+    # reference_similarity_threshold even when the whole-turn embeddings don't --
+    # but clearing the bar only earns a Stage-2 LLM judgment, never an automatic
+    # link. Requires extract_facts_llm=True to have any facts to compare.
     use_fact_links: bool = True
+    # Iteration-2 reference expansion (draw time): after iteration-1 turn
+    # selection, each selected turn's (at most one) cross-cluster reference is
+    # collected as a candidate and put through a SECOND, dedicated turn-selector
+    # call that judges each candidate on its own merits -- never an unjudged BFS
+    # admit like the old link_traversal_hops mechanism it replaces. False
+    # restores iteration-1-only behaviour (ablation arm).
+    reference_expand: bool = True
 
     # Topical anchors from the routed cluster(s) attached to every RouteTrace
     # (see RouteTrace.cluster_entities). Grounds a resolved query in its thread's
@@ -220,11 +227,6 @@ class SyringeConfig:
     # truncated mid-sentence. Budget trimming still governs how many turns fit;
     # this governs how much of each survives.
     turn_response_chars: int = 400
-    # Fact-boosted candidates get their OWN top-M budget, independent of
-    # reference_link_m, so they don't have to out-rank strong turn-level matches
-    # for the same fixed slots (F11: adding fact-level comparisons multiplies the
-    # number of above-threshold candidates, which starved the turn-level cap).
-    fact_link_m: int = 3
     retrieval_max_tokens: int = 1024   # max output tokens per cascade LLM decision
     llm_cluster_assignment: bool = True  # write-path: v4 Stage A LLM assignment (else cosine fallback)
     # OFF: an add-only recall pass that self-skips once the dose exceeds 15% of
@@ -251,7 +253,4 @@ class SyringeConfig:
     # Ablation toggles (all True = full system). Used for the ablation study.
     use_clustering: bool = True          # Tier 1: topical clustering
     use_artifacts: bool = True           # Tier 3: raw artifact storage/retrieval
-    use_reference_detection: bool = True  # multi-signal reference detection
-    use_entity_overlap: bool = True      # entity-overlap signal within detection
-    use_semantic_refs: bool = True       # semantic-similarity signal within detection
     use_lineage: bool = True             # artifact derived-from tracking

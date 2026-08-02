@@ -363,50 +363,148 @@ def test_linked_list_spine_chains_turns():
     assert s.turns[2].prev_turn_id == 1 and s.turns[2].next_turn_id == 3
 
 
-def test_reference_links_are_bidirectional_and_topical():
-    """Win 1b: similar turns link (bidirectionally); dissimilar ones don't."""
-    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
-                SyringeConfig(generate_summaries=False, reference_link_threshold=0.1,
-                              reference_link_m=2),
-                retrieval_llm=StubRetrievalLLM())
-    for t in ["Caroline LGBTQ support group", "Melanie painting sunrise",
-              "Caroline counseling career", "Caroline LGBTQ support group again"]:
-        s.inject(user_query=t, agent_response="")
-    # every link is mirrored
-    for tid, turn in s.turns.items():
-        for r in turn.references:
-            assert tid in s.turns[r].references
-    # at least some links formed
-    assert any(turn.references for turn in s.turns.values())
+def test_reference_links_are_bidirectional_cross_cluster_and_verified():
+    """Win 1b/1d: at most one outgoing link per turn, only to a DIFFERENT
+    cluster, only after Stage 2's LLM verifies it — bidirectional when formed."""
+    from syringe.core.types import TurnNode
+    from syringe.schemas import ReferenceLinkVerification
 
-
-def test_link_traversal_reaches_sibling_cluster_evidence():
-    """Win 1c: a selected turn pulls in its linked turns even if the selector picked
-    only one and the linked turn is in a different cluster (the N3 scatter fix)."""
-    from syringe.schemas import ClusterRouteDecision, TurnSelectionDecision, TurnSelection
-
-    class _Ctl(StubRetrievalLLM):
-        # Router left at the stub default (all clusters): this test is about
-        # link traversal reaching a SIBLING cluster's turn, and it used to get
-        # its clusters from the embedding backstop, which no longer exists.
+    class _AlwaysVerify(StubRetrievalLLM):
         def generate_structured(self, prompt, schema, max_tokens=1024):
-            if schema is TurnSelectionDecision:
-                return TurnSelectionDecision(
-                    selections=[TurnSelection(turn_id=0, reasoning="seed")])
+            if schema is ReferenceLinkVerification:
+                return ReferenceLinkVerification(is_reference=True, reasoning="test")
             return super().generate_structured(prompt, schema, max_tokens)
 
     s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
-                SyringeConfig(generate_summaries=False, reference_link_threshold=0.1,
-                              reference_link_m=2, link_traversal_hops=1,
+                SyringeConfig(generate_summaries=False, reference_similarity_threshold=0.1),
+                retrieval_llm=_AlwaysVerify())
+    emb = HashingEmbeddingModel(dim=256)
+    # 0 and 2 are near-identical text (high similarity) but placed in DIFFERENT
+    # clusters by construction — same setup the old single-stage mechanism would
+    # have linked regardless of cluster; here it must still link (Stage 1 clears
+    # threshold, Stage 2 confirms), but 0 and 1 (same cluster) must NOT.
+    s.turns[0] = TurnNode(turn_id=0, user_query="Caroline LGBTQ support group",
+                          user_query_embedding=emb.embed("Caroline LGBTQ support group"),
+                          cluster_id="cluster_0")
+    s.turns[1] = TurnNode(turn_id=1, user_query="Caroline LGBTQ support group notes",
+                          user_query_embedding=emb.embed("Caroline LGBTQ support group notes"),
+                          cluster_id="cluster_0")  # same cluster as 0: not a candidate
+    s.turns[2] = TurnNode(turn_id=2, user_query="Caroline LGBTQ support group again",
+                          user_query_embedding=emb.embed("Caroline LGBTQ support group again"),
+                          cluster_id="cluster_1")  # different cluster: eligible
+
+    s._wire_reference_link(s.turns[2])
+
+    assert s.turns[2].references == [0], "should link to the cross-cluster candidate only"
+    assert 1 not in s.turns[2].references, "same-cluster turn must never be a candidate"
+    assert 2 in s.turns[0].references, "the link must be bidirectional"
+    assert not s.turns[1].references, "same-cluster turn gets no link at all"
+
+
+def test_reference_link_rejected_when_stage2_declines():
+    """Stage 2 can veto a Stage-1 candidate: no link forms even though the
+    embedding similarity cleared threshold."""
+    from syringe.core.types import TurnNode
+    from syringe.schemas import ReferenceLinkVerification
+
+    class _AlwaysReject(StubRetrievalLLM):
+        def generate_structured(self, prompt, schema, max_tokens=1024):
+            if schema is ReferenceLinkVerification:
+                return ReferenceLinkVerification(is_reference=False, reasoning="superficial")
+            return super().generate_structured(prompt, schema, max_tokens)
+
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False, reference_similarity_threshold=0.1),
+                retrieval_llm=_AlwaysReject())
+    emb = HashingEmbeddingModel(dim=256)
+    s.turns[0] = TurnNode(turn_id=0, user_query="Caroline LGBTQ support group",
+                          user_query_embedding=emb.embed("Caroline LGBTQ support group"),
+                          cluster_id="cluster_0")
+    s.turns[1] = TurnNode(turn_id=1, user_query="Caroline LGBTQ support group again",
+                          user_query_embedding=emb.embed("Caroline LGBTQ support group again"),
+                          cluster_id="cluster_1")
+
+    s._wire_reference_link(s.turns[1])
+
+    assert not s.turns[1].references, "Stage 2 rejection must produce no link"
+    assert not s.turns[0].references
+
+
+def test_iteration2_expansion_reaches_sibling_cluster_evidence_when_judged_useful():
+    """Win 1c (rebuilt): a selected turn's cross-cluster reference is pulled in
+    as an iteration-2 candidate and, when the second turn-selector call judges
+    it useful for the query, folded into the final dose."""
+    from syringe.core.types import TurnNode
+    from syringe.schemas import (
+        ReferenceLinkVerification, TurnSelectionDecision, TurnSelection,
+    )
+
+    iteration_count = {"n": 0}
+
+    class _Ctl(StubRetrievalLLM):
+        def generate_structured(self, prompt, schema, max_tokens=1024):
+            if schema is ReferenceLinkVerification:
+                return ReferenceLinkVerification(is_reference=True, reasoning="test")
+            if schema is TurnSelectionDecision:
+                iteration_count["n"] += 1
+                if iteration_count["n"] == 1:
+                    # iteration 1: select the seed turn only
+                    return TurnSelectionDecision(
+                        selections=[TurnSelection(turn_id=0, reasoning="seed")])
+                # iteration 2: accept whatever cross-cluster candidate is offered
+                import re
+                ids = [int(x) for x in re.findall(r"Turn (\d+):", prompt)]
+                return TurnSelectionDecision(
+                    selections=[TurnSelection(turn_id=i, reasoning="judged useful")
+                               for i in ids])
+            return super().generate_structured(prompt, schema, max_tokens)
+
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False, reference_similarity_threshold=0.1,
                               adjacency_expand_k=0, always_include_recent_k=0,
                               query_enrich_recent_k=0),
                 retrieval_llm=_Ctl())
-    for t in ["Caroline LGBTQ support group", "Melanie painting", "Bob fishing",
-              "Caroline LGBTQ support group meeting"]:
-        s.inject(user_query=t, agent_response="")
-    assert s.turns[0].references, "seed turn should have a link to traverse"
+    emb = HashingEmbeddingModel(dim=256)
+    s.turns[0] = TurnNode(turn_id=0, user_query="Caroline LGBTQ support group",
+                          user_query_embedding=emb.embed("Caroline LGBTQ support group"),
+                          cluster_id="cluster_0")
+    s.turns[1] = TurnNode(turn_id=1, user_query="Caroline LGBTQ support group meeting",
+                          user_query_embedding=emb.embed("Caroline LGBTQ support group meeting"),
+                          cluster_id="cluster_1")
+    s.clusters["cluster_0"] = __import__("syringe.core.types", fromlist=["TopicCluster"]).TopicCluster(
+        cluster_id="cluster_0", label="caroline", turn_ids=[0])
+    s.clusters["cluster_1"] = __import__("syringe.core.types", fromlist=["TopicCluster"]).TopicCluster(
+        cluster_id="cluster_1", label="caroline meeting", turn_ids=[1])
+
+    s._wire_reference_link(s.turns[1])
+    assert 0 in s.turns[1].references, "seed turn should have a link to expand via"
+
     refs = set(s.draw("Caroline LGBTQ").referenced_turn_ids)
-    assert 0 in refs and len(refs) > 1, f"link traversal should add a sibling; got {refs}"
+    assert 0 in refs and 1 in refs, f"iteration 2 should pull in the linked sibling; got {refs}"
+    assert iteration_count["n"] == 2, "turn selector should run exactly twice (iteration 1 + 2)"
+
+
+def test_iteration2_expansion_skipped_when_no_reference_candidates():
+    """No cross-cluster reference on the selected turn -> iteration 2 makes no
+    extra call and the dose is unchanged from iteration 1 alone."""
+    from syringe.schemas import TurnSelectionDecision, TurnSelection
+
+    call_count = {"n": 0}
+
+    class _Ctl(StubRetrievalLLM):
+        def generate_structured(self, prompt, schema, max_tokens=1024):
+            if schema is TurnSelectionDecision:
+                call_count["n"] += 1
+            return super().generate_structured(prompt, schema, max_tokens)
+
+    s = Syringe(DataAnalyticsProtocol(), HashingEmbeddingModel(dim=256),
+                SyringeConfig(generate_summaries=False, adjacency_expand_k=0,
+                              always_include_recent_k=0, query_enrich_recent_k=0),
+                retrieval_llm=_Ctl())
+    s.inject(user_query="Caroline LGBTQ support group", agent_response="")
+
+    s.draw("Caroline LGBTQ")
+    assert call_count["n"] == 1, "no reference candidates -> turn selector runs once, not twice"
 
 
 def test_query_enrichment_layer_fuses_recent_context():

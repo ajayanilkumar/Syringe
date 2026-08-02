@@ -45,6 +45,19 @@ class ClusterRouteDecision(BaseModel):
     # consumed by the retriever for the dense embedding and NER-overlap turn ranking.
     resolved_query: str = Field(default="")
     query_entities: List[str] = Field(default_factory=list)
+    # Computed ONCE here (the router already resolves the query) and threaded to
+    # every downstream stage (selector, completeness check, narrator) so each one
+    # stops re-guessing "is this pointed or aggregating?" cold from raw text --
+    # three independent chances to disagree, collapsed to one judgment reused
+    # everywhere. See ENGINEERING.md / retriever.py for why this mattered on
+    # LoCoMo multi-hop queries (siblings silently dropped downstream).
+    query_shape: Literal["pointed", "aggregating"] = Field(
+        default="pointed",
+        description="POINTED: usually answered by one or two specific turns. "
+                    "AGGREGATING ('what activities', 'in what ways', 'list all', "
+                    "'how many times', 'has she ever'): answered by EVERY turn "
+                    "contributing a distinct item -- dropping one silently "
+                    "truncates the answer rather than just shortening it.")
 
 
 class TurnSelection(BaseModel):
@@ -56,6 +69,17 @@ class TurnSelectionDecision(BaseModel):
     """Layer 2 — turn selector. Picks specific turns within chosen cluster(s)."""
 
     selections: List[TurnSelection] = Field(default_factory=list)
+
+
+class ReferenceLinkVerification(BaseModel):
+    """Stage 2 of ingest-time cross-cluster reference linking (Win 1b). Judges
+    ONE Stage-1 candidate — the LLM check that replaces blind entity/embedding
+    thresholding with an actual relevance judgment."""
+
+    is_reference: bool = Field(
+        ..., description="True only if the candidate turn is a genuine reference "
+                         "for the new turn, not merely superficially similar.")
+    reasoning: str = Field(..., description="Why this is/isn't a genuine reference.")
 
 
 class NarratedTurn(BaseModel):
@@ -281,6 +305,11 @@ class RouteTrace(BaseModel):
         default="router",
         description="'router' | 'embedding_fallback' | 'no_cluster'")
     reasoning: str = Field(default="")
+    query_shape: Literal["pointed", "aggregating"] = Field(
+        default="pointed",
+        description="Router's classification, reused by the selector, "
+                    "completeness check, and narrator instead of each "
+                    "re-deriving it independently from raw text.")
     scored_turns: List[ScoredTurn] = Field(
         default_factory=list,
         description="Selected turns with their v4 scores, ranked best-first.")

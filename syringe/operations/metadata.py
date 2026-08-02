@@ -346,6 +346,24 @@ def get_extractor() -> MetadataExtractor:
 # Public API (backwards-compatible with graph.py callers)
 # --------------------------------------------------------------------------- #
 
+def dedupe_case_insensitive(terms: List[str]) -> List[str]:
+    """Case-insensitively dedupe a term list, keeping first-seen surface form
+    and original order. "Network for Animals" and "network for animals" are the
+    same entity everywhere downstream (routing, selection, cluster keywords) --
+    without this, Stage A's LLM-cased entities and the regex/GLiNER extractor's
+    differently-cased terms pile up as separate strings that never match each
+    other in a set/overlap check even though they name the same thing."""
+    seen: dict = {}
+    for t in terms:
+        w = (t or "").strip()
+        if not w:
+            continue
+        k = w.lower()
+        if k not in seen:
+            seen[k] = w
+    return list(seen.values())
+
+
 def extract_turn_metadata(text: str) -> Tuple[List[str], List[str]]:
     """(entities, keyphrases) using the active extractor."""
     return get_extractor().extract(text)
