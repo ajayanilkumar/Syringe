@@ -14,6 +14,7 @@ from syringe.core.config import SyringeConfig
 from syringe.llm import (create_llm, register_provider, registered_providers,
                          resolve_model, resolve_provider)
 from syringe.llm.base import LLMInterface
+from syringe.llm.tracing import unwrap
 
 
 @pytest.fixture(autouse=True)
@@ -115,9 +116,11 @@ def test_register_and_build_custom_provider():
 
     register_provider("dummy", lambda model, **kw: _DummyLLM(model, **kw),
                       {"summary": "d-small", "reasoning": "d-big", "agent": "d-big"})
-    # resolves + builds via the one entry point
+    # resolves + builds via the one entry point. create_llm wraps the client in
+    # TracingLLM (prompt capture) — attributes pass through, so only the
+    # isinstance check needs the unwrap.
     llm = create_llm(role="reasoning", provider="dummy", temperature=0.5)
-    assert isinstance(llm, _DummyLLM)
+    assert isinstance(unwrap(llm), _DummyLLM)
     assert llm.model == "d-big"
     assert llm.kw.get("temperature") == 0.5
     # and switchable by string like any built-in

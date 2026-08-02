@@ -4,11 +4,32 @@ from __future__ import annotations
 import json
 import re
 from abc import ABC, abstractmethod
-from typing import Type, TypeVar
+from contextvars import ContextVar
+from typing import Optional, Type, TypeVar
 
 from pydantic import BaseModel
 
 T = TypeVar("T", bound=BaseModel)
+
+# Set by ``parse_json_into`` so observability can tell three cases apart that
+# otherwise produce identical records:
+#   None  — never called: the provider's NATIVE structured output succeeded.
+#   True  — the prompt-embedded-JSON fallback ran and parsed cleanly.
+#   False — the fallback ran and FAILED, so an all-defaults instance was
+#           returned. A router that degrades this way emits cluster_ids=[],
+#           which reads exactly like "correctly routed nowhere".
+_last_parse_ok: ContextVar[Optional[bool]] = ContextVar(
+    "syringe_last_parse_ok", default=None)
+
+
+def reset_parse_state() -> None:
+    """Clear the parse flag before a structured call (see ``_last_parse_ok``)."""
+    _last_parse_ok.set(None)
+
+
+def last_parse_ok() -> Optional[bool]:
+    """Read the parse flag left by the most recent structured call."""
+    return _last_parse_ok.get()
 
 
 class LLMInterface(ABC):
@@ -43,12 +64,17 @@ def parse_json_into(text: str, schema: Type[T]) -> T:
     m = re.search(r"\{.*\}", text or "", re.DOTALL)
     if m:
         try:
-            return schema.model_validate_json(m.group(0))
+            out = schema.model_validate_json(m.group(0))
+            _last_parse_ok.set(True)
+            return out
         except Exception:
             try:
-                return schema.model_validate(json.loads(m.group(0)))
+                out = schema.model_validate(json.loads(m.group(0)))
+                _last_parse_ok.set(True)
+                return out
             except Exception:
                 pass
+    _last_parse_ok.set(False)
     return _empty_instance(schema)
 
 
