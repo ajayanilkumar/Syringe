@@ -30,7 +30,10 @@ other N-1 topics in memory."
 """
 from __future__ import annotations
 
+import hashlib as _hashlib
 import json
+import json as _json
+import os as _os
 import time as _time
 from statistics import mean
 from typing import Callable, Dict, List, Optional
@@ -40,6 +43,21 @@ from .agent import ConvContextManager
 from .loader import ConvSample
 from .runner import answer_question
 from .score import score_qa, recall_at_k
+
+
+def _ingest_fingerprint(turns: List[tuple]) -> str:
+    """Identity of the exact turn sequence a snapshot was taken over.
+
+    Guards resume against a changed N / max_turns / mode: those reshuffle
+    ``turns``, so restoring at a stale index would ingest the wrong tail and
+    attribute provenance to the wrong turns — a silently wrong recall@k rather
+    than a loud failure. Hashes length + each turn's dia_id/content prefix.
+    """
+    h = _hashlib.sha256()
+    h.update(str(len(turns)).encode())
+    for role, content, dia_id, date in turns:
+        h.update(f"|{dia_id}|{(content or '')[:80]}".encode("utf-8", "replace"))
+    return h.hexdigest()[:16]
 
 
 def _interleave_turns(samples: List[ConvSample]) -> List[tuple]:
@@ -160,7 +178,9 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
               max_turns: Optional[int] = None, progress: bool = False,
               progress_every: int = 10,
               qa_checkpoint=None, qa_cond_name: Optional[str] = None,
-              qa_block_tid: Optional[str] = None) -> Dict[str, float]:
+              qa_block_tid: Optional[str] = None,
+              ingest_ckpt_path: Optional[str] = None,
+              ingest_every: int = 25) -> Dict[str, float]:
     """Ingest the N samples into ONE live ``cm`` (interleaved or stacked), then
     probe a FIXED question set against that combined memory. Returns block metrics.
 
@@ -202,12 +222,66 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
              else _stack_turns(cap_samples))
     _n_turns = len(turns)
     _t_ingest_start = _time.time() if progress else None
+
+    # ---- resume ingest from a mid-block snapshot, if one is on disk --------
+    # Ingest is thousands of sequential LLM calls at high N; without this a
+    # pause here discards the whole block (the block-level checkpoint only
+    # fires after ingest AND every QA complete).
+    _start_i = 0
+    # getattr, not a direct call: context managers are duck-typed here (test
+    # doubles and baselines need not subclass ConvContextManager), so a missing
+    # hook must mean "not snapshottable", not AttributeError.
+    _snap = getattr(cm, "snapshot_ingest", None)
+    _ingestable = (ingest_ckpt_path is not None and callable(_snap)
+                   and callable(getattr(cm, "restore_ingest", None))
+                   and _snap() is not None)
+    if _ingestable and _os.path.exists(ingest_ckpt_path):
+        try:
+            with open(ingest_ckpt_path) as _f:
+                _ck = _json.load(_f)
+            # Only trust a snapshot taken over the SAME turn sequence: a changed
+            # N / max_turns / mode silently reshuffles `turns`, and resuming at a
+            # stale index would ingest the wrong tail and mislabel provenance.
+            if _ck.get("fingerprint") == _ingest_fingerprint(turns):
+                cm.restore_ingest(_ck["state"])
+                _start_i = int(_ck.get("turns_done", 0))
+                print(f"    [resume] ingest {_start_i}/{_n_turns} turns already "
+                      f"in memory", flush=True)
+            else:
+                print("    [resume] ingest snapshot is for a different turn "
+                      "sequence; re-ingesting from scratch", flush=True)
+        except Exception as _e:
+            print(f"    [resume] unreadable ingest snapshot ({_e}); "
+                  f"re-ingesting from scratch", flush=True)
+            _start_i = 0
+
+    def _save_ingest(turns_done: int):
+        if not _ingestable:
+            return
+        _state = cm.snapshot_ingest()
+        if _state is None:
+            return
+        _tmp = ingest_ckpt_path + ".tmp"
+        _os.makedirs(_os.path.dirname(ingest_ckpt_path) or ".", exist_ok=True)
+        with open(_tmp, "w") as _f:
+            _json.dump({"turns_done": turns_done, "n_turns": _n_turns,
+                        "fingerprint": _ingest_fingerprint(turns),
+                        "state": _state}, _f, default=str)
+        _os.replace(_tmp, ingest_ckpt_path)   # atomic: never a half-written graph
+
     for _i, (role, content, dia_id, date) in enumerate(turns, 1):
+        if _i <= _start_i:
+            continue                      # already in the restored memory
         cm.record(role, content, dia_id=dia_id, date=date)
+        if _ingestable and (_i % ingest_every == 0):
+            _save_ingest(_i)
         if progress and (_i % progress_every == 0 or _i == _n_turns):
             _elapsed = _time.time() - _t_ingest_start
+            _n_new = max(1, _i - _start_i)
             print(f"    ingest {_i}/{_n_turns} turns ({_elapsed:.0f}s elapsed, "
-                  f"{_elapsed / _i:.2f}s/turn)", flush=True)
+                  f"{_elapsed / _n_new:.2f}s/turn)", flush=True)
+    if _ingestable and _n_turns > _start_i:
+        _save_ingest(_n_turns)            # ingest complete: QA phase resumes clean
 
     # content prefix -> evidence id (dia_id), so recall@k can tell which gold
     # evidence turns/sessions made it into the retrieved context. Built from the
@@ -357,6 +431,7 @@ def run_accumulation_checkpointed(
     max_qa: Optional[int] = None,
     max_turns: Optional[int] = None,
     progress: bool = True,
+    ingest_every: int = 25,
 ):
     """Resumable accumulation sweep over (condition x N).
 
@@ -392,6 +467,28 @@ def run_accumulation_checkpointed(
     qa_ckpt_path = getattr(checkpoint, "path", None)
     qa_checkpoint = (JSONLCheckpoint(qa_ckpt_path + ".qa.jsonl")
                      if qa_ckpt_path else None)
+
+    # Ingest snapshots: one serialized memory per (condition, block) under a
+    # sibling <path>.ingest/ dir, so a pause DURING ingest resumes mid-block
+    # instead of re-paying for every turn already ingested. Like the per-QA
+    # file this is in-flight scratch only — deleted once the block's own
+    # CheckpointRecord lands.
+    _ingest_dir = (qa_ckpt_path + ".ingest") if qa_ckpt_path else None
+
+    def _ingest_ckpt_path(cond_name: str, block_tid: str):
+        if not _ingest_dir:
+            return None
+        safe = "".join(c if c.isalnum() or c in "-_." else "_"
+                       for c in f"{cond_name}_{block_tid}")
+        return _os.path.join(_ingest_dir, f"{safe}.json")
+
+    def _drop_ingest_ckpt(cond_name: str, block_tid: str):
+        p = _ingest_ckpt_path(cond_name, block_tid)
+        if p and _os.path.exists(p):
+            try:
+                _os.remove(p)
+            except OSError:
+                pass
 
     def _prune_qa_checkpoint(cond_name: str, block_tid: str):
         if qa_checkpoint is None:
@@ -444,9 +541,12 @@ def run_accumulation_checkpointed(
                                   max_qa=max_qa, max_turns=max_turns,
                                   progress=progress,
                                   qa_checkpoint=qa_checkpoint,
-                                  qa_cond_name=cond_name, qa_block_tid=tid)
+                                  qa_cond_name=cond_name, qa_block_tid=tid,
+                                  ingest_ckpt_path=_ingest_ckpt_path(cond_name, tid),
+                                  ingest_every=ingest_every)
                 checkpoint.append(CheckpointRecord(cond_name, tid, metrics=m))
                 _prune_qa_checkpoint(cond_name, tid)
+                _drop_ingest_ckpt(cond_name, tid)   # block done: graph no longer needed
             except Exception as e:
                 checkpoint.append(CheckpointRecord(
                     cond_name, tid,

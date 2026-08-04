@@ -39,6 +39,10 @@ def main():
     ap.add_argument("--n-grid", type=int, nargs="+", default=[1, 3, 6])
     ap.add_argument("--max-qa", type=int, default=40)
     ap.add_argument("--max-turns", type=int, default=60)
+    ap.add_argument("--ingest-every", type=int, default=25,
+                    help="snapshot the memory every N ingested turns so a pause "
+                         "mid-ingest resumes there instead of re-paying for the "
+                         "whole block (syringe only; baselines can't serialize)")
     ap.add_argument("--budget", type=int, default=4000)
     ap.add_argument("--sliding-window-k", type=int, default=3,
                     help="sliding_window_k3's fixed EXCHANGE-COUNT window size "
@@ -265,7 +269,8 @@ def main():
     run_accumulation_checkpointed(
         ckpt, conditions, samples, agent_llm, judge_llm,
         n_grid=args.n_grid, mode=MODE, n_probe_samples=n_probe_samples,
-        max_qa=args.max_qa, max_turns=args.max_turns, progress=True)
+        max_qa=args.max_qa, max_turns=args.max_turns, progress=True,
+        ingest_every=args.ingest_every)
     print("\n[done] resumable at the same run_id.", flush=True)
 
 

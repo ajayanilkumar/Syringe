@@ -261,3 +261,14 @@ results/holdout/
 results/convmem/
 *.jsonl.qa.jsonl
 .syringe/observability.db
+
+# rerun_v2 campaign outputs (notebooks/rerun_v2). Same rule as above: the
+# observability db and the raw checkpoints are large, regenerable outputs.
+# The small per-benchmark SUMMARY.json files are the paper-facing artifact and
+# are deliberately NOT ignored (see the negation below).
+runs/*/syringe_home/
+runs/*/results/**/*.jsonl
+runs/*/results/**/*.jsonl.ingest/
+runs/*/results/**/*.progress.json
+runs/*/results/spend/
+!runs/*/results/**/SUMMARY.json

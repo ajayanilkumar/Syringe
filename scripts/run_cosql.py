@@ -53,6 +53,10 @@ def main():
     ap.add_argument("--conditions", default="syringe",
                     help="comma list: syringe,full_history,sliding_window_k3")
     ap.add_argument("--cosql-dir", default=os.getenv("COSQL_DIR", "data/cosql_dataset"))
+    ap.add_argument("--out", default=None,
+                    help="checkpoint JSONL path (default "
+                         "results/cosql_<mode>_<model>.jsonl). Point at a fresh "
+                         "file to start a clean run; the same file resumes.")
     args = ap.parse_args()
 
     if not args.cosql_dir or not os.path.isdir(args.cosql_dir):
@@ -135,8 +139,10 @@ def main():
     print(f"CoSQL {args.mode}: {len(dialogues)} sessions, avg {avg_turns:.1f} turns | "
           f"model {args.model}\n")
 
-    os.makedirs("results", exist_ok=True)
-    ckpt = JSONLCheckpoint(f"results/cosql_{args.mode}_{args.model}.jsonl")
+    ckpt_file = args.out or f"results/cosql_{args.mode}_{args.model}.jsonl"
+    os.makedirs(os.path.dirname(ckpt_file) or ".", exist_ok=True)
+    print(f"[ckpt] {ckpt_file}", flush=True)
+    ckpt = JSONLCheckpoint(ckpt_file)
     run_cosql_checkpointed(ckpt, conditions, dialogues, llm, cosql_dir=args.cosql_dir)
 
     print("\n=== summary ===")

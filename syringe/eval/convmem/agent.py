@@ -74,6 +74,22 @@ class ConvContextManager:
         directly under interleaving. ``None`` = not trackable for this condition."""
         return None
 
+    # -- ingest checkpointing (optional; see accumulate.run_block) -----------
+    # Ingest is the expensive half of a block: at N=6 with a ~6-call cascade per
+    # turn it is thousands of sequential LLM calls, and until these hooks existed
+    # a pause mid-ingest threw ALL of it away (the block checkpoint only fires
+    # once ingest AND every QA finish). A context manager that can serialize its
+    # own state opts in by overriding these two; returning None means "not
+    # snapshottable" and the caller silently falls back to re-ingesting.
+    def snapshot_ingest(self) -> "Optional[dict]":
+        """JSON-serializable state after the turns ingested so far, or None."""
+        return None
+
+    def restore_ingest(self, blob: dict) -> None:
+        """Rebuild from a ``snapshot_ingest()`` blob. Only called when that
+        returned non-None."""
+        raise NotImplementedError
+
 
 class LoggedConvContext(ConvContextManager):
     """Wraps any ConvContextManager and logs what it STORED (record) and RETRIEVED
@@ -456,3 +472,24 @@ class SyringeConvContext(ConvContextManager):
     def turn_ids_for(self, dia_ids):
         want = set(dia_ids or [])
         return sorted(t for t, d in self._turn_dia.items() if d in want)
+
+    # -- ingest checkpointing ------------------------------------------------
+    def snapshot_ingest(self):
+        # _turn_dia rides along with the graph: it is rebuilt only during
+        # record(), so a graph restored without it would score recall@k against
+        # an empty provenance map (every gold turn a miss) rather than crashing
+        # — a silent wrong answer, which is worse than no checkpoint at all.
+        return {"graph": self.sg.serialize(),
+                "turn_dia": {str(k): v for k, v in self._turn_dia.items()}}
+
+    def restore_ingest(self, blob):
+        self.sg = Syringe.deserialize(blob["graph"], protocol=ResearchProtocol(),
+                                      embedding_model=self._embedding_model,
+                                      config=self._config, llm=self._llm)
+        # deserialize() takes only the base llm; restore both tiers explicitly or
+        # a resumed run retrieves on a different model than it ingested with.
+        self.sg.summary_llm = self._summary_llm
+        self.sg.reasoning_llm = self._reasoning_llm
+        self.sg.retrieval_llm = self._reasoning_llm
+        self._turn_dia = {int(k): v for k, v in (blob.get("turn_dia") or {}).items()}
+        self._last_provenance = None

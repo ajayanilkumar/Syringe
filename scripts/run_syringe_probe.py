@@ -33,16 +33,10 @@ try:
 except Exception:
     pass
 
-# USD per 1M tokens: (input, output). Cached input is billed lower still
-# (nano $0.02, mini $0.08) and OpenAI caches prompt prefixes over ~1024 tokens
-# automatically -- our cascade prompts repeat the cluster block verbatim across
-# calls, so real spend tends to land BELOW these numbers. Pricing them at the
-# uncached rate keeps the cap conservative.
-PRICES = {
-    "gpt-5.4-nano": (0.20, 1.25),
-    "gpt-5.4-mini": (0.75, 4.50),
-    "gpt-4o-mini":  (0.15, 0.60),
-}
+# USD per 1M tokens: (input, output). Single source of truth lives in
+# syringe/eval/spend.py -- imported rather than re-declared, because the
+# 4x-too-cheap bug (45f02cb) was one copy of this table drifting out of sync.
+from syringe.eval.spend import PRICES
 
 
 class BudgetExceeded(RuntimeError):

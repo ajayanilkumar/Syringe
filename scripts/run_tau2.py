@@ -80,6 +80,14 @@ def main():
                          "the headroom (40 was hitting MAX_STEPS)")
     ap.add_argument("--observe", action="store_true",
                     help="capture Syringe internals into the observability store")
+    ap.add_argument("--run-tag", default="",
+                    help="suffix isolating this run's results AND tau2's own "
+                         "resume checkpoint (e.g. '_v2'). Required for a truly "
+                         "fresh run: without it auto_resume reuses the previous "
+                         "run's completed tasks. Same tag = resume.")
+    ap.add_argument("--out", default=None,
+                    help="results JSON path (default "
+                         "results/tau2_<cond>_<domain><run-tag>.json)")
     args = ap.parse_args()
 
     if args.observe:
@@ -140,7 +148,12 @@ def main():
             num_trials=1,
             max_steps=args.max_steps,
             max_concurrency=1,
-            save_to=f"syringe_tau2_{cond}_{args.domain}",
+            # NOTE: this names tau2's OWN internal resume checkpoint. It must
+            # change whenever you want a genuinely fresh run -- auto_resume
+            # below skips any (trial, task_id, seed) already recorded under
+            # this name, so reusing a previous run's tag would silently
+            # inherit its completed tasks instead of re-running them.
+            save_to=f"syringe_tau2_{cond}_{args.domain}{args.run_tag}",
             # Without this, a save_path that already exists (any rerun, or a
             # growing --tasks N call for per-task early stopping) hits
             # tau2's interactive "resume? (y/n)" prompt and crashes with
@@ -151,8 +164,10 @@ def main():
             auto_resume=True,
         )
         from pathlib import Path
-        save = Path(f"results/tau2_{cond}_{args.domain}.json")
-        save.parent.mkdir(exist_ok=True)
+        save = Path(args.out) if args.out else Path(
+            f"results/tau2_{cond}_{args.domain}{args.run_tag}.json")
+        save.parent.mkdir(parents=True, exist_ok=True)
+        print(f"[out] {save}  [resume-tag] {args.run_tag or '(none)'}", flush=True)
         results = run_tasks(config, tasks, save_path=save, console_display=True)
 
         def strict_reward(reward_info):
