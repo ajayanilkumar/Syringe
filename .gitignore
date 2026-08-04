@@ -261,3 +261,6 @@ results/holdout/
 results/convmem/
 *.jsonl.qa.jsonl
 .syringe/observability.db
+
+# macOS Finder metadata
+.DS_Store

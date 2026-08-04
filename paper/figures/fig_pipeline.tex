@@ -1,0 +1,384 @@
+% ---------------------------------------------------------------------------
+% Figure 1 -- Syringe: the three-tier memory graph with mirrored write/read
+% paths, and the reference edge that both paths share.
+%
+% Standalone.  Compile with:   pdflatex fig_pipeline.tex
+% Include in syringe_aaai2027.tex WITHOUT touching the locked preamble:
+%
+%   \begin{figure*}[t]\centering
+%     \includegraphics[width=\textwidth]{figures/fig_pipeline}
+%     \caption{...}\label{fig:pipeline}
+%   \end{figure*}
+%
+% Target: full two-column width (figure*). Natural size 18.2cm x 13.7cm
+% (~7.17in x 5.39in), so it renders at ~1:1 inside \textwidth -- no shrink.
+% ---------------------------------------------------------------------------
+\documentclass[tikz,border=2pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usetikzlibrary{arrows.meta,positioning,calc,backgrounds,fit}
+
+% ---- palette (one hue per tier; distinguishable in greyscale) -------------
+\definecolor{tOneL}{HTML}{A96F1C}\definecolor{tOneF}{HTML}{FBECD4}
+\definecolor{tTwoL}{HTML}{1F6E92}\definecolor{tTwoF}{HTML}{DDEEF7}
+\definecolor{tThrL}{HTML}{4C8744}\definecolor{tThrF}{HTML}{E0EEDA}
+\definecolor{wCol}{HTML}{39456F}\definecolor{wFill}{HTML}{EDEFF7}
+\definecolor{rCol}{HTML}{8E2A38}\definecolor{rFill}{HTML}{FAECEE}
+\definecolor{refCol}{HTML}{7A2A8C}
+\definecolor{degCol}{HTML}{C2610F}
+\definecolor{abCol}{HTML}{B01717}
+\definecolor{spineCol}{HTML}{9AA0A6}
+
+% ---- inline glyphs -------------------------------------------------------
+\newcommand{\bLLM}{\tikz[baseline=-0.45ex]\node[fill=black!74,text=white,
+  rounded corners=0.7pt,inner xsep=1.7pt,inner ysep=0.7pt,
+  font=\fontsize{5}{5.6}\selectfont\sffamily]{llm};}
+\newcommand{\bDET}{\tikz[baseline=-0.45ex]\node[fill=black!7,draw=black!45,
+  line width=0.25pt,text=black!62,rounded corners=0.7pt,inner xsep=1.7pt,
+  inner ysep=0.6pt,font=\fontsize{5}{5.6}\selectfont\sffamily]{det};}
+\newcommand{\optTag}[1]{\tikz[baseline=-0.45ex]\node[draw=black!58,
+  dash pattern=on 1.3pt off 1pt,line width=0.35pt,rounded corners=0.8pt,
+  inner xsep=2pt,inner ysep=1.1pt,text=black!68,
+  font=\fontsize{5}{5.6}\selectfont]{#1};}
+\newcommand{\cA}{\tikz[baseline=-0.35ex]\fill[tOneL](0,0)circle(1.45pt);}
+\newcommand{\cB}{\tikz[baseline=-0.35ex]\fill[tTwoL](0,0)circle(1.45pt);}
+\newcommand{\cC}{\tikz[baseline=-0.35ex]\fill[tThrL](0,0)circle(1.45pt);}
+\newcommand{\id}[1]{{\ttfamily\fontsize{5.4}{6.2}\selectfont #1}}
+\newcommand{\ids}[1]{{\ttfamily\fontsize{4.7}{5.4}\selectfont #1}}
+
+\begin{document}
+\begin{tikzpicture}[x=1cm,y=1cm,
+  wbox/.style={draw=wCol,line width=0.45pt,fill=wFill,rounded corners=1.4pt,
+               text width=4.95cm,inner xsep=3.2pt,inner ysep=2.6pt,align=left,
+               font=\fontsize{6.4}{7.4}\selectfont,minimum height=0.92cm},
+  rbox/.style={draw=rCol,line width=0.45pt,fill=rFill,rounded corners=1.4pt,
+               text width=4.95cm,inner xsep=3.2pt,inner ysep=2.6pt,align=left,
+               font=\fontsize{6.4}{7.4}\selectfont,minimum height=0.95cm},
+  band/.style={rounded corners=3pt,line width=0.6pt},
+  chip/.style={rounded corners=1.6pt,line width=0.45pt,align=center,
+               font=\fontsize{5.6}{6.4}\selectfont,inner xsep=2.2pt,
+               inner ysep=1.9pt},
+  tnode/.style={rounded corners=1.6pt,draw=tTwoL,line width=0.5pt,fill=white,
+                align=center,font=\fontsize{5.4}{6}\selectfont,
+                minimum width=0.74cm,minimum height=0.50cm,inner sep=0.6pt},
+  flow/.style={-{Stealth[length=3.4pt,width=2.6pt]},line width=0.5pt},
+  warr/.style={flow,draw=wCol},
+  rarr/.style={flow,draw=rCol},
+  tie/.style={flow,line width=0.42pt},
+  refedge/.style={{Stealth[length=4.2pt,width=3.4pt]}-{Stealth[length=4.2pt,width=3.4pt]},
+                  draw=refCol,line width=1.15pt},
+  refthin/.style={{Stealth[length=3pt,width=2.4pt]}-{Stealth[length=3pt,width=2.4pt]},
+                  draw=refCol!60,line width=0.5pt},
+  refarr/.style={-{Stealth[length=4.4pt,width=3.6pt]},draw=refCol,line width=0.95pt},
+  spinel/.style={draw=spineCol,line width=0.55pt},
+  degarr/.style={-{Stealth[length=3.2pt,width=2.6pt]},draw=degCol,line width=0.55pt,
+                 dash pattern=on 0.5pt off 1.1pt},
+  degbox/.style={rounded corners=1.4pt,draw=degCol,line width=0.45pt,fill=white,
+                 dash pattern=on 0.5pt off 1.1pt,text width=4.95cm,align=left,
+                 inner xsep=3.2pt,inner ysep=2.4pt,
+                 font=\fontsize{5.6}{6.5}\selectfont},
+  abarr/.style={-{Stealth[length=3.2pt,width=2.6pt]},draw=abCol,line width=0.55pt,
+                dash pattern=on 2pt off 1.4pt},
+  lbl/.style={font=\fontsize{5.4}{6}\selectfont,inner sep=1pt},
+  hdr/.style={font=\fontsize{7}{8}\selectfont\bfseries},
+]
+
+\useasboundingbox (-0.12,0.06) rectangle (18.16,13.72);
+
+% ======================= TIER BANDS (background) ==========================
+\fill[tOneF,band,draw=tOneL] (5.95,11.55) rectangle (12.15,13.05);
+\fill[tTwoF,band,draw=tTwoL] (5.95, 6.25) rectangle (12.15,11.05);
+\fill[tThrF,band,draw=tThrL] (5.95, 3.55) rectangle (12.15, 5.85);
+
+\node[anchor=north west,text=tOneL,text width=5.90cm,align=left,inner sep=0pt,
+      font=\fontsize{6.2}{7.2}\selectfont]
+  at (6.10,12.99) {\textbf{tier 1 \textperiodcentered\ TopicCluster}
+    {\fontsize{5.4}{6.2}\selectfont\ \textemdash\ rolling summary, centroid, turn\_ids}};
+\node[anchor=north west,text=tTwoL,text width=5.90cm,align=left,inner sep=0pt,
+      font=\fontsize{6.2}{7.2}\selectfont]
+  at (6.10,10.99) {\textbf{tier 2 \textperiodcentered\ TurnNode}
+    {\fontsize{5.4}{6.2}\selectfont\ \textemdash\ messages, resolved\_text, embeddings, entities}};
+\node[anchor=north west,text=tThrL,text width=5.90cm,align=left,inner sep=0pt,
+      font=\fontsize{6.2}{7.2}\selectfont]
+  at (6.10,5.79) {\textbf{tier 3 \textperiodcentered\ ArtifactNode}
+    {\fontsize{5.4}{6.2}\selectfont\ \textemdash\ verbatim tool output, activated by a tool message}};
+
+% --- tier 1: cluster instances (routed ones in bold outline)
+\node[chip,draw=tOneL,fill=white,line width=0.9pt,minimum width=1.80cm]
+  (c0) at (7.25,12.15) {\textbf{cluster\_0}\\Q3 sales region};
+\node[chip,draw=tOneL,fill=white,line width=0.9pt,minimum width=1.80cm]
+  (c1) at (9.30,12.15) {\textbf{cluster\_1}\\churn cohort rate};
+\node[chip,draw=tOneL!50,fill=white,minimum width=1.60cm]
+  (c2) at (11.20,12.15) {cluster\_2\\headcount plan};
+\node[lbl,text=tOneL,anchor=west] at (6.12,11.70)
+  {bold outline $=$ clusters the router selected for this query};
+
+% --- tier 3: artifact instances
+\node[chip,draw=tThrL,fill=white,text width=2.45cm,align=left,line width=0.6pt]
+  (a3) at (7.72,4.42) {\ids{art\_3\_sql\_executor\_a91c4f}\\
+    DataFrame 4$\times$2 \textperiodcentered\ region, revenue\\
+    \textcolor{tThrL}{raw\_content held verbatim}};
+\node[chip,draw=tThrL!55,fill=white,text width=2.45cm,align=left]
+  (a12) at (10.55,4.42) {\ids{art\_12\_pandas\_transform\_3d90e7}\\
+    merged 4 rows \textperiodcentered\ region, revenue, churn\_rate};
+
+% ======================= TIER 2 INSTANCE GRAPH ============================
+\coordinate (p3)  at (6.78,7.05);
+\coordinate (p4)  at (7.63,7.05);
+\coordinate (p5)  at (8.48,7.05);
+\coordinate (pg1) at (9.13,7.05);
+\coordinate (p7)  at (9.78,7.05);
+\coordinate (pg2) at (10.55,7.05);
+\coordinate (p12) at (11.32,7.05);
+
+% halo + the centrepiece reference edge 12 <-> 3 (drawn under the nodes)
+\draw[refCol!16,line width=4.4pt]
+  ($(p3)+(0,0.26)$) to[bend left=58] ($(p12)+(0,0.26)$);
+\draw[refedge]
+  ($(p3)+(0,0.26)$) to[bend left=58] ($(p12)+(0,0.26)$);
+% the other two links the same write step created (top-M = {3, 7, 4})
+\draw[refthin] ($(p4)+(0,0.26)$) to[bend left=38] ($(p12)+(0,0.26)$);
+\draw[refthin] ($(p7)+(0,0.26)$) to[bend left=50] ($(p12)+(0,0.26)$);
+
+% spine (prev / next)
+\draw[spinel] (6.78,7.05) -- (11.32,7.05);
+
+\node[tnode] (t3)  at (p3)  {turn 3\\[-1.2pt]\textcolor{tOneL}{c0}};
+\node[tnode] (t4)  at (p4)  {turn 4\\[-1.2pt]\textcolor{tOneL}{c0}};
+\node[tnode] (t5)  at (p5)  {turn 5\\[-1.2pt]\textcolor{tOneL}{c1}};
+\node[lbl,text=spineCol] at (pg1) {$\cdots$};
+\node[tnode] (t7)  at (p7)  {turn 7\\[-1.2pt]\textcolor{tOneL}{c1}};
+\node[lbl,text=spineCol] at (pg2) {$\cdots$};
+\node[tnode,draw=tTwoL,line width=1pt] (t12) at (p12)
+  {turn 12\\[-1.2pt]\textcolor{tOneL}{c0}};
+
+\node[lbl,anchor=west,text=black!58] at (7.32,6.42)
+  {spine \textperiodcentered\ prev/next turn ids};
+\node[lbl,anchor=west,text=black!58] at (9.62,6.42)
+  {c0 / c1 \textperiodcentered\ cluster membership};
+
+% arc label (white fill breaks the arc)
+\node[fill=white,inner sep=1.4pt,align=center,
+      font=\fontsize{5.8}{6.6}\selectfont] at (9.05,8.49)
+  {\textcolor{refCol}{\textbf{reference edge \textperiodcentered\ turn 12 $\leftrightarrow$ turn 3}}\\[-1pt]
+   \id{TurnNode.references}};
+
+% focal callout
+\node[rounded corners=2pt,draw=refCol,line width=0.6pt,fill=refCol!8,
+      text width=5.50cm,align=center,inner xsep=3pt,inner ysep=2.6pt,
+      font=\fontsize{5.8}{6.8}\selectfont] (focal) at (9.05,10.05)
+  {\textcolor{refCol}{\textbf{one edge object, two paths.}}\ write stage 6
+   builds \id{turn12.references = [3, 7, 4]}; the next \id{draw} walks that
+   same list in read stage 3.};
+
+% tier 2 -> tier 3 production edges
+\draw[tie,draw=tThrL] (t3.south)  -- (6.90,4.84);
+\draw[tie,draw=tThrL] (t12.south) -- (11.05,4.84);
+\node[lbl,text=tThrL] at (8.62,6.04) {TURN\_PRODUCED\_ARTIFACT};
+
+% ======================= WRITE COLUMN =====================================
+\node[hdr,text=wCol,anchor=west] at (0.15,13.52)
+  {write path {\fontsize{6.2}{7}\selectfont\normalfont\textemdash\ }\id{inject\_messages(messages)}};
+
+\node[rounded corners=1.4pt,draw=wCol,line width=0.45pt,fill=white,
+      text width=2.85cm,align=left,inner xsep=2.8pt,inner ysep=2.4pt,
+      font=\fontsize{5.8}{6.6}\selectfont] (entry) at (1.65,12.95)
+  {\id{messages: list[Message]} \textemdash\ one exchange
+   (user \textrightarrow\ tool steps \textrightarrow\ reply)};
+\node[rounded corners=1.4pt,draw=abCol,line width=0.5pt,fill=white,
+      dash pattern=on 2pt off 1.4pt,text width=1.55cm,align=center,
+      inner xsep=2.4pt,inner ysep=2.2pt,
+      font=\fontsize{5.4}{6.2}\selectfont] (abort) at (4.50,12.95)
+  {\textcolor{abCol}{\textbf{hard abort}}\\\id{ValueError}\\no non-system message};
+\draw[abarr] (entry.east) -- (abort.west);
+
+\node[wbox] (w1) at (2.74,11.95)
+  {\textbf{1\ \ stage A}\ \bLLM\hfill\cA\cB\\
+   route $+$ resolve ellipsis $+$ NER $+$ summarize, one call
+   \id{-> StageADecision}};
+\node[wbox] (w2) at (2.74,10.73)
+  {\textbf{2\ \ embed $+$ store artifact}\ \bDET\hfill\cB\cC\\
+   \id{embed(resolved\_text)}; a \id{tool} message activates
+   \id{ArtifactNode} \textemdash\ schema-driven, never domain-driven};
+\node[wbox] (w3) at (2.74, 9.51)
+  {\textbf{3\ \ metadata $+$ enriched key}\ \bDET\hfill\cB\\
+   entities, keyphrases \id{-> enriched\_key\_embedding}\\
+   \optTag{opt-in \textperiodcentered\ fact extraction $+$ fact links (llm)}};
+\node[wbox] (w4) at (2.74, 8.29)
+  {\textbf{4\ \ spine $+$ cluster membership}\ \bDET\hfill\cA\cB\\
+   \id{prev/next\_turn\_id}; \id{cluster\_0.turn\_ids += 12}};
+\node[wbox] (w5) at (2.74, 7.07)
+  {\textbf{5\ \ stage B \textemdash\ re-summarize}\ \bLLM\hfill\cA\\
+   incremental per turn; full re-read every 8 turns and at sizes
+   15/30/50 (anti-drift)};
+\node[wbox,draw=refCol,line width=0.8pt,fill=refCol!6] (w6) at (2.74, 5.85)
+  {\textcolor{refCol}{\textbf{6\ \ reference links}}\ \bDET\hfill\cB\\
+   top-$M$ cosine $\cup$ entity overlap \id{-> TurnNode.references},
+   bidirectional, crosses clusters};
+
+\draw[warr] (entry.south) -- (w1.north);
+\draw[warr] (w1.south) -- (w2.north);
+\draw[warr] (w2.south) -- (w3.north);
+\draw[warr] (w3.south) -- (w4.north);
+\draw[warr] (w4.south) -- (w5.north);
+\draw[warr] (w5.south) -- (w6.north);
+
+\node[degbox] (wdeg) at (2.74,4.68)
+  {\textcolor{degCol}{\textbf{degrade} \textperiodcentered\ \id{safe\_call}}
+   wraps the risky calls in stages 1--6 (protocol hooks, embeddings, fact
+   LLM): the span is marked \id{degraded}, a typed fallback returns, and
+   ingestion of the turn continues.};
+\draw[degarr] (w6.south) -- (wdeg.north);
+
+% write -> tiers
+\draw[warr,draw=tOneL] (w1.east) -- (5.92,12.10);
+\draw[warr,draw=tThrL] (w2.east) -- (5.63,10.73) -- (5.63,5.05) -- (5.92,5.05);
+\draw[warr,draw=tTwoL] (w4.east) -- (5.92,8.29);
+\draw[warr,draw=tOneL] (w5.east) -- (5.82,7.07) -- (5.82,12.34) -- (5.92,12.34);
+\draw[refarr] (w6.east) to[out=22,in=200] (7.55,7.98);
+\node[lbl,text=refCol,anchor=west,fill=white,inner sep=1.2pt]
+  at (6.14,6.36) {\textbf{creates}};
+
+% ======================= READ COLUMN ======================================
+\node[hdr,text=rCol,anchor=east] at (17.95,13.52)
+  {{\fontsize{6.2}{7}\selectfont\normalfont\id{draw(query)} $\rightarrow$ \id{Dose}\ \textemdash\ }read path};
+
+\node[rbox] (r1) at (15.36,12.55)
+  {\textbf{1\ \ v4 router}\ \bLLM\hfill\cA\\
+   resolve the query, then route over \emph{all} cluster summaries
+   \id{-> cluster\_ids}};
+\node[rbox] (r2) at (15.36,11.275)
+  {\textbf{2\ \ turn selector}\ \bLLM\hfill\cB\\
+   hybrid shortlist 0.65 dense $+$ 0.35 BM25, then the LLM picks
+   evidence turns};
+\node[rbox,draw=refCol,line width=0.8pt,fill=refCol!6] (r3) at (15.36,10.00)
+  {\textcolor{refCol}{\textbf{3\ \ lateral expand}}\ \bDET\hfill\cB\\
+   spine $\pm1$ $+$ \id{TurnNode.references}, 1 hop \textemdash\ the
+   cross-cluster reach};
+\node[rbox] (r4) at (15.36, 8.725)
+  {\textbf{4\ \ v4 rank}\ \bDET\hfill\cB\\
+   $\cos\times\sqrt{\min(|t|,40)/40}\ +\ 0.25\cdot$NER overlap\\
+   \optTag{opt-in \textperiodcentered\ precision rerank (llm), ablation arm}};
+\node[rbox] (r5) at (15.36, 7.45)
+  {\textbf{5\ \ fragmenter}\ \bLLM\hfill\cC\\
+   the LLM picks the artifact and its form; the protocol renders it};
+\node[rbox] (r6) at (15.36, 6.175)
+  {\textbf{6\ \ completeness back-fill}\ \bLLM\hfill\cB\\
+   gated: fires only when the dose sits below $0.5\times$ budget};
+\node[rbox] (r7) at (15.36, 4.90)
+  {\textbf{7\ \ budget trim}\ \bDET\\
+   greedy fill to \id{context\_budget}; recent-$k$ exempt};
+
+\draw[rarr] (r1.south) -- (r2.north);
+\draw[rarr] (r2.south) -- (r3.north);
+\draw[rarr] (r3.south) -- (r4.north);
+\draw[rarr] (r4.south) -- (r5.north);
+\draw[rarr] (r5.south) -- (r6.north);
+\draw[rarr] (r6.south) -- (r7.north);
+
+\node[rounded corners=2pt,draw=rCol,line width=1pt,fill=rCol!10,
+      text width=4.35cm,align=center,inner xsep=3pt,inner ysep=2.8pt,
+      font=\fontsize{6.2}{7.2}\selectfont] (dose) at (15.36,3.85)
+  {\textbf{Dose} \textemdash\ assembled sections, referenced turn/artifact
+   ids, token count};
+\draw[rarr] (r7.south) -- (dose.north);
+
+\node[degbox] (rdeg) at (15.36,2.86)
+  {\textcolor{degCol}{\textbf{degrade} \textperiodcentered\ \id{safe\_call}}
+   guards the whole cascade: if retrieval raises it yields an empty
+   \id{Memory}, so \id{draw()} always returns a valid \id{Dose}.};
+\draw[degarr] (dose.south) -- (rdeg.north);
+
+% tiers -> read
+\draw[rarr,draw=tOneL] (12.15,12.34) -- (12.75,12.55);
+\draw[rarr,draw=tTwoL] (12.15,10.90) -- (12.75,11.275);
+\draw[rarr,draw=tTwoL] (12.15, 8.55) -- (12.75, 8.725);
+\draw[rarr,draw=tThrL] (12.15, 4.80) -- (12.42,4.80) -- (12.42,7.45) -- (12.75,7.45);
+\draw[rarr,draw=tTwoL] (12.15, 6.40) -- (12.75, 6.175);
+\draw[refarr] (r3.west) to[out=200,in=20] (10.60,7.94);
+\node[fill=white,inner sep=1.2pt,align=center,
+      font=\fontsize{5.4}{6}\selectfont,text=refCol] at (11.84,9.06)
+  {\textbf{traverses}\\(next draw)};
+
+% ======================= RUNNING EXAMPLE ==================================
+\draw[rounded corners=3pt,draw=black!35,line width=0.5pt,fill=black!2]
+  (0.15,0.20) rectangle (12.15,3.35);
+\node[anchor=north west,font=\fontsize{6.2}{7}\selectfont\bfseries,
+      text=black!62] at (0.30,3.29) {running example};
+
+\node[chip,draw=rCol!65,fill=rFill,text width=1.55cm,align=left,anchor=west]
+  (e1) at (0.28,2.42) {\textbf{draw}\\``compare that with churn from earlier''};
+\node[chip,draw=rCol!65,fill=rFill,text width=1.55cm,align=left,anchor=west]
+  (e2) at (2.27,2.42) {\textbf{v4 router}\\routes \textbf{cluster\_0} $+$ \textbf{cluster\_1}};
+\node[chip,draw=rCol!65,fill=rFill,text width=1.55cm,align=left,anchor=west]
+  (e3) at (4.26,2.42) {\textbf{selector}\\picks \textbf{turn 3}, \textbf{turn 7}};
+\node[chip,draw=rCol!65,fill=rFill,text width=1.55cm,align=left,anchor=west]
+  (e4) at (6.25,2.42) {\textbf{lateral}\\spine $\pm1$ $+$ reference links};
+\node[chip,draw=rCol!65,fill=rFill,text width=1.55cm,align=left,anchor=west]
+  (e5) at (8.24,2.42) {\textbf{completeness}\\back-fills \textbf{turn 5}};
+\node[chip,draw=rCol!65,fill=rFill,text width=1.55cm,align=left,anchor=west]
+  (e6) at (10.23,2.42) {\textbf{Dose}\\2{,}090 / 8{,}000 tok, \id{art\_3} fragment};
+\draw[rarr,line width=0.42pt] (e1.east) -- (e2.west);
+\draw[rarr,line width=0.42pt] (e2.east) -- (e3.west);
+\draw[rarr,line width=0.42pt] (e3.east) -- (e4.west);
+\draw[rarr,line width=0.42pt] (e4.east) -- (e5.west);
+\draw[rarr,line width=0.42pt] (e5.east) -- (e6.west);
+
+\node[chip,draw=wCol!65,fill=wFill,text width=2.42cm,align=left,anchor=west]
+  (f1) at (0.28,1.28) {\textbf{inject\_messages}\\turn 12 completes};
+\node[chip,draw=wCol!65,fill=wFill,text width=2.42cm,align=left,anchor=west]
+  (f2) at (3.28,1.28) {\textbf{stage A}\\joins \textbf{cluster\_0}};
+\node[chip,draw=wCol!65,fill=wFill,text width=2.42cm,align=left,anchor=west]
+  (f3) at (6.28,1.28) {\textbf{stage B}\\rewrites the \textbf{cluster\_0} summary};
+\node[chip,draw=wCol!65,fill=wFill,text width=2.42cm,align=left,anchor=west]
+  (f4) at (9.28,1.28) {\textbf{reference links}\\\id{turn12.references = [3, 7, 4]}};
+\draw[warr,line width=0.42pt] (f1.east) -- (f2.west);
+\draw[warr,line width=0.42pt] (f2.east) -- (f3.west);
+\draw[warr,line width=0.42pt] (f3.east) -- (f4.west);
+
+\node[rounded corners=1.6pt,draw=refCol,line width=0.55pt,fill=refCol!8,
+      text width=11.30cm,align=center,inner xsep=3pt,inner ysep=2.4pt,
+      font=\fontsize{5.8}{6.6}\selectfont,anchor=west] at (0.28,0.56)
+  {\textcolor{refCol}{\textbf{the symmetry:}} the edge \textbf{turn 12
+   $\leftrightarrow$ turn 3} written on the left is exactly the edge the next
+   \id{draw} walks in read stage 3 to recover turn 3's revenue artifact
+   \textemdash\ across a cluster boundary the router alone would not cross.};
+
+% ======================= LEGEND ===========================================
+\draw[rounded corners=3pt,draw=black!35,line width=0.5pt,fill=white]
+  (12.75,0.18) rectangle (17.95,2.28);
+\node[anchor=west,font=\fontsize{6.2}{7}\selectfont\bfseries,text=black!62]
+  at (12.90,2.12) {legend};
+
+\def\lrA{1.80}\def\lrB{1.50}\def\lrC{1.20}\def\lrD{0.90}\def\lrE{0.60}\def\lrF{0.32}
+% -- column A
+\fill[tOneF,draw=tOneL,line width=0.4pt] (12.92,\lrA-0.075) rectangle (13.14,\lrA+0.075);
+\fill[tTwoF,draw=tTwoL,line width=0.4pt] (12.92,\lrB-0.075) rectangle (13.14,\lrB+0.075);
+\fill[tThrF,draw=tThrL,line width=0.4pt] (12.92,\lrC-0.075) rectangle (13.14,\lrC+0.075);
+\node[lbl,anchor=west] at (13.22,\lrA) {tier 1 \textperiodcentered\ TopicCluster};
+\node[lbl,anchor=west] at (13.22,\lrB) {tier 2 \textperiodcentered\ TurnNode};
+\node[lbl,anchor=west] at (13.22,\lrC) {tier 3 \textperiodcentered\ ArtifactNode};
+\node[anchor=west,inner sep=0pt] at (12.92,\lrD) {\bLLM};
+\node[lbl,anchor=west] at (13.22,\lrD) {LLM-driven stage};
+\node[anchor=west,inner sep=0pt] at (12.92,\lrE) {\bDET};
+\node[lbl,anchor=west] at (13.22,\lrE) {deterministic op};
+\draw[rounded corners=1.2pt,draw=black!55,line width=0.4pt,fill=black!4]
+  (12.92,\lrF-0.075) rectangle (13.14,\lrF+0.075);
+\node[lbl,anchor=west] at (13.22,\lrF) {typed decision object};
+% -- column B
+\draw[rounded corners=1.2pt,draw=black!58,dash pattern=on 1.3pt off 1pt,
+      line width=0.4pt] (15.40,\lrA-0.075) rectangle (15.66,\lrA+0.075);
+\node[lbl,anchor=west] at (15.74,\lrA) {opt-in stage};
+\draw[degarr] (15.40,\lrB) -- (15.66,\lrB);
+\node[lbl,anchor=west] at (15.74,\lrB) {degrade $\rightarrow$ typed fallback};
+\draw[abarr] (15.40,\lrC) -- (15.66,\lrC);
+\node[lbl,anchor=west] at (15.74,\lrC) {hard abort (raises)};
+\draw[draw=refCol,line width=1.15pt] (15.40,\lrD) -- (15.66,\lrD);
+\node[lbl,anchor=west] at (15.74,\lrD) {reference edge (references)};
+\draw[spinel] (15.40,\lrE) -- (15.66,\lrE);
+\node[lbl,anchor=west] at (15.74,\lrE) {spine (prev/next turn ids)};
+\draw[tie,draw=black!45] (15.40,\lrF) -- (15.66,\lrF);
+\node[lbl,anchor=west] at (15.74,\lrF) {containment / production};
+
+\end{tikzpicture}
+\end{document}

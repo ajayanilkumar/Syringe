@@ -1,0 +1,365 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1828 1366" width="1828" height="1366" font-family="Latin Modern Roman, Times New Roman, Georgia, serif">
+<title>Syringe: three-tier memory graph with mirrored write and read paths</title>
+<desc>Figure 1. Central spine of three tier bands (TopicCluster, TurnNode, ArtifactNode); write path on the left, read path on the right; the reference edge turn 12 to turn 3 is created by write stage 6 and traversed by read stage 3.</desc>
+
+<defs>
+  <style>
+    .bx  { stroke-width:1.6; }
+    .t   { font-size:22.5px; fill:#111; }
+    .tb  { font-size:22.5px; fill:#111; font-weight:700; }
+    .sm  { font-size:19px;  fill:#111; }
+    .xs  { font-size:17.6px; fill:#111; }
+    .mono{ font-family:"Latin Modern Mono","DejaVu Sans Mono",monospace; font-size:19px; }
+    .hd  { font-size:24.6px; font-weight:700; }
+    .cap { font-size:19.7px; }
+  </style>
+  <marker id="aW"  markerWidth="7" markerHeight="6" refX="6.4" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 L1.6,3 z" fill="#39456F"/></marker>
+  <marker id="aR"  markerWidth="7" markerHeight="6" refX="6.4" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 L1.6,3 z" fill="#8E2A38"/></marker>
+  <marker id="aP"  markerWidth="8" markerHeight="7" refX="7.4" refY="3.5" orient="auto"><path d="M0,0 L8,3.5 L0,7 L1.8,3.5 z" fill="#7A2A8C"/></marker>
+  <marker id="aPs" markerWidth="8" markerHeight="7" refX="0.6" refY="3.5" orient="auto"><path d="M8,0 L0,3.5 L8,7 L6.2,3.5 z" fill="#7A2A8C"/></marker>
+  <marker id="aPt" markerWidth="7" markerHeight="6" refX="6.4" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 L1.6,3 z" fill="#7A2A8C" opacity="0.6"/></marker>
+  <marker id="aPts" markerWidth="7" markerHeight="6" refX="0.6" refY="3" orient="auto"><path d="M7,0 L0,3 L7,6 L5.4,3 z" fill="#7A2A8C" opacity="0.6"/></marker>
+  <marker id="aD"  markerWidth="7" markerHeight="6" refX="6.4" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 L1.6,3 z" fill="#C2610F"/></marker>
+  <marker id="aA"  markerWidth="7" markerHeight="6" refX="6.4" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 L1.6,3 z" fill="#B01717"/></marker>
+  <marker id="a1"  markerWidth="7" markerHeight="6" refX="6.4" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 L1.6,3 z" fill="#A96F1C"/></marker>
+  <marker id="a2"  markerWidth="7" markerHeight="6" refX="6.4" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 L1.6,3 z" fill="#1F6E92"/></marker>
+  <marker id="a3"  markerWidth="7" markerHeight="6" refX="6.4" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 L1.6,3 z" fill="#4C8744"/></marker>
+  <marker id="aG"  markerWidth="7" markerHeight="6" refX="6.4" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 L1.6,3 z" fill="#8C8C8C"/></marker>
+</defs>
+
+<rect width="1828" height="1366" fill="#ffffff"/>
+
+<!-- ==================== TIER BANDS ==================== -->
+<rect x="607" y="67"  width="620" height="150" rx="11" fill="#FBECD4" stroke="#A96F1C" stroke-width="2.1"/>
+<rect x="607" y="267" width="620" height="480" rx="11" fill="#DDEEF7" stroke="#1F6E92" stroke-width="2.1"/>
+<rect x="607" y="787" width="620" height="230" rx="11" fill="#E0EEDA" stroke="#4C8744" stroke-width="2.1"/>
+
+<text x="622" y="90"  class="cap" fill="#A96F1C" font-weight="700">tier 1 · TopicCluster<tspan font-weight="400" font-size="19px"> — rolling summary, centroid, turn_ids</tspan></text>
+<text x="622" y="290" class="cap" fill="#1F6E92" font-weight="700">tier 2 · TurnNode<tspan font-weight="400" font-size="19px"> — messages, resolved_text, embeddings, entities</tspan></text>
+<text x="622" y="810" class="cap" fill="#4C8744" font-weight="700">tier 3 · ArtifactNode<tspan font-weight="400" font-size="19px"> — verbatim tool output; activated iff the exchange holds a tool message</tspan></text>
+
+<!-- tier 1 cluster instances -->
+<rect x="647" y="127" width="180" height="60" rx="6" fill="#fff" stroke="#A96F1C" stroke-width="3.2"/>
+<text x="737" y="149" class="sm" text-anchor="middle" font-weight="700">cluster_0</text>
+<text x="737" y="171" class="sm" text-anchor="middle">Q3 sales region</text>
+<rect x="852" y="127" width="180" height="60" rx="6" fill="#fff" stroke="#A96F1C" stroke-width="3.2"/>
+<text x="942" y="149" class="sm" text-anchor="middle" font-weight="700">cluster_1</text>
+<text x="942" y="171" class="sm" text-anchor="middle">churn cohort rate</text>
+<rect x="1052" y="127" width="160" height="60" rx="6" fill="#fff" stroke="#A96F1C" stroke-width="1.6" opacity="0.62"/>
+<text x="1132" y="149" class="sm" text-anchor="middle">cluster_2</text>
+<text x="1132" y="171" class="sm" text-anchor="middle">headcount plan</text>
+<text x="622" y="209" class="xs" fill="#A96F1C">bold outline = clusters the router selected for this query</text>
+
+<!-- tier 3 artifact instances -->
+<rect x="658" y="890" width="252" height="82" rx="6" fill="#fff" stroke="#4C8744" stroke-width="2.1"/>
+<text x="669" y="912" class="mono" font-size="17px">art_3_sql_executor_a91c4f</text>
+<text x="669" y="934" class="sm">DataFrame 4×2 · region, revenue</text>
+<text x="669" y="956" class="sm" fill="#4C8744">raw_content held verbatim</text>
+<rect x="941" y="890" width="252" height="82" rx="6" fill="#fff" stroke="#4C8744" stroke-width="1.6" opacity="0.75"/>
+<text x="952" y="912" class="mono" font-size="16px">art_12_pandas_transform_3d90e7</text>
+<text x="952" y="934" class="sm">merged 4 rows · region,</text>
+<text x="952" y="956" class="sm">revenue, churn_rate</text>
+
+<!-- ==================== TIER 2 INSTANCE GRAPH ==================== -->
+<!-- reference arcs (under the nodes); halo on the centrepiece -->
+<path d="M690,641 C817,484 1017,484 1144,641" fill="none" stroke="#7A2A8C" stroke-opacity="0.16" stroke-width="15"/>
+<path d="M690,641 C817,484 1017,484 1144,641" fill="none" stroke="#7A2A8C" stroke-width="4.1" marker-start="url(#aPs)" marker-end="url(#aP)"/>
+<path d="M775,641 C878,554 1041,554 1144,641" fill="none" stroke="#7A2A8C" stroke-opacity="0.6" stroke-width="1.8" marker-start="url(#aPts)" marker-end="url(#aPt)"/>
+<path d="M990,641 C1041,598 1093,598 1144,641" fill="none" stroke="#7A2A8C" stroke-opacity="0.6" stroke-width="1.8" marker-start="url(#aPts)" marker-end="url(#aPt)"/>
+
+<!-- spine -->
+<line x1="690" y1="667" x2="1144" y2="667" stroke="#9AA0A6" stroke-width="1.9"/>
+
+<!-- turn nodes -->
+<g class="xs" text-anchor="middle">
+  <rect x="653"  y="642" width="74" height="50" rx="6" fill="#fff" stroke="#1F6E92" stroke-width="1.8"/>
+  <text x="690"  y="662">turn 3</text><text x="690"  y="683" fill="#A96F1C">c0</text>
+  <rect x="738"  y="642" width="74" height="50" rx="6" fill="#fff" stroke="#1F6E92" stroke-width="1.8"/>
+  <text x="775"  y="662">turn 4</text><text x="775"  y="683" fill="#A96F1C">c0</text>
+  <rect x="823"  y="642" width="74" height="50" rx="6" fill="#fff" stroke="#1F6E92" stroke-width="1.8"/>
+  <text x="860"  y="662">turn 5</text><text x="860"  y="683" fill="#A96F1C">c1</text>
+  <text x="925"  y="674" fill="#9AA0A6">···</text>
+  <rect x="953"  y="642" width="74" height="50" rx="6" fill="#fff" stroke="#1F6E92" stroke-width="1.8"/>
+  <text x="990"  y="662">turn 7</text><text x="990"  y="683" fill="#A96F1C">c1</text>
+  <text x="1067" y="674" fill="#9AA0A6">···</text>
+  <rect x="1107" y="642" width="74" height="50" rx="6" fill="#fff" stroke="#1F6E92" stroke-width="3.5"/>
+  <text x="1144" y="662">turn 12</text><text x="1144" y="683" fill="#A96F1C">c0</text>
+</g>
+<text x="744" y="736" class="xs" fill="#8E8E8E">spine · prev/next turn ids</text>
+<text x="974" y="736" class="xs" fill="#8E8E8E">c0 / c1 · cluster membership</text>
+
+<!-- arc label -->
+<rect x="742" y="500" width="350" height="46" fill="#ffffff"/>
+<text x="917" y="518" class="sm" font-weight="700" fill="#7A2A8C" text-anchor="middle">reference edge · turn 12 ↔ turn 3</text>
+<text x="917" y="539" class="mono" font-size="17px" text-anchor="middle">TurnNode.references</text>
+
+<!-- focal callout -->
+<rect x="636" y="318" width="562" height="98" rx="7" fill="#7A2A8C" fill-opacity="0.08" stroke="#7A2A8C" stroke-width="2.1"/>
+<text x="917" y="343" class="cap" text-anchor="middle"><tspan font-weight="700" fill="#7A2A8C">one edge object, two paths.</tspan> write stage 6 builds</text>
+<text x="917" y="366" class="cap" text-anchor="middle"><tspan class="mono" font-size="18px">turn12.references = [3, 7, 4]</tspan>; the next <tspan class="mono" font-size="18px">draw</tspan> walks</text>
+<text x="917" y="389" class="cap" text-anchor="middle">that same list in read stage 3.</text>
+
+<!-- tier 2 -> tier 3 production edges -->
+<line x1="690" y1="692" x2="702" y2="884" stroke="#4C8744" stroke-width="1.5" marker-end="url(#a3)"/>
+<line x1="1144" y1="692" x2="1117" y2="884" stroke="#4C8744" stroke-width="1.5" marker-end="url(#a3)"/>
+<text x="874" y="775" class="xs" fill="#4C8744" text-anchor="middle">TURN_PRODUCED_ARTIFACT</text>
+
+<!-- ==================== WRITE COLUMN ==================== -->
+<text x="27" y="28" class="hd" fill="#39456F">write path <tspan font-weight="400" font-size="21.8px">— </tspan><tspan class="mono" font-size="21px" font-weight="400">inject_messages(messages)</tspan></text>
+
+<rect x="29" y="42" width="295" height="60" rx="5" fill="#fff" stroke="#39456F" stroke-width="1.6"/>
+<text x="39" y="64" class="mono" font-size="18px">messages: list[Message]</text>
+<text x="39" y="86" class="sm">— one exchange (user → tool steps → reply)</text>
+<rect x="380" y="42" width="164" height="76" rx="5" fill="#fff" stroke="#B01717" stroke-width="1.8" stroke-dasharray="7 5"/>
+<text x="462" y="63" class="xs" font-weight="700" fill="#B01717" text-anchor="middle">hard abort</text>
+<text x="462" y="83" class="mono" font-size="17px" text-anchor="middle">ValueError</text>
+<text x="462" y="103" class="xs" text-anchor="middle">no non-system message</text>
+<line x1="324" y1="72" x2="374" y2="72" stroke="#B01717" stroke-width="1.9" stroke-dasharray="7 5" marker-end="url(#aA)"/>
+
+<!-- w1 -->
+<rect x="27" y="129" width="518" height="96" rx="5" fill="#EDEFF7" stroke="#39456F" stroke-width="1.6"/>
+<text x="38" y="153" class="tb">1  stage A</text>
+<rect x="150" y="138" width="38" height="18" rx="3" fill="#4a4a4a"/><text x="169" y="152" font-size="17.6px" fill="#fff" text-anchor="middle" font-family="sans-serif">llm</text>
+<circle cx="507" cy="147" r="5" fill="#A96F1C"/><circle cx="524" cy="147" r="5" fill="#1F6E92"/>
+<text x="38" y="179" class="t">route + resolve ellipsis + NER + summarize,</text>
+<text x="38" y="205" class="t">one call <tspan class="mono">→ StageADecision</tspan></text>
+<!-- w2 -->
+<rect x="27" y="251" width="518" height="96" rx="5" fill="#EDEFF7" stroke="#39456F" stroke-width="1.6"/>
+<text x="38" y="275" class="tb">2  embed + store artifact</text>
+<rect x="302" y="260" width="38" height="18" rx="3" fill="#f0f0f0" stroke="#8a8a8a"/><text x="321" y="274" font-size="17.6px" fill="#5a5a5a" text-anchor="middle" font-family="sans-serif">det</text>
+<circle cx="507" cy="269" r="5" fill="#1F6E92"/><circle cx="524" cy="269" r="5" fill="#4C8744"/>
+<text x="38" y="301" class="t"><tspan class="mono">embed(resolved_text)</tspan>; a <tspan class="mono">tool</tspan> message</text>
+<text x="38" y="327" class="t">activates <tspan class="mono">ArtifactNode</tspan> — schema-driven</text>
+<!-- w3 -->
+<rect x="27" y="368" width="518" height="106" rx="5" fill="#EDEFF7" stroke="#39456F" stroke-width="1.6"/>
+<text x="38" y="392" class="tb">3  metadata + enriched key</text>
+<rect x="318" y="377" width="38" height="18" rx="3" fill="#f0f0f0" stroke="#8a8a8a"/><text x="337" y="391" font-size="17.6px" fill="#5a5a5a" text-anchor="middle" font-family="sans-serif">det</text>
+<circle cx="524" cy="386" r="5" fill="#1F6E92"/>
+<text x="38" y="418" class="t">entities, keyphrases <tspan class="mono">→ enriched_key_embedding</tspan></text>
+<rect x="38" y="428" width="404" height="26" rx="4" fill="none" stroke="#8a8a8a" stroke-width="1.2" stroke-dasharray="4.5 3.5"/>
+<text x="48" y="447" class="xs" fill="#5a5a5a">opt-in · fact extraction + fact links (llm)</text>
+<!-- w4 -->
+<rect x="27" y="503" width="518" height="80" rx="5" fill="#EDEFF7" stroke="#39456F" stroke-width="1.6"/>
+<text x="38" y="527" class="tb">4  spine + cluster membership</text>
+<rect x="349" y="512" width="38" height="18" rx="3" fill="#f0f0f0" stroke="#8a8a8a"/><text x="368" y="526" font-size="17.6px" fill="#5a5a5a" text-anchor="middle" font-family="sans-serif">det</text>
+<circle cx="507" cy="521" r="5" fill="#A96F1C"/><circle cx="524" cy="521" r="5" fill="#1F6E92"/>
+<text x="38" y="553" class="t"><tspan class="mono">prev/next_turn_id</tspan>; <tspan class="mono">cluster_0.turn_ids += 12</tspan></text>
+<!-- w5 -->
+<rect x="27" y="617" width="518" height="96" rx="5" fill="#EDEFF7" stroke="#39456F" stroke-width="1.6"/>
+<text x="38" y="641" class="tb">5  stage B — re-summarize</text>
+<rect x="310" y="626" width="38" height="18" rx="3" fill="#4a4a4a"/><text x="329" y="640" font-size="17.6px" fill="#fff" text-anchor="middle" font-family="sans-serif">llm</text>
+<circle cx="524" cy="635" r="5" fill="#A96F1C"/>
+<text x="38" y="667" class="t">incremental per turn; full re-read every 8</text>
+<text x="38" y="693" class="t">turns and at sizes 15/30/50 (anti-drift)</text>
+<!-- w6: the centrepiece write stage -->
+<rect x="27" y="739" width="518" height="96" rx="5" fill="#7A2A8C" fill-opacity="0.06" stroke="#7A2A8C" stroke-width="2.8"/>
+<text x="38" y="763" class="tb" fill="#7A2A8C">6  reference links</text>
+<rect x="234" y="748" width="38" height="18" rx="3" fill="#f0f0f0" stroke="#8a8a8a"/><text x="253" y="762" font-size="17.6px" fill="#5a5a5a" text-anchor="middle" font-family="sans-serif">det</text>
+<circle cx="524" cy="757" r="5" fill="#1F6E92"/>
+<text x="38" y="789" class="t">top-M cosine ∪ entity overlap →</text>
+<text x="38" y="815" class="t"><tspan class="mono">TurnNode.references</tspan>, crosses clusters</text>
+
+<!-- write flow -->
+<g stroke="#39456F" stroke-width="1.8" fill="none">
+  <line x1="176" y1="102" x2="176" y2="125" marker-end="url(#aW)"/>
+  <line x1="286" y1="225" x2="286" y2="247" marker-end="url(#aW)"/>
+  <line x1="286" y1="347" x2="286" y2="364" marker-end="url(#aW)"/>
+  <line x1="286" y1="474" x2="286" y2="499" marker-end="url(#aW)"/>
+  <line x1="286" y1="583" x2="286" y2="613" marker-end="url(#aW)"/>
+  <line x1="286" y1="713" x2="286" y2="735" marker-end="url(#aW)"/>
+</g>
+
+<!-- write degrade -->
+<line x1="286" y1="835" x2="286" y2="857" stroke="#C2610F" stroke-width="1.9" stroke-dasharray="2 4" marker-end="url(#aD)"/>
+<rect x="27" y="861" width="518" height="86" rx="5" fill="#fff" stroke="#C2610F" stroke-width="1.6" stroke-dasharray="2 4"/>
+<text x="38" y="884" class="cap"><tspan font-weight="700" fill="#C2610F">degrade · </tspan><tspan class="mono" font-size="18px">safe_call</tspan> wraps the risky calls in stages 1–6</text>
+<text x="38" y="906" class="cap">(protocol hooks, embeddings, fact LLM): the span is marked</text>
+<text x="38" y="928" class="cap"><tspan class="mono" font-size="18px">degraded</tspan>, a typed fallback returns, and ingestion continues.</text>
+
+<!-- write -> tiers -->
+<line x1="545" y1="177" x2="600" y2="162" stroke="#A96F1C" stroke-width="1.8" marker-end="url(#a1)"/>
+<path d="M545,299 L575,299 L575,867 L600,867" fill="none" stroke="#4C8744" stroke-width="1.8" marker-end="url(#a3)"/>
+<line x1="545" y1="543" x2="600" y2="543" stroke="#1F6E92" stroke-width="1.8" marker-end="url(#a2)"/>
+<path d="M545,665 L594,665 L594,138 L600,138" fill="none" stroke="#A96F1C" stroke-width="1.8" marker-end="url(#a1)"/>
+<path d="M545,787 C640,740 690,565 763,578" fill="none" stroke="#7A2A8C" stroke-width="3.3" marker-end="url(#aP)"/>
+<text x="655" y="547" class="xs" font-weight="700" fill="#7A2A8C" text-anchor="end">creates</text>
+
+<!-- ==================== READ COLUMN ==================== -->
+<text x="1801" y="28" class="hd" fill="#8E2A38" text-anchor="end"><tspan class="mono" font-size="21px" font-weight="400">draw(query)</tspan><tspan font-weight="400" font-size="21.8px"> → </tspan><tspan class="mono" font-size="21px" font-weight="400">Dose</tspan><tspan font-weight="400" font-size="21.8px"> — </tspan>read path</text>
+
+<!-- r1 -->
+<rect x="1289" y="69" width="518" height="96" rx="5" fill="#FAECEE" stroke="#8E2A38" stroke-width="1.6"/>
+<text x="1300" y="93" class="tb">1  v4 router</text>
+<rect x="1432" y="78" width="38" height="18" rx="3" fill="#4a4a4a"/><text x="1451" y="92" font-size="17.6px" fill="#fff" text-anchor="middle" font-family="sans-serif">llm</text>
+<circle cx="1786" cy="87" r="5" fill="#A96F1C"/>
+<text x="1300" y="119" class="t">resolve the query, then route over all</text>
+<text x="1300" y="145" class="t">cluster summaries <tspan class="mono">→ cluster_ids</tspan></text>
+<!-- r2 -->
+<rect x="1289" y="197" width="518" height="96" rx="5" fill="#FAECEE" stroke="#8E2A38" stroke-width="1.6"/>
+<text x="1300" y="221" class="tb">2  turn selector</text>
+<rect x="1479" y="206" width="38" height="18" rx="3" fill="#4a4a4a"/><text x="1498" y="220" font-size="17.6px" fill="#fff" text-anchor="middle" font-family="sans-serif">llm</text>
+<circle cx="1786" cy="215" r="5" fill="#1F6E92"/>
+<text x="1300" y="247" class="t">hybrid shortlist 0.65 dense + 0.35 BM25,</text>
+<text x="1300" y="273" class="t">then the LLM picks evidence turns</text>
+<!-- r3: the centrepiece read stage -->
+<rect x="1289" y="324" width="518" height="96" rx="5" fill="#7A2A8C" fill-opacity="0.06" stroke="#7A2A8C" stroke-width="2.8"/>
+<text x="1300" y="348" class="tb" fill="#7A2A8C">3  lateral expand</text>
+<rect x="1500" y="333" width="38" height="18" rx="3" fill="#f0f0f0" stroke="#8a8a8a"/><text x="1519" y="347" font-size="17.6px" fill="#5a5a5a" text-anchor="middle" font-family="sans-serif">det</text>
+<circle cx="1786" cy="342" r="5" fill="#1F6E92"/>
+<text x="1300" y="374" class="t">spine ±1 + <tspan class="mono">TurnNode.references</tspan>, 1 hop —</text>
+<text x="1300" y="400" class="t">the cross-cluster reach</text>
+<!-- r4 -->
+<rect x="1289" y="446" width="518" height="106" rx="5" fill="#FAECEE" stroke="#8E2A38" stroke-width="1.6"/>
+<text x="1300" y="470" class="tb">4  v4 rank</text>
+<rect x="1420" y="455" width="38" height="18" rx="3" fill="#f0f0f0" stroke="#8a8a8a"/><text x="1439" y="469" font-size="17.6px" fill="#5a5a5a" text-anchor="middle" font-family="sans-serif">det</text>
+<circle cx="1786" cy="464" r="5" fill="#1F6E92"/>
+<text x="1300" y="496" class="t">cos × √(min(|t|,40)/40) + 0.25·NER overlap</text>
+<rect x="1300" y="506" width="428" height="26" rx="4" fill="none" stroke="#8a8a8a" stroke-width="1.2" stroke-dasharray="4.5 3.5"/>
+<text x="1310" y="525" class="xs" fill="#5a5a5a">opt-in · precision rerank (llm), ablation arm</text>
+<!-- r5 -->
+<rect x="1289" y="579" width="518" height="96" rx="5" fill="#FAECEE" stroke="#8E2A38" stroke-width="1.6"/>
+<text x="1300" y="603" class="tb">5  fragmenter</text>
+<rect x="1452" y="588" width="38" height="18" rx="3" fill="#4a4a4a"/><text x="1471" y="602" font-size="17.6px" fill="#fff" text-anchor="middle" font-family="sans-serif">llm</text>
+<circle cx="1786" cy="597" r="5" fill="#4C8744"/>
+<text x="1300" y="629" class="t">the LLM picks the artifact and its form;</text>
+<text x="1300" y="655" class="t">the protocol renders it</text>
+<!-- r6 -->
+<rect x="1289" y="706" width="518" height="96" rx="5" fill="#FAECEE" stroke="#8E2A38" stroke-width="1.6"/>
+<text x="1300" y="730" class="tb">6  completeness back-fill</text>
+<rect x="1590" y="715" width="38" height="18" rx="3" fill="#4a4a4a"/><text x="1609" y="729" font-size="17.6px" fill="#fff" text-anchor="middle" font-family="sans-serif">llm</text>
+<circle cx="1786" cy="724" r="5" fill="#1F6E92"/>
+<text x="1300" y="756" class="t">gated: fires only when the dose sits</text>
+<text x="1300" y="782" class="t">below 0.5 × budget</text>
+<!-- r7 -->
+<rect x="1289" y="842" width="518" height="80" rx="5" fill="#FAECEE" stroke="#8E2A38" stroke-width="1.6"/>
+<text x="1300" y="866" class="tb">7  budget trim</text>
+<rect x="1462" y="851" width="38" height="18" rx="3" fill="#f0f0f0" stroke="#8a8a8a"/><text x="1481" y="865" font-size="17.6px" fill="#5a5a5a" text-anchor="middle" font-family="sans-serif">det</text>
+<text x="1300" y="892" class="t">greedy fill to <tspan class="mono">context_budget</tspan>; recent-k exempt</text>
+
+<!-- read flow -->
+<g stroke="#8E2A38" stroke-width="1.8" fill="none">
+  <line x1="1548" y1="165" x2="1548" y2="193" marker-end="url(#aR)"/>
+  <line x1="1548" y1="293" x2="1548" y2="320" marker-end="url(#aR)"/>
+  <line x1="1548" y1="420" x2="1548" y2="442" marker-end="url(#aR)"/>
+  <line x1="1548" y1="552" x2="1548" y2="575" marker-end="url(#aR)"/>
+  <line x1="1548" y1="675" x2="1548" y2="702" marker-end="url(#aR)"/>
+  <line x1="1548" y1="802" x2="1548" y2="838" marker-end="url(#aR)"/>
+  <line x1="1548" y1="922" x2="1548" y2="948" marker-end="url(#aR)"/>
+</g>
+
+<!-- Dose -->
+<rect x="1325" y="952" width="446" height="70" rx="7" fill="#8E2A38" fill-opacity="0.10" stroke="#8E2A38" stroke-width="3.5"/>
+<text x="1548" y="977" class="cap" text-anchor="middle"><tspan font-weight="700">Dose</tspan> — assembled sections, referenced</text>
+<text x="1548" y="1000" class="cap" text-anchor="middle">turn/artifact ids, token count</text>
+
+<!-- read degrade -->
+<line x1="1548" y1="1022" x2="1548" y2="1040" stroke="#C2610F" stroke-width="1.9" stroke-dasharray="2 4" marker-end="url(#aD)"/>
+<rect x="1289" y="1043" width="518" height="86" rx="5" fill="#fff" stroke="#C2610F" stroke-width="1.6" stroke-dasharray="2 4"/>
+<text x="1300" y="1066" class="cap"><tspan font-weight="700" fill="#C2610F">degrade · </tspan><tspan class="mono" font-size="18px">safe_call</tspan> guards the whole cascade: if</text>
+<text x="1300" y="1088" class="cap">retrieval raises it yields an empty <tspan class="mono" font-size="18px">Memory</tspan>, so</text>
+<text x="1300" y="1110" class="cap"><tspan class="mono" font-size="18px">draw()</tspan> always returns a valid <tspan class="mono" font-size="18px">Dose</tspan>.</text>
+
+<!-- tiers -> read -->
+<line x1="1227" y1="138" x2="1283" y2="117" stroke="#A96F1C" stroke-width="1.8" marker-end="url(#a1)"/>
+<line x1="1227" y1="282" x2="1283" y2="245" stroke="#1F6E92" stroke-width="1.8" marker-end="url(#a2)"/>
+<line x1="1227" y1="517" x2="1283" y2="500" stroke="#1F6E92" stroke-width="1.8" marker-end="url(#a2)"/>
+<path d="M1227,892 L1254,892 L1254,627 L1283,627" fill="none" stroke="#4C8744" stroke-width="1.8" marker-end="url(#a3)"/>
+<line x1="1227" y1="732" x2="1283" y2="754" stroke="#1F6E92" stroke-width="1.8" marker-end="url(#a2)"/>
+<path d="M1289,372 C1200,400 1120,500 1076,574" fill="none" stroke="#7A2A8C" stroke-width="3.3" marker-end="url(#aP)"/>
+<rect x="1140" y="446" width="112" height="44" fill="#ffffff"/>
+<text x="1196" y="464" class="xs" font-weight="700" fill="#7A2A8C" text-anchor="middle">traverses</text>
+<text x="1196" y="484" class="xs" fill="#7A2A8C" text-anchor="middle">(next draw)</text>
+
+<!-- ==================== RUNNING EXAMPLE ==================== -->
+<rect x="27" y="1037" width="1200" height="315" rx="11" fill="#fafafa" stroke="#a0a0a0" stroke-width="1.8"/>
+<text x="42" y="1060" class="cap" font-weight="700" fill="#9a9a9a">running example</text>
+
+<g>
+  <rect x="40"   y="1091" width="159" height="78" rx="6" fill="#FAECEE" stroke="#8E2A38" stroke-width="1.5" stroke-opacity="0.7"/>
+  <text x="49"   y="1111" class="xs" font-weight="700">draw</text>
+  <text x="49"   y="1131" class="xs">“compare that with</text>
+  <text x="49"   y="1151" class="xs">churn from earlier”</text>
+  <rect x="239"  y="1091" width="159" height="78" rx="6" fill="#FAECEE" stroke="#8E2A38" stroke-width="1.5" stroke-opacity="0.7"/>
+  <text x="248"  y="1111" class="xs" font-weight="700">v4 router</text>
+  <text x="248"  y="1131" class="xs">routes <tspan font-weight="700">cluster_0</tspan></text>
+  <text x="248"  y="1151" class="xs">+ <tspan font-weight="700">cluster_1</tspan></text>
+  <rect x="438"  y="1091" width="159" height="78" rx="6" fill="#FAECEE" stroke="#8E2A38" stroke-width="1.5" stroke-opacity="0.7"/>
+  <text x="447"  y="1111" class="xs" font-weight="700">selector</text>
+  <text x="447"  y="1131" class="xs">picks <tspan font-weight="700">turn 3</tspan>,</text>
+  <text x="447"  y="1151" class="xs"><tspan font-weight="700">turn 7</tspan></text>
+  <rect x="637"  y="1091" width="159" height="78" rx="6" fill="#FAECEE" stroke="#8E2A38" stroke-width="1.5" stroke-opacity="0.7"/>
+  <text x="646"  y="1111" class="xs" font-weight="700">lateral</text>
+  <text x="646"  y="1131" class="xs">spine ±1 +</text>
+  <text x="646"  y="1151" class="xs">reference links</text>
+  <rect x="836"  y="1091" width="159" height="78" rx="6" fill="#FAECEE" stroke="#8E2A38" stroke-width="1.5" stroke-opacity="0.7"/>
+  <text x="845"  y="1111" class="xs" font-weight="700">completeness</text>
+  <text x="845"  y="1131" class="xs">back-fills</text>
+  <text x="845"  y="1151" class="xs"><tspan font-weight="700">turn 5</tspan></text>
+  <rect x="1035" y="1091" width="159" height="78" rx="6" fill="#FAECEE" stroke="#8E2A38" stroke-width="1.5" stroke-opacity="0.7"/>
+  <text x="1044" y="1111" class="xs" font-weight="700">Dose</text>
+  <text x="1044" y="1131" class="xs">2,090 / 8,000 tok,</text>
+  <text x="1044" y="1151" class="mono" font-size="16px">art_3 fragment</text>
+</g>
+<g stroke="#8E2A38" stroke-width="1.5" fill="none">
+  <line x1="199"  y1="1130" x2="235"  y2="1130" marker-end="url(#aR)"/>
+  <line x1="398"  y1="1130" x2="434"  y2="1130" marker-end="url(#aR)"/>
+  <line x1="597"  y1="1130" x2="633"  y2="1130" marker-end="url(#aR)"/>
+  <line x1="796"  y1="1130" x2="832"  y2="1130" marker-end="url(#aR)"/>
+  <line x1="995"  y1="1130" x2="1031" y2="1130" marker-end="url(#aR)"/>
+</g>
+
+<g>
+  <rect x="40"  y="1216" width="246" height="58" rx="6" fill="#EDEFF7" stroke="#39456F" stroke-width="1.5" stroke-opacity="0.7"/>
+  <text x="49"  y="1236" class="xs" font-weight="700">inject_messages</text>
+  <text x="49"  y="1256" class="xs">turn 12 completes</text>
+  <rect x="340" y="1216" width="246" height="58" rx="6" fill="#EDEFF7" stroke="#39456F" stroke-width="1.5" stroke-opacity="0.7"/>
+  <text x="349" y="1236" class="xs" font-weight="700">stage A</text>
+  <text x="349" y="1256" class="xs">joins <tspan font-weight="700">cluster_0</tspan></text>
+  <rect x="640" y="1216" width="246" height="58" rx="6" fill="#EDEFF7" stroke="#39456F" stroke-width="1.5" stroke-opacity="0.7"/>
+  <text x="649" y="1236" class="xs" font-weight="700">stage B</text>
+  <text x="649" y="1256" class="xs">rewrites the <tspan font-weight="700">cluster_0</tspan> summary</text>
+  <rect x="940" y="1216" width="246" height="58" rx="6" fill="#EDEFF7" stroke="#39456F" stroke-width="1.5" stroke-opacity="0.7"/>
+  <text x="949" y="1236" class="xs" font-weight="700">reference links</text>
+  <text x="949" y="1256" class="mono" font-size="16px">turn12.references = [3, 7, 4]</text>
+</g>
+<g stroke="#39456F" stroke-width="1.5" fill="none">
+  <line x1="286" y1="1245" x2="336" y2="1245" marker-end="url(#aW)"/>
+  <line x1="586" y1="1245" x2="636" y2="1245" marker-end="url(#aW)"/>
+  <line x1="886" y1="1245" x2="936" y2="1245" marker-end="url(#aW)"/>
+</g>
+
+<rect x="40" y="1288" width="1136" height="56" rx="6" fill="#7A2A8C" fill-opacity="0.08" stroke="#7A2A8C" stroke-width="1.9"/>
+<text x="608" y="1310" class="cap" text-anchor="middle"><tspan font-weight="700" fill="#7A2A8C">the symmetry:</tspan> the edge <tspan font-weight="700">turn 12 ↔ turn 3</tspan> written on the left is exactly the edge the next <tspan class="mono" font-size="18px">draw</tspan></text>
+<text x="608" y="1332" class="cap" text-anchor="middle">walks in read stage 3 to recover turn 3’s revenue artifact — across a cluster boundary the router alone would not cross.</text>
+
+<!-- ==================== LEGEND ==================== -->
+<rect x="1287" y="1144" width="520" height="210" rx="11" fill="#ffffff" stroke="#a0a0a0" stroke-width="1.8"/>
+<text x="1302" y="1167" class="cap" font-weight="700" fill="#9a9a9a">legend</text>
+
+<rect x="1304" y="1185" width="22" height="15" fill="#FBECD4" stroke="#A96F1C" stroke-width="1.4"/>
+<text x="1334" y="1198" class="xs">tier 1 · TopicCluster</text>
+<rect x="1304" y="1215" width="22" height="15" fill="#DDEEF7" stroke="#1F6E92" stroke-width="1.4"/>
+<text x="1334" y="1228" class="xs">tier 2 · TurnNode</text>
+<rect x="1304" y="1245" width="22" height="15" fill="#E0EEDA" stroke="#4C8744" stroke-width="1.4"/>
+<text x="1334" y="1258" class="xs">tier 3 · ArtifactNode</text>
+<rect x="1304" y="1273" width="34" height="18" rx="3" fill="#4a4a4a"/><text x="1321" y="1287" font-size="16px" fill="#fff" text-anchor="middle" font-family="sans-serif">llm</text>
+<text x="1346" y="1288" class="xs">LLM-driven stage</text>
+<rect x="1304" y="1303" width="34" height="18" rx="3" fill="#f0f0f0" stroke="#8a8a8a"/><text x="1321" y="1317" font-size="16px" fill="#5a5a5a" text-anchor="middle" font-family="sans-serif">det</text>
+<text x="1346" y="1318" class="xs">deterministic op</text>
+<rect x="1304" y="1333" width="22" height="15" rx="3" fill="#f5f5f5" stroke="#8a8a8a" stroke-width="1.4"/>
+<text x="1334" y="1346" class="xs">data artifact / decision object</text>
+
+<rect x="1552" y="1185" width="26" height="15" rx="3" fill="none" stroke="#8a8a8a" stroke-width="1.4" stroke-dasharray="4.5 3.5"/>
+<text x="1586" y="1198" class="xs">opt-in stage</text>
+<line x1="1552" y1="1222" x2="1574" y2="1222" stroke="#C2610F" stroke-width="1.9" stroke-dasharray="2 4" marker-end="url(#aD)"/>
+<text x="1586" y="1228" class="xs">degrade → typed fallback</text>
+<line x1="1552" y1="1252" x2="1574" y2="1252" stroke="#B01717" stroke-width="1.9" stroke-dasharray="7 5" marker-end="url(#aA)"/>
+<text x="1586" y="1258" class="xs">hard abort (raises)</text>
+<line x1="1552" y1="1282" x2="1578" y2="1282" stroke="#7A2A8C" stroke-width="4.1"/>
+<text x="1586" y="1288" class="xs">reference edge (references)</text>
+<line x1="1552" y1="1312" x2="1578" y2="1312" stroke="#9AA0A6" stroke-width="1.9"/>
+<text x="1586" y="1318" class="xs">spine (prev/next turn ids)</text>
+<line x1="1552" y1="1342" x2="1574" y2="1342" stroke="#7a7a7a" stroke-width="1.5" marker-end="url(#aG)"/>
+<text x="1586" y="1346" class="xs">containment / production edge</text>
+
+</svg>
