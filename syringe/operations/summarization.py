@@ -99,7 +99,13 @@ class Summarizer:
         "people / systems involved.\n"
         "- Do NOT include result rows, counts, IDs, dates, or any quoted output. "
         "Do NOT list what each turn said.\n"
-        "- Two sentences at most. Someone reading only this must be able to tell "
+        "- NAME EVERY DISTINCT SUB-TOPIC the thread covers, even minor ones. This "
+        "is the ONLY description the router sees when deciding whether a future "
+        "question belongs here: a sub-topic you leave out is unreachable. If the "
+        "thread covers support groups, pottery, camping and adoption, say all "
+        "four -- do not generalize them into 'personal life'. Prefer a list of "
+        "concrete sub-topics over an elegant abstraction.\n"
+        "- Two to four sentences. Someone reading only this must be able to tell "
         "whether a new question belongs to this thread.\n"
         "- Leave a field EMPTY if it does not apply — never write that information "
         "is absent or missing."
@@ -114,6 +120,12 @@ class Summarizer:
         "listing the rows/values the queries returned."
     )
 
+    def _max_words(self) -> int:
+        """The cap expressed to the MODEL. The truncator counts tokens, but a
+        prompt that says "N tokens" asks the model to budget in a unit it
+        cannot count; words it can. ~1.33 tokens/word for English prose."""
+        return int(self._max_tokens() / 1.33)
+
     def _max_tokens(self) -> int:
         # Hard ceiling on the summary itself, independent of the structured-call
         # budget: the router reads every cluster summary on every draw, so their
@@ -126,7 +138,7 @@ class Summarizer:
             f"{self._CLUSTER_RULES}\n{self._EXAMPLE}\n\n"
             f"Current summary: {cluster.summary or '(no previous summary)'}\n"
             f"New turn (Turn {new_turn.turn_id}): {new_turn.turn_summary}\n\n"
-            f"Keep the updated summary under {self._max_tokens()} tokens. If the new "
+            f"Keep the updated summary under {self._max_words()} words. If the new "
             f"turn does not change what the thread is ABOUT, return the current "
             f"summary essentially unchanged rather than appending to it."
         )
@@ -137,7 +149,7 @@ class Summarizer:
         prompt = (
             f"Describe what this topic thread is about, from its turns.\n"
             f"{self._CLUSTER_RULES}\n{self._EXAMPLE}\n\n{joined}\n\n"
-            f"Keep it under {self._max_tokens()} tokens."
+            f"Keep it under {self._max_words()} words."
         )
         return self._structured_cluster_summary(prompt, fallback=cluster.summary or "")
 
@@ -145,32 +157,56 @@ class Summarizer:
         """One structured call -> rendered paragraph; degrades to the previous
         summary (never a meta-reply) if the model/schema call fails.
 
-        The rendered result is hard-truncated at ``cluster_summary_max_tokens``:
-        prompt instructions are a request, not a guarantee, and an over-long
-        summary is charged to every subsequent draw.
+        Over-length handling COMPRESSES rather than clips. Word-truncation cuts
+        mid-sentence and, worse, drops whatever came last -- and the rules ask
+        the model to enumerate sub-topics, so the tail is exactly the list of
+        minor topics the router needs to find them. Losing it recreates the bug
+        this cap exists to avoid. Instead the model is asked to rewrite the
+        summary shorter, keeping every sub-topic; clipping remains only as a
+        final backstop if that rewrite also overruns.
         """
         from ..schemas import ClusterSummary
         from ..utils.tokens import count_tokens
         style = getattr(self.config, "cluster_summary_style", "topical")
+        cap = self._max_tokens()
+
+        def _gen(p):
+            out = self.llm.generate_structured(
+                # Generation budget must exceed the post-hoc cap, or the model is
+                # cut off mid-summary and never gets to finish. +25% headroom for
+                # the schema scaffolding around the prose.
+                p, ClusterSummary, max_tokens=int(cap * 1.25) + 128)
+            return out.render(style=style).strip()
+
         try:
-            out = self.llm.generate_structured(prompt, ClusterSummary, max_tokens=400)
-            rendered = out.render(style=style).strip()
+            rendered = _gen(prompt)
             if not rendered:
                 return fallback
-            cap = self._max_tokens()
             if count_tokens(rendered) > cap:
-                # Budget for the ellipsis up front, so the FINAL string honours the
-                # cap (appending it after measuring pushed the result back over).
-                kept = []
-                for w in rendered.split():
-                    kept.append(w)
-                    if count_tokens(" ".join(kept).rstrip(" ,;:") + "…") > cap:
-                        kept.pop()
-                        break
-                rendered = (" ".join(kept).rstrip(" ,;:") + "…") if kept else rendered
-            return rendered
+                shorter = _gen(
+                    f"Rewrite this topic-thread summary to under "
+                    f"{self._max_words()} words.\n"
+                    f"KEEP EVERY DISTINCT SUB-TOPIC IT NAMES — drop adjectives, "
+                    f"examples and connective prose instead. A sub-topic you "
+                    f"remove becomes unreachable to the router. Do not truncate "
+                    f"mid-thought; return a complete, self-contained "
+                    f"description.\n\n{rendered}")
+                if shorter and count_tokens(shorter) <= cap:
+                    return shorter
+                rendered = shorter or rendered
         except Exception:
             return fallback
+
+        # Backstop only: the compression call failed or still overran.
+        if count_tokens(rendered) > cap:
+            kept = []
+            for w in rendered.split():
+                kept.append(w)
+                if count_tokens(" ".join(kept).rstrip(" ,;:") + "…") > cap:
+                    kept.pop()
+                    break
+            rendered = (" ".join(kept).rstrip(" ,;:") + "…") if kept else rendered
+        return rendered
 
     def cluster_label(self, text: str) -> str:
         """Cheap 2-5 word label via keyword extraction (no LLM call needed)."""

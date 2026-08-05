@@ -171,12 +171,20 @@ def main():
         results = run_tasks(config, tasks, save_path=save, console_display=True)
 
         def strict_reward(reward_info):
-            rb = reward_info.get("reward_breakdown") or {}
+            # run_tasks() returns pydantic RewardInfo objects; the same field
+            # read back from the saved JSON is a plain dict. Handle both, or
+            # scoring crashes on the live path (AttributeError: no .get) while
+            # working fine when re-reading results from disk.
+            rb = (reward_info.get("reward_breakdown") if isinstance(reward_info, dict)
+                  else getattr(reward_info, "reward_breakdown", None)) or {}
+            if hasattr(rb, "model_dump"):
+                rb = rb.model_dump()
             if not rb:
                 return 0.0
             p = 1.0
             for v in rb.values():
-                p *= v
+                if isinstance(v, (int, float)):
+                    p *= v
             return p
 
         strict_rewards = [strict_reward(s.reward_info)

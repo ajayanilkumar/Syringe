@@ -245,14 +245,21 @@ def _render_clusters(syringe: "Syringe") -> str:
     if not syringe.clusters:
         return "(none yet)"
 
+    cap = getattr(syringe.config, "max_turns_per_cluster", 0) or 0
     lines = []
     for c in syringe.clusters.values():
         res = _cluster_resources(syringe, c)
         res_tag = f" [res: {', '.join(res)}]" if res else ""
         kw = getattr(c, "keywords", None) or []
         kw_tag = f" [keywords: {', '.join(kw)}]" if kw else ""
+        # Mark full clusters so Stage A stops proposing them. The cap is
+        # enforced after the call regardless, but a forced override wastes the
+        # model's reasoning and leaves resolved_text/entities written as if the
+        # turn were continuing a thread it will not join.
+        full_tag = " [FULL — cannot accept more turns]" if (
+            cap and len(c.turn_ids) >= cap) else ""
         lines.append(
-            f"[{c.cluster_id}] (turns={len(c.turn_ids)}){res_tag} "
+            f"[{c.cluster_id}] (turns={len(c.turn_ids)}){res_tag}{full_tag} "
             f"{c.summary or '(no summary)'}{kw_tag}")
     return "\n".join(lines)
 
@@ -311,6 +318,16 @@ def stage_a(raw_text: str, syringe: "Syringe",
     target = (dec.decision or "new").strip()
     if target != "new" and target not in syringe.clusters:
         target = "new"  # hallucination guard
+    # Size cap. Stage A is pure LLM judgement -- it has no notion of how big a
+    # cluster has grown, and the prompt's "prefer new when in doubt" loses to a
+    # cluster whose summary has widened to cover everything. Measured on LoCoMo
+    # N=1: 419 turns -> 3 clusters, one holding 286. Enforced here rather than
+    # in the prompt because a prompt is a request; this is a guarantee.
+    cap = getattr(syringe.config, "max_turns_per_cluster", 0) or 0
+    if cap and target != "new":
+        c = syringe.clusters.get(target)
+        if c is not None and len(c.turn_ids) >= cap:
+            target = "new"
     dec.decision = target
     return dec
 

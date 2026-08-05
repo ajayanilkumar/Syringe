@@ -306,7 +306,21 @@ def run_block(samples: List[ConvSample], agent_llm, judge_llm,
     for s in samples[:max(1, n_probe_samples)]:
         for qa in s.qa:
             probe_qa.append(qa)
-    if max_qa is not None:
+    # Ablations need an EXACT, pinned probe set -- the same questions for every
+    # arm -- which the stratified cap can't express. SYRINGE_QA_IDS names a JSON
+    # file of question strings; when set it replaces the cap entirely.
+    _qa_ids_file = _os.getenv("SYRINGE_QA_IDS")
+    if _qa_ids_file:
+        with open(_qa_ids_file) as _fh:
+            _want = json.load(_fh)
+        _by_q = {(getattr(qa, "question", "") or "").strip(): qa for qa in probe_qa}
+        probe_qa = [_by_q[q] for q in _want if q in _by_q]
+        _missing = [q for q in _want if q not in _by_q]
+        if _missing:
+            raise ValueError(
+                f"SYRINGE_QA_IDS: {len(_missing)} question(s) not in the probe "
+                f"set -- the arms would not be comparable. First: {_missing[0]!r}")
+    elif max_qa is not None:
         probe_qa = _stratified_sample(probe_qa, max_qa)
 
     accs: List[float] = []
@@ -457,6 +471,8 @@ def run_accumulation_checkpointed(
     would partly measure a growing QUESTION set, not growing interference.
     """
     from ..checkpoint import CheckpointRecord, JSONLCheckpoint
+    from ..api_guard import APIUnavailable
+    from ..spend import BudgetExceeded
 
     # Per-QA checkpoint: a SIBLING file next to the block-level one
     # (<path>.qa.jsonl), so a crash mid-block (e.g. QA 150/199) resumes from
@@ -519,9 +535,15 @@ def run_accumulation_checkpointed(
     for cond_name, factory in conditions.items():
         for n in n_grid:
             tid = f"{mode}_N{n}"
-            if checkpoint.is_done(cond_name, tid):
+            # is_complete, not is_done: a block that failed (spend cap, crash,
+            # transient API error) is recorded with a placeholder 0.0 so the
+            # sweep can continue. Skipping it on resume would make that zero
+            # the permanent, reported result for a block that never ran.
+            if checkpoint.is_complete(cond_name, tid):
                 done += 1
                 continue
+            if checkpoint.failed(cond_name, tid):
+                print(f"  [retry] {cond_name} {tid}: previous attempt errored", flush=True)
             from contextlib import nullcontext
             from ...observability.recorder import observed_baseline_session
             # Syringe conditions get a session per (condition, N) block via
@@ -547,6 +569,13 @@ def run_accumulation_checkpointed(
                 checkpoint.append(CheckpointRecord(cond_name, tid, metrics=m))
                 _prune_qa_checkpoint(cond_name, tid)
                 _drop_ingest_ckpt(cond_name, tid)   # block done: graph no longer needed
+            except (APIUnavailable, BudgetExceeded):
+                # Fatal by design: the API is down or the cap is spent.
+                # Recording these as a per-unit 0.0 would convert an
+                # infrastructure failure into a scored model failure and
+                # burn the rest of the run doing it. Halt at the last
+                # checkpoint instead; re-running resumes.
+                raise
             except Exception as e:
                 checkpoint.append(CheckpointRecord(
                     cond_name, tid,

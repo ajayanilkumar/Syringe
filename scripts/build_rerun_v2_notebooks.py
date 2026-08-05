@@ -73,7 +73,14 @@ and `results/` from previous campaigns are never read or written.
 
 def build(bench, title, blurb, granularity, run_cells, results_cell, export_cell,
           preflight_cell, cap):
-    tag = "v2"
+    # Read from _scope so the notebook prose can never disagree with where the
+    # run actually writes -- a stale "runs/v2/" in the text would send you
+    # looking for results in the wrong namespace.
+    import importlib.util as _u, os as _os
+    _sp = _u.spec_from_file_location(
+        "_scope", _os.path.join(OUT_DIR, "_scope.py"))
+    _sc = _u.module_from_spec(_sp); _sp.loader.exec_module(_sc)
+    tag = _sc.RUN_TAG
     cells = [
         md(f"# {title}\n\n{blurb}\n" + ISOLATION_MD.format(tag=tag)),
         md(RESUME_MD.format(granularity=granularity, tag=tag, bench=bench, cap=cap)),
@@ -164,10 +171,16 @@ else:
     d = json.load(open(OUT))
     sims = [s for s in d.get("simulations", []) if s.get("reward_info")]
     def strict(ri):
-        rb = ri.get("reward_breakdown") or {}
+        # Read from the saved JSON, so reward_info is a dict here — but keep the
+        # attribute path too, matching run_tau2.py, so this cell cannot diverge
+        # from how the run itself scored (that mismatch already caused one crash).
+        rb = (ri.get("reward_breakdown") if isinstance(ri, dict)
+              else getattr(ri, "reward_breakdown", None)) or {}
+        if hasattr(rb, "model_dump"): rb = rb.model_dump()
         if not rb: return 0.0
         p = 1.0
-        for v in rb.values(): p *= v
+        for v in rb.values():
+            if isinstance(v, (int, float)): p *= v
         return p
     r = [strict(s["reward_info"]) for s in sims]
     n = len(r)
@@ -184,10 +197,16 @@ if OUT.exists():
     d = json.load(open(OUT))
     sims = [s for s in d.get("simulations", []) if s.get("reward_info")]
     def strict(ri):
-        rb = ri.get("reward_breakdown") or {}
+        # Read from the saved JSON, so reward_info is a dict here — but keep the
+        # attribute path too, matching run_tau2.py, so this cell cannot diverge
+        # from how the run itself scored (that mismatch already caused one crash).
+        rb = (ri.get("reward_breakdown") if isinstance(ri, dict)
+              else getattr(ri, "reward_breakdown", None)) or {}
+        if hasattr(rb, "model_dump"): rb = rb.model_dump()
         if not rb: return 0.0
         p = 1.0
-        for v in rb.values(): p *= v
+        for v in rb.values():
+            if isinstance(v, (int, float)): p *= v
         return p
     r = [strict(s["reward_info"]) for s in sims]
     n = max(1, len(r))
@@ -217,29 +236,46 @@ build(
 for mode in S.SCOPE["cosql"]["modes"]:
     p = S.out_path("cosql", f"{mode}.jsonl")
     prog = S.ckpt_progress(p)
-    print(f"{mode:>7}: {prog['done']} dialogues done -> {p}")
+    print(f"{mode:>7}: {prog['done']}/{S.SCOPE['cosql']['tasks'][mode]} dialogues done -> {p}")
 print()
 print("dataset:", os.getenv("COSQL_DIR", "data/cosql_dataset"),
       "|", "OK" if Path("data/cosql_dataset").exists() else "MISSING")
 ''',
     run_cells=[
-        ("### native", '''
+        ("""### native — 292 dialogues
+
+Short-session control (median 3.4 turns). The published field is a narrow
+0.506-0.579 band, so this arm discriminates weakly — it is the baseline against
+which `long` shows interference.
+
+Set `RUN_NATIVE = False` to skip.""", '''
+RUN_NATIVE = True
+
 sc = S.SCOPE["cosql"]
-S.run([S.PY, "scripts/run_cosql.py",
-       "--mode", "native", "--tasks", sc["tasks"],
-       "--conditions", sc["conditions"],
-       "--provider", S.PROVIDER, "--model", S.WORK_MODEL,
-       "--out", S.out_path("cosql", "native.jsonl"),
-       "--observe"])
+if RUN_NATIVE:
+    S.run([S.PY, "scripts/run_cosql.py",
+           "--mode", "native", "--tasks", sc["tasks"]["native"],
+           "--conditions", sc["conditions"],
+           "--provider", S.PROVIDER, "--model", S.WORK_MODEL,
+           "--out", S.out_path("cosql", "native.jsonl"),
+           "--observe"])
 '''),
-        ("### long (CoSQL-Long)", '''
+        ("""### long (CoSQL-Long) — 26 sessions
+
+The interference condition (~32 turns/session) and the one place Syringe
+already leads the published field (0.506 vs full_history 0.469).
+
+Measured estimate **$3-6, ~2.4 h**. Set `RUN_LONG = False` to skip.""", '''
+RUN_LONG = True
+
 sc = S.SCOPE["cosql"]
-S.run([S.PY, "scripts/run_cosql.py",
-       "--mode", "long", "--tasks", sc["tasks"],
-       "--conditions", sc["conditions"],
-       "--provider", S.PROVIDER, "--model", S.WORK_MODEL,
-       "--out", S.out_path("cosql", "long.jsonl"),
-       "--observe"])
+if RUN_LONG:
+    S.run([S.PY, "scripts/run_cosql.py",
+           "--mode", "long", "--tasks", sc["tasks"]["long"],
+           "--conditions", sc["conditions"],
+           "--provider", S.PROVIDER, "--model", S.WORK_MODEL,
+           "--out", S.out_path("cosql", "long.jsonl"),
+           "--observe"])
 '''),
     ],
     results_cell='''
@@ -306,9 +342,22 @@ for f in sorted((S.RESULTS_DIR / "convmem").glob("*")) if (S.RESULTS_DIR / "conv
 ''',
     run_cells=[(None, '''
 sc = S.SCOPE["locomo"]
+
+# Which accumulation points to run THIS time. Blocks are independent and each
+# gets its own checkpoint record (interleave_N1 / _N3 / _N6), so running a
+# subset now and the rest later costs nothing extra -- the completed blocks are
+# skipped on the next run.
+#
+# Cost/time is dominated by the largest N (the cluster block is re-read on every
+# ingested turn AND every draw, and N=6 holds ~40 clusters):
+#     N=1   419 turns + 199 QA  ~= $3   ~1.2 h
+#     N=3  1288 turns + 199 QA  ~= $15  ~3.5 h
+#     N=6  2788 turns + 199 QA  ~= $56  ~7.5 h   <- exceeds the $30 cap alone
+N_GRID = [1]                      # <- [1, 3, 6] for the full curve
+
 S.run([S.PY, "scripts/run_convmem_local.py",
        "--dataset", "locomo", "--mode", "interleave",
-       "--n-grid", *[str(n) for n in sc["n_grid"]],
+       "--n-grid", *[str(n) for n in N_GRID],
        "--max-qa", sc["max_qa"], "--max-turns", sc["max_turns"],
        "--conditions", sc["conditions"],
        "--ingest-every", sc["ingest_every"],
@@ -390,23 +439,39 @@ for g in S.SCOPE["coral"]["groups"]:
           f"sidecars={[p.name for p in prog] or 'none'}")
 ''',
     run_cells=[
-        ("### G1 — native (group-size 1)", '''
+        ("""### G1 — native (group-size 1)
+
+200 sessions, 651 turns, 381 scored draws. Short sessions (3.3 turns each), so
+this is the control arm rather than the interference test.
+
+Measured estimate **$2.90-3.30, ~2 h**. Set `RUN_G1 = False` to skip.""", '''
+RUN_G1 = True
+
 sc = S.SCOPE["coral"]
-S.run([S.PY, "scripts/run_coral.py",
-       "--data-dir", "data/coral",
-       "--sessions", sc["sessions"], "--group-size", sc["groups"]["G1"],
-       "--conditions", sc["conditions"], "--provider", S.PROVIDER,
-       "--out", S.out_path("coral", "G1.json"),
-       "--resume", "--observe"])
+if RUN_G1:
+    S.run([S.PY, "scripts/run_coral.py",
+           "--data-dir", "data/coral",
+           "--sessions", sc["sessions"]["G1"], "--group-size", sc["groups"]["G1"],
+           "--conditions", sc["conditions"], "--provider", S.PROVIDER,
+           "--out", S.out_path("coral", "G1.json"),
+           "--resume", "--observe"])
 '''),
-        ("### G4 — interleaved interference (group-size 4)", '''
+        ("""### G4 — interference (group-size 4)
+
+The real interference test, and the most expensive run in the campaign:
+6,480 turns / 3,778 scored draws => **$24-48, ~19 h**.
+
+Set `RUN_G4 = False` to skip and do G1 alone first.""", '''
+RUN_G4 = True
+
 sc = S.SCOPE["coral"]
-S.run([S.PY, "scripts/run_coral.py",
-       "--data-dir", "data/coral",
-       "--sessions", sc["sessions"], "--group-size", sc["groups"]["G4"],
-       "--conditions", sc["conditions"], "--provider", S.PROVIDER,
-       "--out", S.out_path("coral", "G4.json"),
-       "--resume", "--observe"])
+if RUN_G4:
+    S.run([S.PY, "scripts/run_coral.py",
+           "--data-dir", "data/coral",
+           "--sessions", sc["sessions"]["G4"], "--group-size", sc["groups"]["G4"],
+           "--conditions", sc["conditions"], "--provider", S.PROVIDER,
+           "--out", S.out_path("coral", "G4.json"),
+           "--resume", "--observe"])
 '''),
     ],
     results_cell='''

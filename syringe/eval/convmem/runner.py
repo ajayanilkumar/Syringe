@@ -334,6 +334,8 @@ def run_convmem_checkpointed(checkpoint, conditions: Dict[str, Callable[[], Conv
                              progress: bool = True):
     """Resumable run over (condition x sample). ``conditions`` maps name -> a
     zero-arg ConvContextManager factory. Returns the checkpoint."""
+    from ..api_guard import APIUnavailable
+    from ..spend import BudgetExceeded
     from ..checkpoint import CheckpointRecord
 
     total = len(conditions) * len(samples)
@@ -341,7 +343,9 @@ def run_convmem_checkpointed(checkpoint, conditions: Dict[str, Callable[[], Conv
     for cond_name, factory in conditions.items():
         for s in samples:
             tid = s.sample_id
-            if checkpoint.is_done(cond_name, tid):
+            # is_complete: retry samples whose previous attempt errored
+            # (see JSONLCheckpoint.is_complete).
+            if checkpoint.is_complete(cond_name, tid):
                 done += 1
                 continue
             from ...observability import span
@@ -368,6 +372,13 @@ def run_convmem_checkpointed(checkpoint, conditions: Dict[str, Callable[[], Conv
                         "n_turns": s.n_turns,
                     }
                     checkpoint.append(CheckpointRecord(cond_name, tid, metrics=metrics))
+                except (APIUnavailable, BudgetExceeded):
+                    # Fatal by design: the API is down or the cap is spent.
+                    # Recording these as a per-unit 0.0 would convert an
+                    # infrastructure failure into a scored model failure and
+                    # burn the rest of the run doing it. Halt at the last
+                    # checkpoint instead; re-running resumes.
+                    raise
                 except Exception as e:
                     _sp.mark_degraded(e, sample_id=tid)
                     checkpoint.append(CheckpointRecord(cond_name, tid, metrics={"reward": 0.0},

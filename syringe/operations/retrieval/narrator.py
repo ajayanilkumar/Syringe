@@ -127,10 +127,67 @@ rendered VERBATIM from the store, so you never need to copy their contents into 
 a turn.
 4. omitted — one line on what you deliberately left out.
 
-Turns marked (recent) are simply the latest turns in the conversation, included \
-so you can judge them. They are NOT privileged: keep one only if it helps answer \
-THIS query, and drop it otherwise. You are the last stage — whatever you leave \
-out does not reach the agent.
+Turns marked (recent) are the latest turns in the conversation.{recent_policy} \
+You are the last stage — whatever you leave out does not reach the agent.
+
+FIRST, SET `answerable`. Before writing anything else, decide whether the \
+retrieved turns answer THIS query, and record it in the `answerable` field. \
+Reason it through in this order:
+
+  STEP 1 - What exactly is being asked? Name the SUBJECT (who/what), the \
+ATTRIBUTE (the specific fact wanted), and any TIME or PLACE constraint.
+  STEP 2 - For each retrieved turn, does it state that attribute, about that \
+subject, within that constraint? A turn can be on-topic and still not do this.
+  STEP 3 - Can the attribute be derived by combining turns, or by simple \
+arithmetic on dates/counts they state? Derivable counts as answerable.
+  STEP 4 - Only if no turn states it and it cannot be derived, set \
+answerable=False.
+
+Set answerable=False for a SPECIFIC, NAMEABLE mismatch -- wrong subject, \
+unsupported premise, or the attribute simply absent. Do NOT set it False \
+merely because the evidence is thin, indirect, partial, or you feel unsure: if \
+a turn supports a reasonable answer, ANSWER IT. A wrong answer costs one \
+question; a needless refusal also costs one question, so refusing is not the \
+safe choice.
+
+WORKED EXAMPLES (illustrative; unrelated to any real conversation):
+
+  Query: "How long has Priya worked at the bakery?"
+  Turns: Priya says she started at the bakery in March 2019; the turn is dated \
+June 2023.
+  -> answerable=TRUE. Not stated outright, but derivable: about 4 years.
+
+  Query: "What did Priya say about her sister's wedding?"
+  Turns: Priya discusses her BROTHER's wedding in detail.
+  -> answerable=FALSE. Wrong subject -- brother, not sister. \
+unanswerable_reason: "The turns describe Priya's brother's wedding; nothing \
+mentions a sister's wedding."
+
+  Query: "Why did Priya quit her job at the bakery?"
+  Turns: Priya mentions she now works at a bookshop.
+  -> answerable=FALSE. Unsupported premise: a job change is recorded, but no \
+turn gives a REASON, and 'quit' is not established.
+
+  Query: "What kind of bread does Priya bake?"
+  Turns: Priya mentions baking sourdough on Fridays and says rye is harder to \
+get right.
+  -> answerable=TRUE. Partial and scattered, but the turns do state it. \
+Thin evidence is still evidence.
+
+  Query: "How often does Priya visit her parents?"
+  Turns: Priya mentions visiting her parents last weekend and that she misses \
+them.
+  -> answerable=FALSE. The attribute asked for is FREQUENCY; the turns give a \
+single occasion. One instance is not a rate.
+
+When answerable=False, fill `unanswerable_reason` with one sentence naming what \
+the turns DO cover versus what was asked, make `summary` say plainly that memory \
+does not answer this, and keep only turns that show what IS known (an empty \
+`turns` list is acceptable here -- it will not be treated as a failure).
+Reporting "not answerable from memory" is a CORRECT outcome when the mismatch is \
+real. An agent that declines on a genuine mismatch is right; one that answers \
+from mismatched evidence is confidently wrong. But an agent that declines when \
+the evidence DOES support an answer has simply lost the question.
 
 Be dense and specific. Every sentence must earn its place."""
 
@@ -145,6 +202,21 @@ _SHAPE_INSTRUCTIONS = {
         "it WRONG — the agent reports part of the list as though it were all "
         "of it."),
 }
+
+
+_RECENT_POLICY_JUDGE = (
+    " They are NOT privileged: keep one only if it helps answer THIS query, and"
+    " drop it otherwise.")
+
+# Short sessions (tau2 median 5 turns, 94% single-cluster) have no long-range
+# structure to retrieve -- recency IS the signal, which is why a plain
+# recent-history baseline outscores retrieval there (0.254 vs 0.184). Telling
+# the narrator to drop recent turns unless they "earn" a place discards the
+# only context that exists. Below this many turns in memory, keep them.
+_RECENT_POLICY_KEEP = (
+    " Memory is SHORT here, so these are the main context that exists: KEEP them"
+    " unless a turn is plainly irrelevant to the query, and prefer them over"
+    " dropping context to save budget.")
 
 
 def _render_turn_for_narrator(turn, max_chars: int = 400) -> str:
@@ -323,6 +395,15 @@ def run_narrator(query: str, memory, syringe: "Syringe",
         summary_instruction=(_ANSWER_SUMMARY
                              if getattr(cfg, "narrator_answers", True)
                              else _ORIENT_SUMMARY),
+        # Recency policy depends on how much memory there IS. Below the
+        # threshold the recent turns are essentially all the context available,
+        # so instructing the narrator to drop them unless they earn a place
+        # throws away the only signal -- which is why a plain recent-history
+        # baseline beats retrieval on short-session benchmarks.
+        recent_policy=(_RECENT_POLICY_KEEP
+                       if len(getattr(syringe, "turns", {}) or {}) <=
+                          int(getattr(cfg, "short_memory_turns", 12))
+                       else _RECENT_POLICY_JUDGE),
     )
 
     attempts = max(1, int(getattr(cfg, "narrator_retries", 2)))
@@ -337,7 +418,12 @@ def run_narrator(query: str, memory, syringe: "Syringe",
                 prompt, NarratedDose,
                 max_tokens=int(getattr(cfg, "narrator_max_tokens", 1200)))
             out, problems = _validate(out, valid_turn_ids, valid_artifact_ids)
-            if not out.turns:
+            if not out.turns and not getattr(out, "answerable", True):
+                # A deliberate "memory does not answer this" is a RESULT, not a
+                # failure: retrying would only pressure the model into inventing
+                # a near-miss. Keep the verdict and let it through.
+                pass
+            elif not out.turns:
                 last_err = "narrator returned no usable turns"
                 continue
             out, spent = _enforce_budget(out, budget, art_cost)
@@ -351,6 +437,12 @@ def run_narrator(query: str, memory, syringe: "Syringe",
                 + (f"; repaired: {'; '.join(problems[:4])}" if problems else ""))
             if out.omitted:
                 memory.cascade_trace["narrator_omitted"] = out.omitted
+            if not getattr(out, "answerable", True):
+                memory.cascade_trace["narrator_answerable"] = False
+                memory.cascade_trace["narrator_unanswerable_reason"] = (
+                    out.unanswerable_reason or "")
+                log_step("narrator_unanswerable",
+                         reason=(out.unanswerable_reason or "")[:200])
             log_step("narrator", n_turns=len(out.turns),
                      n_artifacts=len(out.artifact_ids), tokens=spent)
             return out

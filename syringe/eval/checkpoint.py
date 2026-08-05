@@ -53,7 +53,27 @@ class JSONLCheckpoint:
                 self._done[rec.key()] = rec
 
     def is_done(self, condition: str, task_id: Any) -> bool:
+        """True if this unit was RECORDED — successfully or with an error.
+
+        Prefer :meth:`is_complete` for resume decisions: a unit that failed
+        (spend cap, crash, transient API error) is recorded with a placeholder
+        reward so the run can continue, and treating that as finished means it
+        is never retried and its zero silently becomes the reported result.
+        """
         return (condition, str(task_id)) in self._done
+
+    def is_complete(self, condition: str, task_id: Any) -> bool:
+        """True only if the unit finished WITHOUT an error.
+
+        This is the correct resume predicate: skip work that genuinely
+        succeeded, retry work that did not.
+        """
+        rec = self._done.get((condition, str(task_id)))
+        return rec is not None and not rec.error
+
+    def failed(self, condition: str, task_id: Any) -> bool:
+        rec = self._done.get((condition, str(task_id)))
+        return rec is not None and bool(rec.error)
 
     def records(self) -> List[CheckpointRecord]:
         return list(self._done.values())
@@ -62,7 +82,8 @@ class JSONLCheckpoint:
         return [r for r in self._done.values() if r.condition == condition]
 
     def pending(self, condition: str, task_ids: Iterable[Any]) -> List[Any]:
-        return [t for t in task_ids if not self.is_done(condition, t)]
+        """Units still needing work: never-run AND previously-failed."""
+        return [t for t in task_ids if not self.is_complete(condition, t)]
 
     # -- write --
     def append(self, record: CheckpointRecord, validate: bool = True):

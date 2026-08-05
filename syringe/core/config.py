@@ -74,7 +74,15 @@ class SyringeConfig:
 
     # --- v3 smart-retrieval cascade (spec §6.3-NEW) ---
     always_include_recent_k: int = 4   # last-k turns always seeded into every draw (replaces the recency gate)
-    cluster_shortlist_cap: int = 8     # <= cap: show LLM all clusters; else embed-shortlist top-N
+    # DEAD as of v4 -- nothing reads this. v4 routes over ALL cluster summaries
+    # (_render_clusters truncates nothing); the v3 centroid shortlist it used to
+    # cap was removed because the cosine hint misfired -- on "What is Caroline's
+    # identity?" it marked the greeting/career threads as nearest and left the
+    # LGBTQ thread unmarked, whose keywords literally contain "transgender".
+    # Kept only so existing configs/ablations that set it do not break.
+    # The real scaling limit is now PROMPT SIZE: every cluster summary is re-read
+    # on every draw, so n_clusters x cluster_summary_max_tokens is a per-draw cost.
+    cluster_shortlist_cap: int = 8     # (unused)
     # The within-cluster shortlist is a THRESHOLD, not a top-k: every turn
     # scoring >= hybrid_keep_threshold reaches the selector, with its date. The
     # cap is an escape hatch only (0 = no cap) -- a cap would put an
@@ -85,12 +93,31 @@ class SyringeConfig:
     # Both backstops fired ZERO times across 3,349 recorded draws -- the router
     # and selector never returned empty in practice. Kept at 0 so a dead path
     # cannot silently widen the dose; >0 restores (ablation).
+    # ABLATION ARM. False = skip scored LLM selection within the routed
+    # clusters and fall back to plain recency, reducing the read path to a
+    # recent-history baseline while leaving router/narrator intact.
+    use_turn_selector: bool = True
     turn_selector_fallback_k: int = 0
     adjacency_expand_k: int = 0         # OFF: turn ids are GLOBAL order, so under
                                         # interleaving the 'neighbours' are other
                                         # conversations. >0 restores (ablation).
     _adjacency_expand_k_doc: str = ""   # (see retriever.py for the measurement)
     # legacy comment: pull +-k temporal neighbors of each selected turn (free conversation/tool locality)
+    # Multi-query retrieval: paraphrase the resolved query N ways, embed each,
+    # and max-pool the shortlist scores so a turn only has to match ONE
+    # phrasing. Aimed at the SELECTOR-stage losses measured on LoCoMo N=1 --
+    # 29 of 62 non-adversarial failures had gold in the routed cluster but not
+    # in the selector's view; multi_hop was worst (12 of 18), the expected shape
+    # since a multi-hop question phrases the link differently from either turn.
+    # Costs one summary-tier call + N embeddings per draw.
+    # Below this many turns in memory, the narrator KEEPS recent turns rather
+    # than judging each on merit. Short sessions (tau2 median 5 turns, 94%
+    # single-cluster) have no long-range structure to retrieve, and a plain
+    # recent-history baseline beats retrieval there (0.254 vs 0.184) precisely
+    # because it does not discard context to save budget.
+    short_memory_turns: int = 12
+    multi_query: bool = True
+    multi_query_variants: int = 3
     query_enrich_recent_k: int = 2      # enrich the RETRIEVAL EMBEDDING with the last-k turns (anaphora/thread anchoring; LLM prompts keep the clean query)
     # Inter-cluster reference links (Win 1b/1c -> Win 1d, two-stage): bridge clusters
     # so retrieval reaches related evidence regardless of cluster scatter, WITHOUT
@@ -198,7 +225,35 @@ class SyringeConfig:
     turn_summary_max_tokens: int = 40
 
     cluster_summary_style: str = "topical"       # "topical" | "detailed"
-    cluster_summary_max_tokens: int = 150        # hard ceiling, enforced post-hoc
+    # Raised 150 -> ~500 WORDS. At 150 tokens a large cluster's summary is
+    # forced to be abstract ("LGBTQ+ support, self-care, and adoption
+    # planning"), which is what the ROUTER reads -- so a pottery question
+    # routed away from the cluster that actually held the pottery turns. A
+    # wider budget lets the summary name the sub-topics it actually contains.
+    #
+    # Expressed in tokens because that is what the truncator counts; 500 words
+    # is ~665 tokens at the usual ~1.33 tokens/word for English prose.
+    cluster_summary_max_tokens: int = 665        # hard ceiling, enforced post-hoc
+
+    # Max turns in one cluster before Stage A must start a new one.
+    #
+    # Stage A is pure LLM judgement -- cluster_threshold above is NOT consulted
+    # on this path -- and it has no notion of size. Measured on LoCoMo N=1: 419
+    # turns produced THREE clusters (last created at turn 272), one holding 286
+    # turns. That mega-cluster is a strange attractor: each resummarization
+    # widens its summary to cover whatever just arrived, which makes it match
+    # the next turn too. Downstream that caused 37 routing + 29 selector
+    # failures out of 100 scored QA.
+    #
+    # 0 disables the cap (previous behaviour).
+    #
+    # Set to 70: at LoCoMo N=1 (419 turns) that implies >=6 clusters instead of
+    # 3, while keeping the cluster COUNT low enough that the router's prompt
+    # stays affordable -- it re-reads every cluster summary on every draw, so
+    # n_clusters x cluster_summary_max_tokens is paid per draw. A tighter cap
+    # (30) would give ~14 clusters at N=1 and ~93 at N=6; at 665 tokens each
+    # that is a ~62k-token router prompt on every one of 199 draws.
+    max_turns_per_cluster: int = 70
 
 
     # --- Dose fidelity (Tier 2) -------------------------------------------------

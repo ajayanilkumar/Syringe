@@ -111,11 +111,28 @@ class NarratedDose(BaseModel):
     would defeat the artifact tier.
     """
 
+    answerable: bool = Field(
+        default=True,
+        description="FALSE only for a SPECIFIC, nameable mismatch: the turns "
+                    "are about a different subject, the query presupposes "
+                    "something no turn supports, or the exact attribute asked "
+                    "for is absent and cannot be derived from what is there. "
+                    "TRUE whenever the turns support a reasonable answer, even "
+                    "if the evidence is thin, indirect, partial, or spread "
+                    "across turns -- derivable counts as answerable. Do NOT set "
+                    "FALSE out of mere uncertainty: a needless refusal loses the "
+                    "question just as surely as a wrong answer does.")
+    unanswerable_reason: str = Field(
+        default="",
+        description="When answerable=False: one sentence naming what the "
+                    "retrieved turns DO cover and what the query asked for that "
+                    "they do not. Empty when answerable=True.")
     summary: str = Field(
         default="",
         description="The answer the evidence supports, stated directly, plus the "
-                    "one or two facts that establish it -- or an explicit "
-                    "statement that the evidence does not answer the query. "
+                    "one or two facts that establish it. When answerable=False, "
+                    "state plainly that the retrieved evidence does not answer "
+                    "the query -- do not offer a near-miss answer anyway. "
                     "(config.narrator_answers=False switches this to a "
                     "non-committal orientation for the ablation arm.)")
     turns: List[NarratedTurn] = Field(
@@ -133,6 +150,22 @@ class NarratedDose(BaseModel):
 
 
 
+
+
+class QueryVariants(BaseModel):
+    """Alternative phrasings of one query, for multi-query retrieval.
+
+    The shortlist scores candidates against a single query embedding, so a turn
+    that states the same fact in different words scores low and never reaches
+    the LLM selector. Retrieving with several phrasings and max-pooling the
+    scores means a turn only has to match ONE of them.
+    """
+
+    variants: List[str] = Field(
+        default_factory=list,
+        description="Alternative phrasings that would retrieve the SAME "
+                    "evidence. Same meaning, different vocabulary/angle. Proper "
+                    "nouns, names and dates preserved exactly. Never an answer.")
 
 
 class ClusterAssignmentDecision(BaseModel):

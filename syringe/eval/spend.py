@@ -44,6 +44,11 @@ PRICES = {
     "gpt-5.4-nano": (0.20, 1.25),
     "gpt-5.4-mini": (0.75, 4.50),
     "gpt-4o-mini":  (0.15, 0.60),
+    # Embeddings bill input only (no completion), so the output rate is 0.
+    # One embed call happens per ingested turn AND per draw, so leaving these
+    # unpriced understated real campaign spend.
+    "text-embedding-3-small": (0.02, 0.0),
+    "text-embedding-3-large": (0.13, 0.0),
 }
 _DEFAULT_PRICE = (0.20, 1.25)
 
@@ -76,12 +81,27 @@ class Meter:
         return total
 
     def record(self, model: str, usage) -> None:
+        """Tally one BILLABLE response.
+
+        Only ever called after a response came back, so a call that raised
+        (rate limit, timeout, auth) is never counted — an API error costs
+        nothing and must not appear as spend.
+        """
         if usage is None:
+            return
+        # Embedding responses carry prompt_tokens/total_tokens and no
+        # completion_tokens; chat responses carry both. Fall back to
+        # total_tokens so an embedding's input is not silently dropped.
+        tin = getattr(usage, "prompt_tokens", None)
+        if tin is None:
+            tin = getattr(usage, "total_tokens", 0) or 0
+        tout = getattr(usage, "completion_tokens", 0) or 0
+        if not tin and not tout:
             return
         with self._lock:
             t = self.by_model.setdefault(model, {"in": 0, "out": 0, "calls": 0})
-            t["in"] += getattr(usage, "prompt_tokens", 0) or 0
-            t["out"] += getattr(usage, "completion_tokens", 0) or 0
+            t["in"] += tin
+            t["out"] += tout
             t["calls"] += 1
             self.calls += 1
             over = self.cap is not None and self.usd >= self.cap

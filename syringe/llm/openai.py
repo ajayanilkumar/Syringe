@@ -11,7 +11,6 @@ crash a whole eval task — mirrors the Gemini client's resilience.
 from __future__ import annotations
 
 import os
-import time
 from typing import Optional
 
 from .base import LLMInterface
@@ -30,19 +29,20 @@ class OpenAILLM(LLMInterface):
         self.client = client or OpenAI(api_key=api_key or os.getenv("OPENAI_API_KEY"))
 
     def _call_with_retry(self, fn, attempts: int = 4):
-        """Retry transient API errors with exponential backoff."""
-        for i in range(attempts):
-            try:
-                return fn()
-            except Exception as e:
-                msg = str(e).lower()
-                transient = any(k in msg for k in (
-                    "429", "500", "502", "503", "rate limit", "overloaded",
-                    "timeout", "timed out", "unavailable", "connection"))
-                if transient and i < attempts - 1:
-                    time.sleep(2 ** i)
-                    continue
-                raise
+        """Retry transient API errors, then HALT the run rather than degrade.
+
+        Delegates to the shared bounded-retry policy (syringe/eval/api_guard):
+        at most SYRINGE_API_MAX_RETRIES (default 2) retries, after which an
+        APIUnavailable is raised. That is deliberately fatal — the old
+        behaviour let the exception reach each runner's per-unit try/except,
+        which scored the unit 0.0 and continued, so a sustained outage spent
+        the remaining budget manufacturing false zeros.
+
+        ``attempts`` is kept for callers that pass it, but the policy's own
+        limit wins so the cap is enforced in exactly one place.
+        """
+        from ..eval.api_guard import call_with_policy
+        return call_with_policy(fn, what=f"OpenAI {self.model}")
 
     def _kwargs(self, max_tokens: int) -> dict:
         kwargs = dict(model=self.model, max_completion_tokens=max_tokens)

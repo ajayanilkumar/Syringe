@@ -19,6 +19,7 @@ from .cluster_assign_v4 import run_cluster_router
 from .turn_selector import (
     _candidate_turn_ids,
     run_turn_selector,
+    _candidate_turn_ids,
     run_turn_selector_iteration2,
 )
 
@@ -118,14 +119,30 @@ class Retriever:
         # selector still saw "it", and fixated on whichever candidate merely
         # NAMES the entity (the introductory turn) since nothing distinguished it
         # from the turn that actually answers the specific sub-question.
-        turn_dec = run_turn_selector(resolved_query, q_emb, route.cluster_ids, syringe,
-                                     hybrid_query=enriched_query,
-                                     query_entities=query_entities,
-                                     trace=mem.cascade_trace,
-                                     router_reasoning=route.reasoning,
-                                     query_shape=route.query_shape)
-        selected_ids = [s.turn_id for s in turn_dec.selections]
-        reason_by_turn = {s.turn_id: s.reasoning for s in turn_dec.selections}
+        # ABLATION (use_turn_selector=False): skip scored LLM selection inside the
+        # routed clusters and fall back to plain recency -- the most recent
+        # `always_include_recent_k` turns of those clusters. This is the arm that
+        # reduces the read path to a recent-history baseline, so the remaining
+        # stages (router above, narrator below) stay exactly as they are.
+        if not getattr(syringe.config, "use_turn_selector", True):
+            _k = int(getattr(syringe.config, "always_include_recent_k", 4)) or 4
+            _cands = sorted(_candidate_turn_ids(route.cluster_ids, syringe))
+            selected_ids = _cands[-_k:]
+            reason_by_turn = {t: "recency fallback (turn selector ablated)"
+                              for t in selected_ids}
+            mem.cascade_trace["turn_selector"] = (
+                f"ABLATED (use_turn_selector=False): took the {len(selected_ids)} "
+                f"most recent of {len(_cands)} routed turns")
+            mem.cascade_trace["selected_turn_ids"] = list(selected_ids)
+        else:
+            turn_dec = run_turn_selector(resolved_query, q_emb, route.cluster_ids, syringe,
+                                         hybrid_query=enriched_query,
+                                         query_entities=query_entities,
+                                         trace=mem.cascade_trace,
+                                         router_reasoning=route.reasoning,
+                                         query_shape=route.query_shape)
+            selected_ids = [s.turn_id for s in turn_dec.selections]
+            reason_by_turn = {s.turn_id: s.reasoning for s in turn_dec.selections}
         # always fold in the recency-relevant turns the gate flagged
         for tid in recent_ids:
             if tid not in selected_ids:

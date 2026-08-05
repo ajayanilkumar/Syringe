@@ -146,14 +146,17 @@ def main():
                                    stratify=args.stratify_samples)
     print(f"[data] {args.dataset}: {len(samples)} samples", flush=True)
 
+    from syringe.core.config import apply_env_ablation
+
     def _syringe():
         return SyringeConvContext(
             embed,
-            SyringeConfig(context_budget=args.budget,
-                          generate_summaries=True,
-                          always_include_recent_k=4, use_reference_links=True,
-                          reference_expand=True, query_enrich_recent_k=2,
-                          extract_metadata=True),
+            apply_env_ablation(
+                SyringeConfig(context_budget=args.budget,
+                              generate_summaries=True,
+                              always_include_recent_k=4, use_reference_links=True,
+                              reference_expand=True, query_enrich_recent_k=2,
+                              extract_metadata=True)),
             summary_llm=summary_llm, reasoning_llm=reasoning_llm,
             observe_label=f"convmem syringe · {args.provider}")
 

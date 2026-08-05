@@ -121,6 +121,22 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
     # Win 3) for semantic matching when present; fall back to the raw-query embedding.
     cand_embs = [(t.enriched_key_embedding if t.enriched_key_embedding is not None
                   else t.user_query_embedding) for t in turns]
+    # Multi-query expansion: alternative phrasings of the resolved query, each
+    # embedded, scored alongside the original and max-pooled per candidate. A
+    # turn only has to match ONE phrasing to reach the selector. Off unless
+    # config.multi_query; on failure it returns [query] and this is a no-op.
+    _variants, _var_embs = [], []
+    if getattr(cfg, "multi_query", False):
+        from .multiquery import expand_query
+        _variants = expand_query(query, syringe)[1:]      # [0] is the original
+        for _v in _variants:
+            try:
+                _var_embs.append(syringe.embedding_model.embed(_v))
+            except Exception:
+                pass
+        if _variants:
+            tr["query_variants"] = _variants
+
     cands = hybrid_shortlist(
         turns, cfg.turn_shortlist_cap,
         query=hybrid_query or query,
@@ -129,6 +145,8 @@ def run_turn_selector(query: str, query_embedding: np.ndarray,
         candidate_texts=cand_texts,
         semantic_weight=cfg.hybrid_semantic_weight,
         keep_threshold=cfg.hybrid_keep_threshold,
+        extra_query_embeddings=_var_embs or None,
+        extra_query_texts=_variants or None,
     )
     tr["cluster_turn_ids"] = sorted(t.turn_id for t in turns)
     tr["shortlist_turn_ids"] = sorted(t.turn_id for t in cands)

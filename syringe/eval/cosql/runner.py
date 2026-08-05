@@ -23,6 +23,8 @@ def run_cosql_checkpointed(checkpoint, conditions: dict,
     ``conditions`` maps name -> zero-arg context-manager factory. Returns the
     checkpoint (``.summary()`` aggregates; "reward" == per-dialogue accuracy).
     """
+    from ..api_guard import APIUnavailable
+    from ..spend import BudgetExceeded
     from ..checkpoint import CheckpointRecord
 
     total = len(conditions) * len(dialogues)
@@ -30,7 +32,9 @@ def run_cosql_checkpointed(checkpoint, conditions: dict,
     for cond_name, factory in conditions.items():
         for d in dialogues:
             tid = d.dialogue_id
-            if checkpoint.is_done(cond_name, tid):
+            # is_complete: retry dialogues whose previous attempt errored
+            # (see JSONLCheckpoint.is_complete).
+            if checkpoint.is_complete(cond_name, tid):
                 done += 1
                 continue
             from contextlib import nullcontext
@@ -94,6 +98,13 @@ def run_cosql_checkpointed(checkpoint, conditions: dict,
                     rec = CheckpointRecord(cond_name, tid, metrics, error=err)
                     if err:
                         _sp.mark_degraded(RuntimeError(err), dialogue_id=tid)
+                except (APIUnavailable, BudgetExceeded):
+                    # Fatal by design: the API is down or the cap is spent.
+                    # Recording these as a per-unit 0.0 would convert an
+                    # infrastructure failure into a scored model failure and
+                    # burn the rest of the run doing it. Halt at the last
+                    # checkpoint instead; re-running resumes.
+                    raise
                 except Exception as e:
                     _sp.mark_degraded(e, dialogue_id=tid)
                     rec = CheckpointRecord(cond_name, tid,

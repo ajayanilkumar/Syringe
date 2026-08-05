@@ -97,7 +97,9 @@ def hybrid_shortlist(candidates: Sequence[C], cap: int = 0, *,
                      candidate_embeddings: Sequence[Optional[np.ndarray]],
                      candidate_texts: Sequence[str],
                      semantic_weight: float = 0.65,
-                     keep_threshold: float = 0.3) -> List[C]:
+                     keep_threshold: float = 0.3,
+                     extra_query_embeddings: Optional[Sequence[np.ndarray]] = None,
+                     extra_query_texts: Optional[Sequence[str]] = None) -> List[C]:
     """THRESHOLD filter, not a top-k. Everything scoring >= ``keep_threshold``
     reaches the selector; nothing is truncated.
 
@@ -135,11 +137,29 @@ def hybrid_shortlist(candidates: Sequence[C], cap: int = 0, *,
         return items
 
     n = len(items)
-    sem = np.array([
-        cosine_similarity(query_embedding, e) if (query_embedding is not None and e is not None)
-        else 0.0 for e in candidate_embeddings
-    ]) if query_embedding is not None else np.zeros(n)
-    lex = _bm25_scores(query, candidate_texts) if query else np.zeros(n)
+    # MULTI-QUERY: score against the original query AND any alternative
+    # phrasings, keeping the BEST match per candidate (max-pool). A turn that
+    # states the same fact in different words scores low against one phrasing
+    # and never reaches the selector; it only has to match ONE variant to
+    # survive. Max rather than mean on purpose -- averaging over the variants a
+    # turn does NOT match would bury exactly the candidate this rescues.
+    _q_embs = [query_embedding] if query_embedding is not None else []
+    if extra_query_embeddings:
+        _q_embs += [e for e in extra_query_embeddings if e is not None]
+    if _q_embs:
+        sem = np.max(np.vstack([
+            np.array([cosine_similarity(qe, e) if e is not None else 0.0
+                      for e in candidate_embeddings])
+            for qe in _q_embs]), axis=0)
+    else:
+        sem = np.zeros(n)
+    _q_texts = [query] if query else []
+    if extra_query_texts:
+        _q_texts += [t for t in extra_query_texts if t]
+    if _q_texts:
+        lex = np.max(np.vstack([_bm25_scores(t, candidate_texts) for t in _q_texts]), axis=0)
+    else:
+        lex = np.zeros(n)
 
     blended = semantic_weight * sem + (1 - semantic_weight) * _minmax(lex)
 

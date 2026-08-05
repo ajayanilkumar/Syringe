@@ -30,6 +30,11 @@ except ModuleNotFoundError:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", default="data/coral")
+    ap.add_argument("--session-ids-file", default=None,
+                    help="JSON list of session ids to run INSTEAD of the first "
+                         "--sessions. Lets a diagnostic target a specific slice "
+                         "(e.g. the sessions where syringe missed gold that the "
+                         "baselines found) rather than whatever comes first.")
     ap.add_argument("--sessions", type=int, default=3,
                     help="number of (interleaved) sessions to run")
     ap.add_argument("--group-size", type=int, default=4,
@@ -141,7 +146,16 @@ def main():
                                        seed=args.seed)
     else:
         sessions = base
-    sessions = sessions[: args.sessions]
+    if args.session_ids_file:
+        import json as _json
+        _want = _json.load(open(args.session_ids_file))
+        _by = {getattr(x, "session_id", None): x for x in sessions}
+        sessions = [_by[i] for i in _want if i in _by]
+        _missing = [i for i in _want if i not in _by]
+        print(f"[session-ids-file] {len(sessions)}/{len(_want)} requested sessions"
+              + (f"; NOT FOUND: {_missing[:5]}" if _missing else ""), flush=True)
+    else:
+        sessions = sessions[: args.sessions]
     n_turns = sum(len(s.turns) for s in sessions)
     n_gold = sum(1 for s in sessions for t in s.turns if t.gold_pids)
     print(f"CORAL: {len(sessions)} sessions x group {args.group_size} | "

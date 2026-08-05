@@ -3,16 +3,21 @@
 Four notebooks that re-run **Syringe alone** on tau2, CoSQL, LoCoMo and CORAL,
 into a **brand-new namespace** with granular, pause-anywhere checkpointing.
 
-| notebook | benchmark | scope | cap |
-|---|---|---|---|
-| `R1_tau2_syringe.ipynb`   | tau2 telecom | 114 tasks, `syringe_agent`            | $30 |
-| `R2_cosql_syringe.ipynb`  | CoSQL        | `native` + `long`                     | $16 |
-| `R3_locomo_syringe.ipynb` | LoCoMo       | interleaved N = 1, 3, 6               | $20 |
-| `R4_coral_syringe.ipynb`  | CORAL        | G1 (native) + G4 (interference)       | $10 |
+| notebook | benchmark | scope | forecast | cap |
+|---|---|---|---|---|
+| `R1_tau2_syringe.ipynb`   | tau2 telecom | 114 tasks, `syringe_agent`      | $8.49 | $30 |
+| `R2_cosql_syringe.ipynb`  | CoSQL        | `native` + `long`               | $3.99 | $12 |
+| `R3_locomo_syringe.ipynb` | LoCoMo       | interleaved N = 1, 3, 6         | $1.76 | $8  |
+| `R4_coral_syringe.ipynb`  | CORAL        | G1 (native) + G4 (interference) | $5.04 | $15 |
 
-Total capped at **$76** against an **$84** budget. Caps are enforced, not
-advisory: the meter reads the API's own `usage` and aborts the run at a
-checkpointed boundary when it trips.
+**Forecast total $19.29** against an **$84** budget. The forecast is fitted to a
+real smoke run on this code (`scripts/cost_forecast.py`); measured rates are
+$0.00255 per ingested turn and $0.00115 per draw, and tau2 costs a measured
+$0.0745/task including its agent+user litellm traffic.
+
+Caps are safety nets at ~3x forecast, and they are enforced: the meter reads
+the API's own `usage` and aborts at a checkpointed boundary when it trips. A
+cap firing means a risk materialised — inspect before raising it.
 
 Run them in any order. Each is independent and independently resumable.
 
@@ -85,3 +90,40 @@ python scripts/build_rerun_v2_notebooks.py
 ```
 
 Edit `scripts/build_rerun_v2_notebooks.py`, not the `.ipynb` files.
+
+## API failures: bounded retry, then stop
+
+A transient API error is retried at most **2 times** (3 attempts total,
+exponential backoff). If it still fails, the run **halts** with
+`APIUnavailable` at its last checkpoint rather than continuing.
+
+This matters because of what the old behaviour did: the exception escaped into
+each runner's per-unit `try/except`, which recorded the unit as a scored
+**0.0** and moved on. A sustained outage therefore did not stop anything — it
+quietly spent the remaining budget turning API failures into results that look
+like model failures. Halting keeps the two distinguishable, and re-running
+resumes from the checkpoint.
+
+Non-transient errors (bad request, bad key) are not retried at all — they fail
+immediately rather than burning three attempts.
+
+Tune with `SYRINGE_API_MAX_RETRIES` (default 2; `0` disables retrying).
+
+**A failed call is never charged.** Spend is recorded only after a response
+comes back, so retries and outages cost nothing and cannot appear in the
+tally.
+
+Caveat: this policy covers everything reaching OpenAI through Syringe's LLM
+and embedding classes — all of CoSQL, CORAL, LoCoMo, and tau2's memory
+cascade. tau2's own agent/user simulator calls go through litellm and keep
+tau2's retry behaviour.
+
+## What the spend meter counts
+
+- Syringe cascade calls (chat + structured), metered from the API's `usage`
+- **OpenAI embeddings** — one per ingested turn and per draw. These were
+  unmetered until they were found to be part of a $0.11-reported /
+  $0.30-actual discrepancy on the smoke run.
+- tau2's agent + user litellm cost is **not** in the meter (it never touches
+  Syringe's LLM layer), but the smoke reporter folds in tau2's own
+  self-reported `agent_cost` + `user_cost` so the headline number is complete.

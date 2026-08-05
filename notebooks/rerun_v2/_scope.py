@@ -45,7 +45,9 @@ from pathlib import Path
 # --------------------------------------------------------------------- tag --
 # Bump this to start a genuinely clean campaign (new DB, new results, new tau2
 # resume namespace). Keep it to resume the current one.
-RUN_TAG = "v2"
+# Overridable so a cheap smoke run (SYRINGE_RUN_TAG=smoke) gets its own db,
+# results and tau2 resume namespace, and cannot contaminate the real campaign.
+RUN_TAG = os.environ.get("SYRINGE_RUN_TAG", "v3")
 
 REPO = Path(__file__).resolve().parents[2]
 RUN_ROOT = REPO / "runs" / RUN_TAG
@@ -73,18 +75,45 @@ WORK_MODEL = "gpt-5.4-nano"       # cosql/coral/locomo agent tier
 # ------------------------------------------------------------------- scope --
 # The exact experimental surface of this rerun. Syringe ONLY — no baselines;
 # every baseline number is reused from the published results.
+# PARITY WITH THE PUBLISHED BASELINES. Every number here was read back out of
+# "Final Evaluation results/" rather than chosen — a Syringe-only rerun is only
+# meaningful if it is scored on the same data, at the same lengths, with the
+# same metrics as the baselines it will be compared against.
+#
+#   LoCoMo  baselines: n_turns 419 / 1288 / 2788 at N=1/3/6, n_qa 199
+#           => max_turns 500 (>= the largest per-sample length, so NOTHING is
+#              truncated and no QA becomes unanswerable), max_qa 199.
+#   CORAL   baselines: BOTH groups ran --sessions 200.
+#           G1 -> 381 scored turns across the 181 of those 200 sessions that
+#           carry gold (the other 19 have none, so they never reach `details`
+#           — reading 181 off the details undercounts the sweep by 45 turns).
+#           G4 -> 3778 scored turns across all 200 interleaved sessions.
+#   CoSQL   baselines: native 292 dialogues, long 26 sessions.
+#   tau2    baselines: 114 telecom tasks — already matched.
 SCOPE = {
     "tau2":   {"domain": "telecom", "tasks": 114, "conditions": "syringe_agent"},
-    "cosql":  {"modes": ["native", "long"], "tasks": 20, "conditions": "syringe"},
-    "locomo": {"n_grid": [1, 3, 6], "max_qa": 40, "max_turns": 60,
-               "conditions": "syringe", "ingest_every": 25},
-    "coral":  {"groups": {"G1": 1, "G4": 4}, "sessions": 20,
+    "cosql":  {"modes": ["native", "long"], "tasks": {"native": 292, "long": 26},
                "conditions": "syringe"},
+    "locomo": {"n_grid": [1, 3, 6], "max_qa": 199, "max_turns": 500,
+               "conditions": "syringe", "ingest_every": 25},
+    "coral":  {"groups": {"G1": 1, "G4": 4},
+               "sessions": {"G1": 200, "G4": 200}, "conditions": "syringe"},
 }
 
-# Per-benchmark hard spend caps (USD). Sum is deliberately under the $84
-# budget; §"cost scoping" tightens these once measured burn rates are in.
-CAPS_USD = {"tau2": 30.0, "cosql": 16.0, "locomo": 20.0, "coral": 10.0}
+# Per-benchmark hard spend caps (USD).
+#
+# SAFETY NETS at ~1.6x the measured forecast, not predictions. The forecast
+# (scripts/cost_forecast.py, fitted to a real smoke on this code) at PUBLICATION
+# PARITY is coral $25.55 / locomo $15.75 / tau2 $8.49 / cosql $6.84 = $56.64.
+# Headroom is ~1.8x each, summing to $109 against a ~$110 ceiling ($84 budget
+# plus the $20-30 of extra headroom authorised). Sized as an aggregate on
+# purpose: these notebooks run in PARALLEL, so four caps that each look
+# reasonable in isolation can overspend together.
+# Known risks they must absorb: tau2 task length (two measured tasks differed
+# 3.6x) and cluster saturation inflating LoCoMo draws at N=6. A cap firing
+# means a risk materialised -- inspect before raising it, and if you raise one,
+# lower another to keep the sum under budget.
+CAPS_USD = {"coral": 45.0, "locomo": 30.0, "tau2": 20.0, "cosql": 14.0}
 
 
 # ------------------------------------------------------------------- paths --

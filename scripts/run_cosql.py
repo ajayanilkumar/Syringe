@@ -53,6 +53,11 @@ def main():
     ap.add_argument("--conditions", default="syringe",
                     help="comma list: syringe,full_history,sliding_window_k3")
     ap.add_argument("--cosql-dir", default=os.getenv("COSQL_DIR", "data/cosql_dataset"))
+    ap.add_argument("--task-ids-file", default=None,
+                    help="JSON list of dialogue ids (e.g. [\"dev_37\", ...]) to run "
+                         "INSTEAD of the first --tasks. Lets a diagnostic target a "
+                         "specific slice (e.g. the dialogues syringe previously "
+                         "failed) rather than whatever happens to come first.")
     ap.add_argument("--out", default=None,
                     help="checkpoint JSONL path (default "
                          "results/cosql_<mode>_<model>.jsonl). Point at a fresh "
@@ -130,7 +135,17 @@ def main():
         conditions[k] = all_conditions[k]
 
     if args.mode == "native":
-        dialogues = load_dialogues(args.split, cosql=args.cosql_dir, limit=args.tasks)
+        if args.task_ids_file:
+            import json as _json
+            _want = _json.load(open(args.task_ids_file))
+            _all = load_dialogues(args.split, cosql=args.cosql_dir)
+            _by = {d.dialogue_id: d for d in _all}
+            dialogues = [_by[i] for i in _want if i in _by]
+            _missing = [i for i in _want if i not in _by]
+            print(f"[task-ids-file] {len(dialogues)}/{len(_want)} requested dialogues"
+                  + (f"; NOT FOUND: {_missing}" if _missing else ""), flush=True)
+        else:
+            dialogues = load_dialogues(args.split, cosql=args.cosql_dir, limit=args.tasks)
     else:
         dialogues = build_cosql_long(load_dialogues(args.split, cosql=args.cosql_dir),
                                      dialogues_per_session=8, callbacks_per_session=4,

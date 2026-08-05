@@ -355,9 +355,21 @@ class Syringe:
             if _k in memory.cascade_trace:
                 dose.metadata[_k] = memory.cascade_trace[_k]
 
-        if narrated.summary.strip():
-            dose.add_section("session_overview", narrated.summary.strip(),
-                             count_tokens(narrated.summary))
+        # An explicit not-answerable verdict leads the dose. The agent reads the
+        # overview first, and a retrieved turn that is merely ON TOPIC reads as
+        # an answer unless something says otherwise -- measured on LoCoMo
+        # adversarial: where the narrator flagged the mismatch the agent declined
+        # and scored 1.000; where it did not, it answered and scored 0.000.
+        _overview = narrated.summary.strip()
+        if not getattr(narrated, "answerable", True):
+            _why = (getattr(narrated, "unanswerable_reason", "") or "").strip()
+            _flag = ("NOT ANSWERABLE FROM MEMORY: the retrieved turns do not "
+                     "answer this query." + (f" {_why}" if _why else "")
+                     + " Say you do not know rather than answering from them.")
+            _overview = f"{_flag}\n\n{_overview}" if _overview else _flag
+        if _overview:
+            dose.add_section("session_overview", _overview,
+                             count_tokens(_overview))
 
         lines = []
         for nt in narrated.turns:
@@ -1227,6 +1239,14 @@ class Syringe:
         if do_full:
             turns = [self.turns[t] for t in cluster.turn_ids if t in self.turns]
             cluster.summary = self.summarizer.regenerate_cluster_summary(cluster, turns)
+            # Re-label from the REBUILT summary. The label was previously set
+            # once at creation and never revisited, so a cluster that had grown
+            # to 286 turns still announced itself as "Caroline Went Lgbtq
+            # Support" -- the first turn's wording. That stale label is what the
+            # router reads first, and it routed a pottery question away from the
+            # cluster that actually contained the pottery turns.
+            if cluster.summary:
+                cluster.label = self.summarizer.cluster_label(cluster.summary)
         else:
             last_id = cluster.turn_ids[-1]
             last_turn = self.turns.get(last_id)

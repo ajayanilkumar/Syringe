@@ -113,3 +113,46 @@ def test_torn_tally_does_not_block_a_resume():
         f.write('{"usd": 1.0, "calls":')      # truncated by a hard crash
     m = Meter(path)                            # must not raise
     assert m.usd == 0.0
+
+
+# --------------------------------------------------------------------------
+# Resume semantics: a FAILED unit must be retried, not treated as finished.
+# Regression test for a bug found by the rerun_v2 smoke: a block that tripped
+# the spend cap was recorded with a placeholder 0.0, and because the resume
+# predicate was is_done() (which is true for errored records too) the next run
+# skipped it -- permanently reporting 0.0 for a block that never ran.
+# --------------------------------------------------------------------------
+
+def test_failed_unit_is_not_complete_and_is_retried():
+    from syringe.eval.checkpoint import CheckpointRecord, JSONLCheckpoint
+    path = os.path.join(tempfile.mkdtemp(), "ckpt.jsonl")
+    cp = JSONLCheckpoint(path)
+    cp.append(CheckpointRecord("syringe", "N1", metrics={"reward": 0.0},
+                               error="spend cap"))
+    assert cp.is_done("syringe", "N1")          # it WAS recorded
+    assert not cp.is_complete("syringe", "N1")  # but it did not succeed
+    assert cp.failed("syringe", "N1")
+    assert cp.pending("syringe", ["N1", "N3"]) == ["N1", "N3"]
+
+
+def test_successful_retry_supersedes_the_failed_record():
+    from syringe.eval.checkpoint import CheckpointRecord, JSONLCheckpoint
+    path = os.path.join(tempfile.mkdtemp(), "ckpt.jsonl")
+    cp = JSONLCheckpoint(path)
+    cp.append(CheckpointRecord("syringe", "N1", metrics={"reward": 0.0},
+                               error="spend cap"))
+    cp.append(CheckpointRecord("syringe", "N1", metrics={"reward": 0.9, "f1": 0.64}))
+    assert cp.is_complete("syringe", "N1")
+    assert not cp.failed("syringe", "N1")
+    # and re-reading from disk keeps the SUCCESS, not the earlier failure
+    fresh = JSONLCheckpoint(path)
+    assert fresh.is_complete("syringe", "N1")
+    assert fresh.records()[0].metrics["f1"] == 0.64
+
+
+def test_completed_unit_is_skipped():
+    from syringe.eval.checkpoint import CheckpointRecord, JSONLCheckpoint
+    path = os.path.join(tempfile.mkdtemp(), "ckpt.jsonl")
+    cp = JSONLCheckpoint(path)
+    cp.append(CheckpointRecord("syringe", "N1", metrics={"reward": 1.0}))
+    assert cp.pending("syringe", ["N1", "N3"]) == ["N3"]
