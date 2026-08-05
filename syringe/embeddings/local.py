@@ -8,6 +8,7 @@ and the worked example. Quality is low — use a real provider in production.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import List, Optional
 
@@ -27,7 +28,15 @@ class HashingEmbeddingModel(EmbeddingModel):
         vec = np.zeros(self.dim, dtype=np.float32)
         tokens = _TOKEN_RE.findall(text.lower())
         for tok in tokens:
-            h = hash((self.seed, tok))
+            # blake2b, not the builtin hash(): CPython randomises str/bytes
+            # hashing per process (PEP 456), and tuple hashing inherits that
+            # randomisation — so hash((self.seed, tok)) varied on every
+            # interpreter start and `seed` pinned nothing. Feature indices, and
+            # therefore every downstream similarity, must be stable across
+            # processes for runs to be reproducible.
+            h = int.from_bytes(
+                hashlib.blake2b(f"{self.seed}:{tok}".encode("utf-8"),
+                                digest_size=8).digest(), "big")
             idx = h % self.dim
             sign = 1.0 if (h >> 32) & 1 else -1.0
             vec[idx] += sign
