@@ -1,0 +1,163 @@
+% References for the Syringe AAAI-27 demonstration paper.
+% Kept deliberately short: a two-page demo paper cites what it needs to
+% substantiate its motivation and to position against neighbouring systems.
+
+% ---------------------------------------------------------------------------
+% Why long, multi-turn sessions are hard (motivation -- all cited, not asserted)
+% ---------------------------------------------------------------------------
+@article{liu2024lost,
+  title   = {Lost in the Middle: How Language Models Use Long Contexts},
+  author  = {Liu, Nelson F. and Lin, Kevin and Hewitt, John and Paranjape,
+             Ashwin and Bevilacqua, Michele and Petroni, Fabio and Liang, Percy},
+  journal = {Transactions of the Association for Computational Linguistics},
+  volume  = {12},
+  pages   = {157--173},
+  year    = {2024}
+}
+
+@inproceedings{laban2025lost,
+  title     = {{LLM}s Get Lost In Multi-Turn Conversation},
+  author    = {Laban, Philippe and Hayashi, Hiroaki and Zhou, Yingbo and
+               Neville, Jennifer},
+  booktitle = {arXiv preprint arXiv:2505.06120},
+  year      = {2025}
+}
+
+@inproceedings{fernandez2002fragments,
+  title     = {Non-Sentential Utterances: A Corpus Study},
+  author    = {Fern{\'a}ndez, Raquel and Ginzburg, Jonathan},
+  booktitle = {Traitement Automatique des Langues},
+  volume    = {43},
+  number    = {2},
+  pages     = {13--42},
+  year      = {2002}
+}
+
+@article{grosz1986attention,
+  title   = {Attention, Intentions, and the Structure of Discourse},
+  author  = {Grosz, Barbara J. and Sidner, Candace L.},
+  journal = {Computational Linguistics},
+  volume  = {12},
+  number  = {3},
+  pages   = {175--204},
+  year    = {1986}
+}
+
+% ---------------------------------------------------------------------------
+% Agent memory systems -- the family Syringe belongs to
+% ---------------------------------------------------------------------------
+@inproceedings{chhikara2025mem0,
+  title     = {Mem0: Building Production-Ready {AI} Agents with Scalable
+               Long-Term Memory},
+  author    = {Chhikara, Prateek and Khant, Dev and Aryan, Saket and
+               Singh, Taranjeet and Yadav, Deshraj},
+  booktitle = {arXiv preprint arXiv:2504.19413},
+  year      = {2025}
+}
+
+@inproceedings{rasmussen2025zep,
+  title     = {Zep: A Temporal Knowledge Graph Architecture for Agent Memory},
+  author    = {Rasmussen, Preston and Paliychuk, Pavlo and Beauvais, Travis and
+               Ryan, Jack and Chalef, Daniel},
+  booktitle = {arXiv preprint arXiv:2501.13956},
+  year      = {2025}
+}
+
+@inproceedings{packer2023memgpt,
+  title     = {{MemGPT}: Towards {LLM}s as Operating Systems},
+  author    = {Packer, Charles and Wooders, Sarah and Lin, Kevin and
+               Fang, Vivian and Patil, Shishir G. and Stoica, Ion and
+               Gonzalez, Joseph E.},
+  booktitle = {arXiv preprint arXiv:2310.08560},
+  year      = {2023}
+}
+
+@inproceedings{xu2025amem,
+  title     = {{A-Mem}: Agentic Memory for {LLM} Agents},
+  author    = {Xu, Wujiang and Liang, Zujie and Mei, Kai and Gao, Hang and
+               Tan, Juntao and Zhang, Yongfeng},
+  booktitle = {arXiv preprint arXiv:2502.12110},
+  year      = {2025}
+}
+
+% ---------------------------------------------------------------------------
+% Agent observability -- the neighbours this demonstration must distinguish
+% itself from. Three are AAAI-26 demonstrations.
+% ---------------------------------------------------------------------------
+@inproceedings{wu2026agentgraph,
+  title     = {{AgentGraph}: Trace-to-Graph Platform for Interactive Analysis
+               and Robustness Testing in Agentic {AI} Systems},
+  author    = {Wu, Zekun and Cho, Seonglae and Munoz Villalobos, Cristian Enrique
+               and King, Theo and Mohammed, Umar and Kazim, Emre and
+               Perez-Ortiz, Maria and Bulathwela, Sahan and Koshiyama, Adriano},
+  booktitle = {Proceedings of the AAAI Conference on Artificial Intelligence
+               (Demonstration Track)},
+  year      = {2026}
+}
+
+@inproceedings{wicaksono2026agentseer,
+  title     = {{AgentSeer}: Visualizing and Evaluating Temporal Actions in
+               Agentic {AI} Systems},
+  author    = {Wicaksono, Ilham and Wu, Zekun and Patel, Rahul and King, Theo and
+               Koshiyama, Adriano and Treleaven, Philip Colin},
+  booktitle = {Proceedings of the AAAI Conference on Artificial Intelligence
+               (Demonstration Track)},
+  year      = {2026}
+}
+
+@inproceedings{zhang2026vista,
+  title     = {Beyond the Black Box: Demystifying Multi-Turn {LLM} Reasoning
+               with {VISTA}},
+  author    = {Zhang, Yiran and Lin, Mingyang and Dras, Mark and Naseem, Usman},
+  booktitle = {Proceedings of the AAAI Conference on Artificial Intelligence
+               (Demonstration Track)},
+  year      = {2026}
+}
+
+@inproceedings{marwah2026chatsparent,
+  title     = {Chatsparent: An Interactive System for Detecting and Mitigating
+               Cognitive Fatigue in {LLM}s},
+  author    = {Marwah, Riju and Pallagani, Vishal and Garimella, Ritvik and
+               Sheth, Amit},
+  booktitle = {Proceedings of the AAAI Conference on Artificial Intelligence
+               (Demonstration Track)},
+  year      = {2026}
+}
+
+@misc{langfuse,
+  title        = {Langfuse: Open Source {LLM} Engineering Platform},
+  author       = {Klingen, Marc and Deichmann, Max and Rawert, Clemens},
+  howpublished = {\url{https://langfuse.com}},
+  note         = {Accessed: 2026-09-13},
+  year         = {2024}
+}
+
+@misc{langsmith,
+  title        = {{LangSmith}: Tracing and Evaluating Language Model
+                  Applications},
+  author       = {{LangChain}},
+  howpublished = {\url{https://smith.langchain.com}},
+  note         = {Accessed: 2026-09-13},
+  year         = {2024}
+}
+
+@misc{opentelemetry,
+  title        = {{OpenTelemetry}: Observability Framework for Cloud-Native
+                  Software},
+  author       = {{OpenTelemetry Community}},
+  howpublished = {\url{https://opentelemetry.io}},
+  note         = {Accessed: 2026-09-13},
+  year         = {2024}
+}
+
+% ---------------------------------------------------------------------------
+% The session data the demonstration ships
+% ---------------------------------------------------------------------------
+@inproceedings{yu2019cosql,
+  title     = {{CoSQL}: A Conversational Text-to-{SQL} Challenge Towards
+               Cross-Domain Natural Language Interfaces to Databases},
+  author    = {Yu, Tao and Zhang, Rui and Er, He Yang and Li, Suyi and
+               Xue, Eric and Pang, Bo and Lin, Xi Victoria and others},
+  booktitle = {Proceedings of EMNLP-IJCNLP},
+  year      = {2019}
+}
