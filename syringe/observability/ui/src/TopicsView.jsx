@@ -1,7 +1,7 @@
 import React from 'react'
 import { Eyebrow, Id, Empty, Pre, Panel } from './components'
 import { ClusterCanvas, TurnScrubber, clusterColor } from './ClusterCanvas'
-import { ClusterDrill } from './ClusterDrill'
+import { TierGraph } from './TierGraph'
 import { api } from './api'
 
 // ---------------------------------------------------------------------------
@@ -177,7 +177,7 @@ export function TopicsView({ sessionId, bundle }) {
         </div>
 
         <div className="flex-1 min-w-0 border-b xl:border-b-0 border-line">
-          <ClusterDrill cluster={cluster} slot={slot} turns={bundle.turns}
+          <TierGraph cluster={cluster} slot={slot} turns={bundle.turns}
             artifacts={bundle.artifacts} highlight={highlight} />
         </div>
       </div>
