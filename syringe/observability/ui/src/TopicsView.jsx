@@ -1,7 +1,7 @@
 import React from 'react'
 import { Eyebrow, Id, Empty, Pre, Panel } from './components'
 import { ClusterCanvas, TurnScrubber, clusterColor } from './ClusterCanvas'
-import { TierGraph } from './TierGraph'
+import { TierSandwich } from './TierSandwich'
 import { api } from './api'
 
 // ---------------------------------------------------------------------------
@@ -101,16 +101,13 @@ export function TopicsView({ sessionId, bundle }) {
 
   React.useEffect(() => {
     let live = true
-    setSelDraw(null); setTurnCount(totalTurns)
+    setSelCluster(null); setSelDraw(null); setTurnCount(totalTurns)
     api.snapshotAt(sessionId, totalTurns)
       .then((s) => {
         if (!live) return
         const cs = s?.clusters || []
         setOrder(cs.map((c) => c.cluster_id))
-        // Open on the biggest topic rather than an empty pane.
-        const biggest = cs.slice().sort(
-          (a, b) => (b.turn_ids || []).length - (a.turn_ids || []).length)[0]
-        setSelCluster(biggest?.cluster_id ?? null)
+        setSelCluster(null)   // land on the canvas; a click zooms in
       })
       .catch(() => { if (live) setOrder([]) })
     return () => { live = false }
@@ -147,25 +144,33 @@ export function TopicsView({ sessionId, bundle }) {
 
   return (
     <div className="flex-1 overflow-y-auto">
-      <div className="flex flex-col xl:flex-row min-h-0">
-        <div className="xl:w-[46%] border-b xl:border-b-0 xl:border-r border-line shrink-0">
-          <ClusterCanvas
-            sessionId={sessionId} turnCount={turnCount} totalTurns={totalTurns}
-            selected={selCluster} onSelect={setSelCluster}
-            highlight={draw ? highlight : []} />
-          <TurnScrubber turnCount={turnCount} totalTurns={totalTurns} onChange={setTurnCount} />
-          <div className="px-3 pb-3">
-            <div className="flex flex-wrap gap-1.5">
+      {/* One view at a time: the canvas of topics, or one topic's sandwich.
+          Clicking a bubble zooms in; the sandwich's back button zooms out. */}
+      <div className="min-h-0">
+        {cluster ? (
+          <div key={cluster.cluster_id} className="tier-zoom">
+            <TierSandwich
+              cluster={cluster} slot={slot} turns={bundle.turns}
+              artifacts={bundle.artifacts} highlight={highlight}
+              onBack={() => setSelCluster(null)} />
+          </div>
+        ) : (
+          <div className="max-w-3xl mx-auto">
+            <ClusterCanvas
+              sessionId={sessionId} turnCount={turnCount} totalTurns={totalTurns}
+              selected={selCluster} onSelect={setSelCluster}
+              highlight={draw ? highlight : []} />
+            <TurnScrubber turnCount={turnCount} totalTurns={totalTurns} onChange={setTurnCount} />
+            <div className="px-3 pb-3 flex flex-wrap gap-1.5 justify-center">
               {clusters.map((c) => {
                 const i = Math.max(0, order.indexOf(c.cluster_id))
                 return (
                   <button key={c.cluster_id} onClick={() => setSelCluster(c.cluster_id)}
-                    className={`flex items-center gap-1.5 text-[10px] px-1.5 py-0.5 rounded border
-                      transition-colors ${c.cluster_id === selCluster
-                        ? 'border-accent/60 text-ink' : 'border-line text-muted hover:text-ink'}`}>
+                    className="flex items-center gap-1.5 text-[10px] px-1.5 py-0.5 rounded border
+                      border-line text-muted hover:text-ink hover:border-accent/40 transition-colors">
                     <span className="w-2 h-2 rounded-full shrink-0"
                       style={{ background: clusterColor(i, { l: 55 }) }} />
-                    <span className="truncate max-w-[120px]">{c.label || 'topic'}</span>
+                    <span className="truncate max-w-[130px]">{c.label || 'topic'}</span>
                     <span className="mono tabular-nums opacity-70">
                       {(c.turn_ids || []).length}
                     </span>
@@ -174,12 +179,7 @@ export function TopicsView({ sessionId, bundle }) {
               })}
             </div>
           </div>
-        </div>
-
-        <div className="flex-1 min-w-0 border-b xl:border-b-0 border-line">
-          <TierGraph cluster={cluster} slot={slot} turns={bundle.turns}
-            artifacts={bundle.artifacts} highlight={highlight} />
-        </div>
+        )}
       </div>
 
       <div className="border-t border-line p-3">

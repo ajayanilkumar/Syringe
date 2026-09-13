@@ -76,3 +76,18 @@ body {
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* Zooming from a topic bubble into its three-tier sandwich. The scale-up from
+   just under 1 reads as the bubble opening rather than a panel being swapped,
+   which is the difference between a navigation and a reveal. */
+.tier-zoom {
+  animation: tier-zoom-in 260ms cubic-bezier(.2, .8, .3, 1) both;
+  transform-origin: 50% 22%;
+}
+@keyframes tier-zoom-in {
+  from { opacity: 0; transform: scale(.93); }
+  to   { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tier-zoom { animation: none; }
+}
