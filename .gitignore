@@ -276,3 +276,7 @@ models/*
 # deliberately -- see below -- because the AAAI-27 demo must run offline at a
 # conference booth and the paper's numbers are recomputed from this exact file.
 !demo/observability.db
+
+# SQLite sidecars from serving the demo DB (regenerated on open)
+demo/*.db-shm
+demo/*.db-wal
