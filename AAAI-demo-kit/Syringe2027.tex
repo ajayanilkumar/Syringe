@@ -8,16 +8,20 @@
 %%    reviewed or endorsed, so naming a company would assert an institutional
 %%    association that does not exist. The call sets no affiliation requirement.
 %%
-%%  * Every number here is produced by scripts/demo_stats.py from the 12 MB
-%%    capture that ships with the code. Do not hand-edit a figure; re-run the
-%%    script. A reviewer can regenerate all of them from the bundled database.
+%%  * Every number here comes from scripts/demo_stats.py over the 12 MB capture
+%%    that ships with the code. Do not hand-edit a figure; re-run the script.
 %%
-%%  * The ONLY quantitative comparison is Syringe's assembled context against
-%%    the session prefix it replaces -- i.e. the same system with and without
-%%    memory, both from stored token counts. There is deliberately no comparison
-%%    against other memory systems: that belongs in a technical paper with
-%%    matched model tiers, repeated runs, and significance tests, none of which
-%%    a two-page demonstration can carry.
+%%  * The ONLY quantitative comparison is the assembled context against the
+%%    session prefix it replaces -- the same system with and without memory,
+%%    from stored token counts. No comparison against other memory systems: that
+%%    needs matched model tiers, repeated runs and significance tests, which a
+%%    two-page demonstration cannot carry.
+%%
+%%  * Structure follows the reader, not the UI. The sections answer, in order:
+%%    what is the problem, what does Syringe store, what does it do at write and
+%%    read time, and what does the console expose. There is deliberately no
+%%    walkthrough and no worked example -- that is the video's job, and prose
+%%    replays of a UI read as a manual.
 %%
 \documentclass[letterpaper]{article} % DO NOT CHANGE THIS
 \usepackage{aaai2027}  % DO NOT CHANGE THIS
@@ -61,22 +65,22 @@ decision leaves almost no record. When a user returns to an earlier thread---
 from thirty turns ago and reproduce it exactly. If it returns the wrong turn, or
 a summary of the right one, the agent fails for a reason that cannot be
 recovered afterwards. We demonstrate \textsc{Syringe}, a within-session memory
-framework for tool-using agents, with the console that makes its decisions
-inspectable. Topics appear as bubbles that grow as a session is
-replayed; opening one reveals the turns it contains and the tool outputs stored
-beneath them, each readable as the bytes that were stored. Selecting any
-retrieval shows the query as typed, its resolved form, the turns it pulled, and
-the context it assembled. Tracing platforms record the prompt that was sent;
-this console additionally retains the candidates that were ranked and rejected,
-which is what allows a retrieval to be diagnosed rather than merely observed.
-Visitors interrogate a bundled 37-turn session offline, without an API key.
+framework for tool-using agents. It stores a session as three tiers---topics,
+turns, and the tool outputs those turns produced---and exposes two operations:
+\textsc{inject}, which files a completed turn, and \textsc{draw}, which
+assembles a bounded context, a \emph{dose}, for the next one. Both are
+instrumented end to end, so the accompanying console can replay a session as its
+topic structure forms, open any tier down to the stored bytes of a tool output,
+and show for any retrieval not only the context it produced but the candidates
+it ranked and rejected. Visitors interrogate a bundled 37-turn session offline,
+without an API key.
 \end{abstract}
 
 % The call asks that these be prominent. The video is the load-bearing artifact.
 \noindent\textbf{Demo} --- \url{https://github.com/ajayanilkumar/Syringe}\\
 \noindent\textbf{Video} --- \url{https://youtu.be/TODO}
 
-\section{Introduction}
+\section{The Problem}
 
 People do not hold one topic at a time. They open a thread, suspend it, pursue
 another, and return---a structure characterised in discourse theory well before
@@ -97,123 +101,119 @@ turns later must return \emph{byte for byte}; a summary recording that the agent
 ``queried the enrollment table'' cannot reproduce the clause that has to
 execute.
 
-\textsc{Syringe} is a memory framework for this workload, one of an active
-family of such systems \citep{packer2023memgpt,chhikara2025mem0,%
-rasmussen2025zep,xu2025amem}. This demonstration is not about which of them
-retrieves best. It concerns a problem common to all: when an agent answers the
+Memory frameworks address this by deciding what enters the prompt at each turn
+\citep{packer2023memgpt,chhikara2025mem0,rasmussen2025zep,xu2025amem}.
+\textsc{Syringe} is one of them. This demonstration is not about which of them
+retrieves best; it concerns a problem they share. When an agent answers the
 wrong question at turn 40, there is no way to establish whether memory returned
 the wrong material, returned the right material too late, or was never
-consulted. We therefore built \textsc{Syringe} so that every decision on its
-write and read paths is retained, and we demonstrate the console in which those
-decisions can be replayed and contested.
+consulted. The retrieval runs, the prompt is assembled, and the reasoning behind
+it is discarded.
 
-\section{Related Work}
+\section{What Syringe Stores}
 
-\noindent\textbf{Agent observability.} Tracing platforms such as LangSmith
-\citep{langsmith} and Langfuse \citep{langfuse}, built on conventions like
-OpenTelemetry \citep{opentelemetry}, capture spans, latencies, costs, and the
-rendered prompt of every model call. Recent demonstrations recover further
-structure from those traces: AgentGraph converts execution logs into typed
-knowledge graphs in which each element links back to its exact span
-\citep{wu2026agentgraph}; AgentSeer decomposes runs into temporal action and
-component graphs and red-teams each action \citep{wicaksono2026agentseer};
-VISTA visualises multi-turn reasoning and supports counterfactual edits to the
-history \citep{zhang2026vista}; Chatsparent streams token-level signals of
-degradation during generation \citep{marwah2026chatsparent}.
+\textsc{Syringe} maintains a session as a graph over three tiers
+(Figure~\ref{fig:arch}), each answering one of the failures above.
 
-\noindent\textbf{Relation to this work.} We do not propose a general tracing
-tool, and we make no claim that these systems fail to log prompts---they log
-them thoroughly. The distinction lies in what else is preserved. A trace records
-the context that was \emph{sent}; a retrieval also has a losing half, the turns
-that were scored, ranked, and set aside. In most implementations these
-candidates are local variables within a ranking function and are never written
-down, so a trace of a failed turn exhibits a prompt without revealing what it
-was selected from. \textsc{Syringe} persists the ranked candidate set, the
-topics routed to, and the stage at which each candidate was eliminated. A second
-distinction is temporal: a trace records a completed run, whereas the object
-here is an index that \emph{accumulates}, and the demonstration replays its
-formation.
+\noindent\textbf{Tier 1, topics.} Turns are grouped by subject as they arrive,
+so retrieval begins by choosing a thread rather than searching everything. This
+is what separates interleaved subjects; eight topics form over the 37 turns of
+the bundled session. Each topic carries a short routing summary describing what
+it holds.
 
-\section{The Syringe Memory Framework}
+\noindent\textbf{Tier 2, turns.} Each turn retains its exact exchange together
+with a rewritten form that makes explicit what its pronouns and omissions
+referred to. Indexing the rewritten form rather than the literal words is what
+lets a fragment be found by meaning: ``what are those?'' is stored as a question
+about car maker identifiers.
 
-\textsc{Syringe} organises a session into three tiers, all visible in the
-console (Figure~\ref{fig:ui}). \textbf{Topics} group turns by subject as they
-arrive, so retrieval begins by selecting a thread rather than searching
-everything; eight topics form over the 37 turns of the bundled session.
-\textbf{Turns} retain the exact exchange together with a rewritten form that
-makes explicit what the pronouns and omissions referred to, which allows a
-fragment to be indexed by its meaning rather than its wording. \textbf{Artifacts}
-hold tool outputs as returned; the console renders the stored bytes, so what the
-tool produced can be compared against what the agent received. Writing a turn
-and assembling context are separate operations, and both are instrumented.
+\noindent\textbf{Tier 3, artifacts.} Tool outputs are stored as returned, linked
+to the turn that produced them, and no later stage rewrites them. This is the
+tier that survives summarisation. It activates only when a turn calls a tool, so
+dialogue-only sessions run as two tiers.
 
-\subsection{What a Visitor Can Do}
+\section{What Syringe Does}
 
-\noindent\textbf{Watch topics form.} Replaying the session advances one turn at
-a time as bubbles appear and grow; the topic count runs 1, 3, 5, 7, 8 across the
-first twenty turns. The scrubber moves to any point and shows the structure as
-it stood then, not as it ended.
+\noindent\textbf{\textsc{inject}} files a completed turn. It runs after the
+agent has replied, off the critical path, and decides which topic the turn joins
+or whether it opens a new one, derives the rewritten form, and stores any tool
+output as an artifact linked back to it. A write costs 3.22 model calls on
+average in the bundled capture.
 
-\noindent\textbf{Open a topic.} Selecting a bubble expands it into three stacked
-bands---the topic, its turns in temporal order, and the artifacts those turns
-produced---drawn with the edges stored in the graph. Any node opens in place: a
-turn to its exchange, an artifact to the query that produced it and the rows
-returned.
+\noindent\textbf{\textsc{draw}} assembles context for the next turn as a
+cascade, each stage narrowing what the next must consider. A router resolves the
+incoming query and selects which topics to search. A selector ranks candidate
+turns within those topics and keeps the ones carrying evidence. A final pass
+follows links to turns in other topics when the query depends on them.
 
-\noindent\textbf{Interrogate a retrieval.} Each of the 143 recorded retrievals
-can be selected. The console reports the query as typed, its resolved form, the
-topics routed to, the turns pulled, and the assembled context verbatim, while
-the three-tier view marks which nodes it touched. Claims about what memory did
-are therefore checkable rather than asserted.
+\noindent\textbf{The dose} is what \textsc{draw} returns: a bounded block
+holding a short answer-oriented summary, the selected turns each with a
+justification, and any required artifacts reproduced verbatim---assembled under
+a fixed token budget, with artifacts charged first so that a value the agent
+must reuse exactly is never the thing trimmed. A retrieval costs 4.15 model
+calls and yields 264 tokens on average.
 
-\noindent\textbf{Inspect the cost.} Memory is not free, and the console reports
-what it spent: 1{,}214 captured model calls with their prompts, averaging 3.22
-calls per turn written and 4.15 per retrieval, at a median call latency of
-1{,}425\,ms.
+What matters for this demonstration is that every intermediate decision in both
+operations is persisted---the topics considered, the candidates ranked, the
+stage at which each was dropped---rather than discarded once the prompt is
+built.
 
-\subsection{A Worked Example}
-
-The clearest case in the bundled session is also its shortest query. At turn 36
-of a 37-turn session interleaving eight topics, the user types \emph{``what are
-those?''}. \textsc{Syringe} resolves this to \emph{``What are those car makers'
-IDs in the \texttt{car\_makers} table?''}, routes it to one topic, and returns
-turns 34 and 4---a reach of 32 turns back through unrelated material. The
-assembled context is 158 tokens and carries the earlier result, \texttt{SELECT
-Id FROM car\_makers}, exactly as the database returned it. Resolution, routing,
-both turns, the artifact, and the token count are on screen, and a visitor who
-doubts any of them can open the node and read what was stored.
-
-\begin{figure*}[t]
+\begin{figure}[t]
 \centering
-\includegraphics[width=\textwidth]{Figures/syringe_ui.png}
-\caption{The console. (A)~Topics form as the session is replayed. (B)~Opening a
-topic reveals its three tiers, drawn with the stored edges. (C)~Any node opens
-to its content; artifacts render the bytes the tool returned. (D)~One retrieval:
-a three-word query at turn 36, its resolved form, the two turns it pulled, and
-the 158-token context assembled from them. (E)~Every model call is captured with
-its prompt, model, and latency.}
-\label{fig:ui}
-\end{figure*}
+% TODO: replace with the schematic the caption describes. See demo/FIGURE.md
+% for what it must contain; the console's own three-tier view is an acceptable
+% fallback if time runs short.
+\includegraphics[width=\columnwidth]{Figures/syringe_arch.pdf}
+\caption{\textsc{Syringe}'s three tiers and two operations. \textsc{inject}
+files a completed turn into a topic, derives its rewritten form, and preserves
+any tool output as an artifact. \textsc{draw} routes a query to topics, ranks
+turns within them, follows links across topics, and renders a budget-bounded
+dose. Shaded arrows mark the intermediate decisions the console retains and
+which a conventional trace discards.}
+\label{fig:arch}
+\end{figure}
+
+\section{The Console}
+
+The console reads the record both operations leave behind, and presents it in
+four views.
+
+\noindent\textbf{Topics} is the primary view. Each Tier-1 topic is a bubble
+sized by the turns it holds, and replaying the session shows them appear and
+grow: the topic count runs 1, 3, 5, 7, 8 over the first twenty turns of the
+bundled session. Opening a bubble expands that topic into its three tiers, drawn
+with the stored edges, and any node opens to its content---a turn to its
+exchange, an artifact to the query that produced it and the rows it returned.
+Selecting a retrieval marks the nodes it touched.
+
+\noindent\textbf{Timeline} lists every \textsc{inject} and \textsc{draw} in
+order. For a retrieval it shows the query as typed, its resolved form, the
+topics routed to, the ranked candidates with their scores, and the assembled
+dose. The ranked candidates are what separate a retrieval that found the wrong
+turn from one that never considered the right one.
+
+\noindent\textbf{Prompts} exposes the model calls behind those decisions, each
+with its exact prompt, model, role and latency, joined to the operation that
+issued it. \noindent\textbf{Trace} shows the span tree of a single operation
+with timings and status, for locating where one was slow or ran degraded.
 
 \section{What the Capture Shows}
 
-Because every retrieval is retained, the capture supports direct measurement of
-what memory did (Table~\ref{tab:capture}). Two observations stand out. Retrieval
-routinely reaches beyond the recent window: 57 of 143 retrievals draw on a turn
-at least ten turns old, precisely the region a sliding window discards and a
-summary has already rewritten. And the assembled context is far smaller than the
-history it stands in for---264 tokens on average against 1{,}040 for the full
-session prefix available at that point, a mean reduction of 4.6$\times$ and up to
+Because every retrieval is retained, the bundled capture supports direct
+measurement of what memory did (Table~\ref{tab:capture}). Retrieval routinely
+reaches beyond the recent window: 57 of 143 retrievals draw on a turn at least
+ten turns old, precisely the region a sliding window discards and a summary has
+already rewritten. And a dose is far smaller than the history it stands in
+for---264 tokens on average against 1{,}040 for the full session prefix
+available at that point, a mean reduction of 4.6$\times$ and up to
 32.3$\times$. Both derive from stored token counts, not estimates.
 
 The scope is limited and we state it plainly. This compares \textsc{Syringe}
 against the same sessions \emph{without} memory, not against other memory
 systems, over four sessions. It characterises behaviour; it is not an accuracy
 result. Establishing that one memory framework retrieves better than another
-requires matched model tiers, repeated runs, and significance testing, which a
-two-page demonstration cannot carry and which we report separately. What the
-capture does establish is that the framework's decisions are recorded in enough
-detail to be audited by a third party.
+requires matched model tiers, repeated runs and significance testing, which a
+two-page demonstration cannot carry and which we report separately.
 
 \begin{table}[t]
 \centering
@@ -222,45 +222,61 @@ detail to be audited by a third party.
 Sessions / turns / retrievals & 4 / 147 / 143 \\
 Artifacts stored & 147 \\
 Model calls captured with prompts & 1{,}214 \\
-Assembled context (mean / median) & 264 / 245 tokens \\
+Dose size (mean / median) & 264 / 245 tokens \\
 Full session prefix (mean) & 1{,}040 tokens \\
 Context reduction (mean / max) & 4.6$\times$ / 32.3$\times$ \\
 Retrievals reaching back $\geq$10 turns & 57 / 143 \\
-Model calls per write / per retrieval & 3.22 / 4.15 \\
+Model calls per \textsc{inject} / \textsc{draw} & 3.22 / 4.15 \\
 Size on disk & 12\,MB \\
 \bottomrule
 \end{tabular}
-\caption{The capture bundled with the demonstration, regenerated by a script
-included in the repository. Context reduction compares each assembled context
-against the session prefix it replaces, from stored token counts; no comparison
-against other memory systems is claimed.}
+\caption{The capture bundled with the demonstration, regenerated by a script in
+the repository. Context reduction compares each dose against the session prefix
+it replaces, from stored token counts; no comparison against other memory
+systems is claimed.}
 \label{tab:capture}
 \end{table}
 
+\section{Related Work}
+
+Tracing platforms such as LangSmith \citep{langsmith} and Langfuse
+\citep{langfuse}, built on conventions like OpenTelemetry \citep{opentelemetry},
+capture spans, latencies, costs and the rendered prompt of every model call.
+Recent demonstrations recover further structure from those traces: AgentGraph
+converts execution logs into typed knowledge graphs in which each element links
+back to its exact span \citep{wu2026agentgraph}; AgentSeer decomposes runs into
+temporal action and component graphs and red-teams each action
+\citep{wicaksono2026agentseer}; VISTA visualises multi-turn reasoning and
+supports counterfactual edits \citep{zhang2026vista}; Chatsparent streams
+token-level signals of degradation during generation
+\citep{marwah2026chatsparent}.
+
+We do not propose a general tracing tool, and we make no claim that these
+systems fail to log prompts---they log them thoroughly. The distinction lies in
+what else is preserved. A trace records the context that was \emph{sent}; a
+retrieval also has a losing half, the turns that were scored, ranked and set
+aside. In most implementations those candidates are local variables inside a
+ranking function and are never written down, so a trace of a failed turn
+exhibits a prompt without revealing what it was chosen from. A second
+distinction is temporal: a trace records a completed run, whereas a topic index
+\emph{accumulates}, and the console replays its formation.
+
 \section{Demonstration}
 
-Visitors are seated with a session loaded and invited to break it. The
-walkthrough runs about three minutes. We replay the session so topics
-accumulate, pause partway, and ask where a given question would land. We then
-open a topic, read an artifact, and jump to the retrieval at turn 36. Visitors
-then select their own retrieval from the 143 recorded and judge whether the
-turns it chose are the ones they would have chosen. Some are not, which is the
-more instructive case and where the retained candidate set earns its place.
-
-Everything runs locally from the bundled 12\,MB capture: no API key, no network,
-and no dependence on conference wireless. Retrievals in these sessions are
+Visitors are seated with a session loaded and invited to break it: to predict
+where a question will land before the router answers, and to judge whether the
+turns a retrieval chose are the ones they would have chosen. Some are not, which
+is the more instructive case, and where the retained candidate set earns its
+place. Everything runs locally from the bundled 12\,MB capture---no API key, no
+network, no dependence on conference wireless. Retrievals in these sessions are
 replayed from the capture rather than recomputed, and a query outside the
 recorded set is declined rather than answered with the nearest stored match, so
 nothing displayed is ever a result for a different question.
 
-\section{Conclusion}
-
 Memory determines what an agent sees, and when it decides badly the failure
-surfaces somewhere else entirely. This demonstration makes that decision the
-object on screen: topics forming, the turns and tool outputs within them, the
-candidates a retrieval considered, and the context it assembled. Our position is
-that a memory framework should be inspectable by construction rather than
-instrumented afterwards, and visitors get a session with which to test it.
+surfaces somewhere else entirely. Our position is that a memory framework should
+be inspectable by construction rather than instrumented afterwards, and this
+demonstration hands visitors a session with which to test it.
 
 \bibliography{syringe}
 
