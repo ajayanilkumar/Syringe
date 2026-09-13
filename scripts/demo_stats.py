@@ -56,6 +56,35 @@ def collect(db: Path) -> dict:
     s["mean_ref_turns_nonempty"] = round(statistics.mean(nonempty), 2) if nonempty else 0
     s["n_draws_nonempty"] = len(nonempty)
 
+    # --- context reduction -------------------------------------------------
+    # The only comparison this project makes: the assembled context against the
+    # session prefix it stands in for, both from STORED token counts. This
+    # compares Syringe to the same session without memory, not to another
+    # system, so it carries no ranking claim and no baseline is implied.
+    ratios = []
+    for dose, full in con.execute("""
+            SELECT d.total_tokens,
+                   (SELECT SUM(t.token_count) FROM turns t
+                     WHERE t.session_id = d.session_id
+                       AND t.turn_id < d.at_turn_count)
+            FROM draws d WHERE d.total_tokens > 0"""):
+        if dose and full:
+            ratios.append(full / dose)
+    if ratios:
+        s["ctx_reduction_mean"] = round(statistics.mean(ratios), 1)
+        s["ctx_reduction_max"] = round(max(ratios), 1)
+    s["full_prefix_tokens_mean"] = round(q1(con, """
+        SELECT AVG(f) FROM (SELECT (SELECT SUM(t.token_count) FROM turns t
+            WHERE t.session_id = d.session_id AND t.turn_id < d.at_turn_count) AS f
+          FROM draws d WHERE d.total_tokens > 0)""") or 0, 0)
+
+    # How often retrieval had to reach past the recent window at all.
+    s["draws_reaching_ge10"] = q1(con, """
+        SELECT count(*) FROM draws
+        WHERE json_array_length(referenced_turn_ids) > 0
+          AND at_turn_count - (SELECT MIN(value)
+              FROM json_each(referenced_turn_ids)) >= 10""")
+
     # --- cost: LLM calls per write and per read ------------------------------
     # op_id joins an llm_call to the ingest/draw that issued it, so these are
     # counted, not estimated.
