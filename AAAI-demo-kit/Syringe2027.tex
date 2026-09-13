@@ -17,6 +17,12 @@
 %%    needs matched model tiers, repeated runs and significance tests, which a
 %%    two-page demonstration cannot carry.
 %%
+%%  * LENGTH. Word counts are a poor proxy -- what actually drove the overflow
+%%    was a near-square figure taking 41%% of a column. If it runs long on
+%%    Overleaf, shrink the figure first (edit figsize in
+%%    scripts/make_fig_arch.py, or set \includegraphics[width=0.9\columnwidth]),
+%%    then cut prose. The table was removed for the same reason.
+%%
 %%  * Structure follows the reader, not the UI. The sections answer, in order:
 %%    what is the problem, what does Syringe store, what does it do at write and
 %%    read time, and what does the console expose. There is deliberately no
@@ -91,15 +97,14 @@ listener resolves these effortlessly. An agent must reconstruct the referent
 from whatever its framework placed in the prompt.
 
 That reconstruction fails in both available directions. Retaining the full
-history does not work: a model's ability to use information in its context
-degrades with position and length well before the context limit is reached
-\citep{liu2024lost}, and instructions delivered across turns rather than at once
-cost an average of 39\% performance \citep{laban2025lost}. Compressing the
-history does not work either, at least not for tool-driven sessions. When an
-agent issues SQL, reads JSON, or handles identifiers, the value it needs thirty
-turns later must return \emph{byte for byte}; a summary recording that the agent
-``queried the enrollment table'' cannot reproduce the clause that has to
-execute.
+history does not work: a model's ability to use its context degrades with
+position and length well before the limit is reached \citep{liu2024lost}, and
+instructions delivered across turns rather than at once cost an average of 39\%
+performance \citep{laban2025lost}. Compressing it does not work either, not for
+tool-driven sessions. When an agent issues SQL, reads JSON, or handles
+identifiers, the value it needs thirty turns later must return \emph{byte for
+byte}; a summary recording that the agent ``queried the enrollment table''
+cannot reproduce the clause that has to execute.
 
 Memory frameworks address this by deciding what enters the prompt at each turn
 \citep{packer2023memgpt,chhikara2025mem0,rasmussen2025zep,xu2025amem}.
@@ -180,11 +185,11 @@ four views.
 
 \noindent\textbf{Topics} is the primary view. Each Tier-1 topic is a bubble
 sized by the turns it holds, and replaying the session shows them appear and
-grow: the topic count runs 1, 3, 5, 7, 8 over the first twenty turns of the
-bundled session. Opening a bubble expands that topic into its three tiers, drawn
-with the stored edges, and any node opens to its content---a turn to its
-exchange, an artifact to the query that produced it and the rows it returned.
-Selecting a retrieval marks the nodes it touched.
+grow: the count runs 1, 3, 5, 7, 8 over the first twenty turns. Opening a bubble
+expands that topic into its three tiers, drawn with the stored edges, and any
+node opens to its content---a turn to its exchange, an artifact to the query
+that produced it and the rows it returned. Selecting a retrieval marks the nodes
+it touched.
 
 \noindent\textbf{Timeline} lists every \textsc{inject} and \textsc{draw} in
 order. For a retrieval it shows the query as typed, its resolved form, the
@@ -192,50 +197,27 @@ topics routed to, the ranked candidates with their scores, and the assembled
 dose. The ranked candidates are what separate a retrieval that found the wrong
 turn from one that never considered the right one.
 
-\noindent\textbf{Prompts} exposes the model calls behind those decisions, each
-with its exact prompt, model, role and latency, joined to the operation that
-issued it. \noindent\textbf{Trace} shows the span tree of a single operation
-with timings and status, for locating where one was slow or ran degraded.
+\noindent\textbf{Prompts} exposes the model calls behind those decisions with
+their exact prompts, models and latencies, and \textbf{Trace} shows the span
+tree of one operation, for locating where it was slow or ran degraded.
 
 \section{What the Capture Shows}
 
-Because every retrieval is retained, the bundled capture supports direct
-measurement of what memory did (Table~\ref{tab:capture}). Retrieval routinely
-reaches beyond the recent window: 57 of 143 retrievals draw on a turn at least
-ten turns old, precisely the region a sliding window discards and a summary has
-already rewritten. And a dose is far smaller than the history it stands in
-for---264 tokens on average against 1{,}040 for the full session prefix
-available at that point, a mean reduction of 4.6$\times$ and up to
-32.3$\times$. Both derive from stored token counts, not estimates.
+The bundled capture holds four sessions: 147 turns, 143 retrievals, 147 stored
+artifacts and 1{,}214 model calls with their prompts, in 12\,MB. Because every
+retrieval is retained, it supports direct measurement of what memory did.
+Retrieval routinely reaches beyond the recent window: 57 of the 143 retrievals
+draw on a turn at least ten turns old, precisely the region a sliding window
+discards and a summary has already rewritten. And a dose is far smaller than the
+history it stands in for---264 tokens on average against 1{,}040 for the full
+session prefix available at that point, a mean reduction of 4.6$\times$ and up
+to 32.3$\times$, from stored token counts rather than estimates.
 
-The scope is limited and we state it plainly. This compares \textsc{Syringe}
-against the same sessions \emph{without} memory, not against other memory
-systems, over four sessions. It characterises behaviour; it is not an accuracy
-result. Establishing that one memory framework retrieves better than another
-requires matched model tiers, repeated runs and significance testing, which a
-two-page demonstration cannot carry and which we report separately.
-
-\begin{table}[t]
-\centering
-\begin{tabular}{lr}
-\toprule
-Sessions / turns / retrievals & 4 / 147 / 143 \\
-Artifacts stored & 147 \\
-Model calls captured with prompts & 1{,}214 \\
-Dose size (mean / median) & 264 / 245 tokens \\
-Full session prefix (mean) & 1{,}040 tokens \\
-Context reduction (mean / max) & 4.6$\times$ / 32.3$\times$ \\
-Retrievals reaching back $\geq$10 turns & 57 / 143 \\
-Model calls per \textsc{inject} / \textsc{draw} & 3.22 / 4.15 \\
-Size on disk & 12\,MB \\
-\bottomrule
-\end{tabular}
-\caption{The capture bundled with the demonstration, regenerated by a script in
-the repository. Context reduction compares each dose against the session prefix
-it replaces, from stored token counts; no comparison against other memory
-systems is claimed.}
-\label{tab:capture}
-\end{table}
+We state the scope plainly: this compares \textsc{Syringe} against the same
+sessions \emph{without} memory, not against other memory systems, over four
+sessions. It characterises behaviour and is not an accuracy result. Showing that
+one memory framework retrieves better than another needs matched model tiers,
+repeated runs and significance testing, which we report separately.
 
 \section{Related Work}
 
@@ -266,12 +248,12 @@ distinction is temporal: a trace records a completed run, whereas a topic index
 Visitors are seated with a session loaded and invited to break it: to predict
 where a question will land before the router answers, and to judge whether the
 turns a retrieval chose are the ones they would have chosen. Some are not, which
-is the more instructive case, and where the retained candidate set earns its
-place. Everything runs locally from the bundled 12\,MB capture---no API key, no
-network, no dependence on conference wireless. Retrievals in these sessions are
-replayed from the capture rather than recomputed, and a query outside the
-recorded set is declined rather than answered with the nearest stored match, so
-nothing displayed is ever a result for a different question.
+is the more instructive case and where the retained candidate set earns its
+place. Everything runs locally---no API key, no network, no dependence on
+conference wireless. Retrievals are replayed from the capture rather than
+recomputed, and a query outside the recorded set is declined rather than
+answered with the nearest stored match, so nothing displayed is ever a result
+for a different question.
 
 Memory determines what an agent sees, and when it decides badly the failure
 surfaces somewhere else entirely. Our position is that a memory framework should

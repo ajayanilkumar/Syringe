@@ -9,7 +9,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch, Circle, FancyArrowPatch, RegularPolygon
 
-fig, ax = plt.subplots(figsize=(3.3, 3.7))
+fig, ax = plt.subplots(figsize=(3.3, 2.5))
 ax.set_xlim(0, 100); ax.set_ylim(0, 112); ax.axis("off")
 
 INK, MID, LIGHT = "#1a1a1a", "#555555", "#aaaaaa"
