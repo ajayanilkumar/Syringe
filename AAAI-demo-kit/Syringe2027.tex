@@ -90,7 +90,7 @@ both the context it assembled and the turns it passed over.
 \noindent\textbf{Demo} --- \url{https://github.com/ajayanilkumar/Syringe}\\
 \noindent\textbf{Video} --- \url{https://youtu.be/TODO}
 
-\begin{figure}[t]
+\begin{figure}[h]
 \centering
 \includegraphics[width=\columnwidth]{Figures/syringe_hero.png}
 \caption{A topic opened into its three tiers in the \textsc{Syringe} console:
@@ -149,89 +149,118 @@ open-weight model in GGUF form. It runs as a node inside a LangGraph agent and
 its calls appear in standard traces; what the console adds is a view of how
 session memory is built, which generic tracing does not record.
 
+\subsection{Three Tiers}
+
 \noindent\textbf{Tier 1: topics.} Turns are grouped by subject as they arrive,
-so retrieval begins by choosing a thread rather than searching everything. Eight
-topics form over the 37 turns of the bundled session, each carrying a routing
-summary of what it holds.
+so retrieval begins by choosing a thread rather than searching everything. Each
+topic maintains a routing summary and a keyword set distilled from its members,
+which is what the router later reads instead of the turns themselves. Eight
+topics form over the 37 turns of the bundled session.
 
 \noindent\textbf{Tier 2: turns.} A turn node keeps the exact exchange and, next
 to it, a rewrite that makes explicit what its pronouns and omissions referred
-to. Indexing the rewrite rather than the literal words is what lets a fragment
-be found by meaning: ``what are those?'' is stored as a question about car maker
-identifiers, and matches a query about identifiers rather than about the word
-``those''.
+to, along with the entities and facts extracted from it. Indexing the rewrite
+rather than the literal words is what lets a fragment be found by meaning:
+``what are those?'' is stored as a question about car maker identifiers, and so
+matches a query about identifiers rather than about the word ``those''.
 
 \noindent\textbf{Tier 3: artifacts.} Tool outputs are stored as returned, linked
 to the producing turn, and no later stage rewrites them. This is the tier that
 survives summarization, and it activates only when a turn calls a tool, so
-dialogue-only sessions run as two tiers.
+dialogue-only sessions run as two tiers at lower cost.
 
-\noindent\textbf{\textsc{inject}} files a completed turn, running after the
-agent replies and off the critical path. It decides which topic the turn joins
-or whether it opens a new one, derives the rewrite, and stores any tool output
-as a linked artifact.
+\subsection{Writing a Turn}
 
-\noindent\textbf{\textsc{draw}} assembles the next context as a cascade, each
-stage narrowing what the next considers. A router resolves the query and selects
-topics, a selector ranks candidate turns within them, and a final pass follows
-links into other topics when the query depends on them. It returns a
-\emph{dose}: a bounded block holding a short summary, the selected turns with
-their justifications, and required artifacts reproduced verbatim, assembled
-under a token budget that charges artifacts first so a value the agent must
-reuse exactly is never what gets trimmed.
+\textsc{inject} files a completed turn, running after the agent replies and off
+the critical path. A reasoning model reads the existing topic summaries and the
+recent turns and decides in one call whether the turn joins a topic or opens a
+new one, emitting the rewrite and the turn's entities at the same time. A
+lighter model then extracts atomic facts, the topic's summary and keywords are
+folded forward, and any tool output is stored verbatim as a linked artifact.
+
+\subsection{Assembling a Context}
+
+\textsc{draw} runs a cascade in which each stage narrows what the next must
+reason about.
+
+\noindent\textbf{The query router} reads the topic summaries, not the turns, and
+returns three things at once: the query with its pronouns and ellipsis resolved,
+the topics worth searching, and whether the query is pointed, wanting one or two
+turns, or aggregating, wanting every contributing turn. An empty topic set is
+itself an answer, and yields a recency-only context.
+
+\noindent\textbf{Query expansion} paraphrases the resolved query into several
+variants that are embedded separately, with scores pooled across them so a
+strong match is not diluted by a variant that misses.
+
+\noindent\textbf{The turn selector} pools candidates from the routed topics,
+narrows them deterministically by a hybrid of embedding similarity and lexical
+overlap, then asks a light model to choose which of the survivors actually carry
+evidence. Every candidate and its score is recorded, which is what later makes a
+missed turn attributable to routing, to the shortlist, or to the selector.
+
+\noindent\textbf{Cross-topic expansion} follows stored links from the selected
+turns into other topics, with the first pass locked as fixed context so it
+cannot be revisited, and judges only whether each newly reachable turn adds
+required evidence. This is the step that reaches a result from twenty turns
+earlier in a thread the user has since left.
+
+\noindent\textbf{The narrator} composes the \emph{dose}: a short summary that
+answers the resolved query directly and carries a typed verdict on whether the
+session can answer it at all, then the selected turns each with a one-line
+justification, then the required artifacts reproduced verbatim. The narrator may
+select artifacts but never rewrite them, and the token budget charges artifacts
+first, so a value the agent must reuse exactly is never what gets trimmed.
 
 \begin{table}[t]
 \centering
-\begin{tabular}{llr}
+\begin{tabular}{llc}
 \toprule
-Tier / stage & Operation & Calls \\
+Stage & Tier & Model \\
 \midrule
-Tier 1 assignment & \textsc{inject} & 147 \\
-Tier 2 fact extraction & \textsc{inject} & 147 \\
-Tier 3 artifact capture & \textsc{inject} & 0 \\
+Topic assignment and rewrite & 1, 2 & reasoning \\
+Fact extraction & 2 & light \\
+Artifact capture & 3 & none \\
 \midrule
-Topic router & \textsc{draw} & 143 \\
-Turn selector & \textsc{draw} & 172 \\
-Query expansion & \textsc{draw} & 136 \\
-Cross-topic verification & \textsc{draw} & 53 \\
-Dose narrator & \textsc{draw} & 143 \\
+Query router & 1 & reasoning \\
+Query expansion & 2 & light \\
+Turn selector & 2 & light \\
+Cross-topic expansion & 2, 3 & light \\
+Dose narrator & 1, 2, 3 & light \\
 \bottomrule
 \end{tabular}
-\caption{Model calls by tier and stage across the bundled capture, taken from
-the stored call log. Tier 3 costs nothing to capture: artifacts are stored as
-returned, which is the point of the tier.}
+\caption{Where \textsc{Syringe} spends model calls. Two stages need a reasoning
+model, one per operation: deciding where a turn belongs, and deciding where a
+query should look. Everything else runs on a light model, and Tier 3 costs
+nothing at all, since storing a tool output verbatim requires no model.}
 \label{tab:calls}
 \end{table}
 
-\noindent\textbf{Why every decision is stored.} Both operations record what they
-considered, not only what they produced: the topics a query was routed to, the
-candidate turns with their scores, and the stage at which each was dropped.
-Table~\ref{tab:calls} shows where the work happens, by tier. That record is what
-the console reads, and it is what separates a retrieval that ranked the right
-turn low from one that never considered it.
+\subsection{What the Console Shows}
 
-\noindent\textbf{The console.} Four views present that record.
-\emph{Topics} is the primary one, shown in Figure~\ref{fig:hero}: each Tier-1
-topic is a bubble sized by the turns it holds, and replaying the session shows
-them appear and grow, the count running 1, 3, 5, 7, 8 over the first twenty
-turns. Opening a bubble expands it into its three tiers, drawn with the stored
-edges, and any node opens to its content. \emph{Timeline} lists every
-\textsc{inject} and \textsc{draw}, showing for a retrieval the query as typed,
-its resolved form, the topics routed to, the ranked candidates with scores, and
-the assembled dose. \emph{Prompts} exposes the underlying model calls with their
+Both operations record what they considered, not only what they produced, and
+four views present that record. \emph{Topics} is the primary one, shown in
+Figure~\ref{fig:hero}: each Tier-1 topic is a bubble sized by the turns it
+holds, and replaying the session shows them appear and grow, the count running
+1, 3, 5, 7, 8 over the first twenty turns. Opening a bubble expands it into its
+three tiers, drawn with the stored edges, and any node opens to its content.
+\emph{Timeline} lists every \textsc{inject} and \textsc{draw}, showing for a
+retrieval the query as typed, its resolved form, the topics routed to, the
+ranked candidates with scores, and the assembled dose; the ranked candidates are
+what separate a retrieval that scored the right turn low from one that never
+considered it. \emph{Prompts} exposes the underlying model calls with their
 exact prompts and latencies, and \emph{Trace} the span tree of one operation.
 
-\noindent\textbf{What the capture shows.} The bundled capture holds four
-interleaved tool-using sessions built from CoSQL \citep{yu2019cosql}: 147 turns,
-143 retrievals, 147 artifacts and 1{,}214 model calls with their prompts, in
-12\,MB. Retrieval routinely reaches past the recent window, with 57 of the 143
-drawing on a turn at least ten turns old, precisely the region a sliding window
-discards and a summary has already rewritten. A dose is also far smaller than
-the history it stands in for, 264 tokens against 1{,}040 for the full session
-prefix available at that point, a mean reduction of 4.6$\times$. These
-characterise one framework's behaviour on four sessions against the same
-sessions without memory; they are not a comparison against other memory systems,
-which we report separately.
+The bundled capture holds four interleaved tool-using sessions built from CoSQL
+\citep{yu2019cosql}: 147 turns, 143 retrievals, 147 artifacts and 1{,}214 model
+calls with their prompts, in 12\,MB. Retrieval routinely reaches past the recent
+window, with 57 of the 143 drawing on a turn at least ten turns old, precisely
+the region a sliding window discards and a summary has already rewritten. A dose
+is also far smaller than the history it stands in for, 264 tokens against
+1{,}040 for the full session prefix available at that point, a mean reduction of
+4.6$\times$. These characterise one framework's behaviour on four sessions
+against the same sessions without memory; they are not a comparison against
+other memory systems, which we report separately.
 
 \section{Conclusion}
 
