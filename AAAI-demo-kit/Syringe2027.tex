@@ -64,19 +64,21 @@
 \maketitle
 
 \begin{abstract}
-Agents lose track of long sessions. A user opens a thread, detours, and returns
-thirty turns later with ``rerun it with the January filter'', and the framework
-must find the right earlier turn and reproduce its tool output exactly. Memory
-frameworks decide what enters the prompt at each turn, but when one returns the
-wrong material the reasoning behind that choice is gone: the retrieval runs, the
-prompt is assembled, and the candidates it ranked and rejected are discarded. We
-present \textsc{Syringe}, a within-session memory framework that stores a
-session as three tiers---topics, turns, and the tool outputs those turns
-produced---and retains every decision on its write and read paths. Its console
-replays a session as topic structure forms, opens any tier down to the stored
-bytes of a tool output, and shows for any retrieval both the context it produced
-and the candidates it passed over. Visitors interrogate a bundled 37-turn
-session offline, without an API key.
+LLM agents increasingly run long, tool-driven sessions in which users interleave
+subjects and refer back elliptically to earlier results. Memory frameworks
+handle this by selecting which past turns enter each prompt, but that selection
+is opaque: tracing platforms record the context a retrieval produced, while the
+candidates it scored and rejected stay inside a ranking function and are never
+written down. A session that goes wrong cannot then be diagnosed. We present \textsc{Syringe}, a within-session memory framework whose
+retrieval is observable by construction. It stores a session as three tiers---topics
+grouping turns by subject, turns carrying a rewrite that resolves their pronouns
+and omissions, and artifacts holding tool outputs exactly as returned---and
+exposes two operations: \textsc{inject} files a completed turn, \textsc{draw}
+assembles a budget-bounded context. Because every intermediate
+decision is persisted, the console replays a session as its topic structure
+forms, expands any topic down to the stored bytes of a tool output, and shows
+for any retrieval both the context it assembled and the turns it passed over.
+Bundled interleaved sessions run offline without an API key.
 \end{abstract}
 
 \noindent\textbf{Demo} --- \url{https://github.com/ajayanilkumar/Syringe}\\
