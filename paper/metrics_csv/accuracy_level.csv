@@ -1,0 +1,39 @@
+condition,benchmark,primary_metric,primary_value,secondary_metric,secondary_value,n_units,unit
+syringe,CORAL,MRR,0.553805,recall@5,0.640646,381,retrieval draw
+amem,CORAL,MRR,0.552022,recall@5,0.62881,381,retrieval draw
+full_history,CORAL,MRR,0.447476,recall@5,0.483915,381,retrieval draw
+langmem,CORAL,MRR,0.539921,recall@5,0.631008,381,retrieval draw
+llamaindex,CORAL,MRR,0.555721,recall@5,0.637307,381,retrieval draw
+mem0,CORAL,MRR,0.543671,recall@5,0.611827,381,retrieval draw
+resum,CORAL,MRR,0.562834,recall@5,0.621689,381,retrieval draw
+zep,CORAL,MRR,0.431012,recall@5,0.486959,381,retrieval draw
+syringe,CoSQL-Long,execution accuracy,0.55217,callback recall@k,0.173077,26,dialogue
+amem,CoSQL-Long,execution accuracy,0.43156,callback recall@k,0.0,26,dialogue
+full_history,CoSQL-Long,execution accuracy,0.468801,callback recall@k,1.0,26,dialogue
+langmem,CoSQL-Long,execution accuracy,0.44754,callback recall@k,0.0,26,dialogue
+llamaindex,CoSQL-Long,execution accuracy,0.429926,callback recall@k,0.0,26,dialogue
+mem0,CoSQL-Long,execution accuracy,0.465306,callback recall@k,0.0,26,dialogue
+recent_history,CoSQL-Long,execution accuracy,0.449195,callback recall@k,1.0,26,dialogue
+resum,CoSQL-Long,execution accuracy,0.449839,callback recall@k,0.0,26,dialogue
+sliding_window_k3,CoSQL-Long,execution accuracy,0.414335,callback recall@k,0.0,26,dialogue
+zep,CoSQL-Long,execution accuracy,0.424022,callback recall@k,0.0,26,dialogue
+syringe,LoCoMo,token F1,0.470816,LLM judge accuracy,0.545226,199,QA pair
+amem,LoCoMo,token F1,0.345669,LLM judge accuracy,0.472362,199,QA pair
+full_history,LoCoMo,token F1,0.424391,LLM judge accuracy,0.502513,199,QA pair
+langmem,LoCoMo,token F1,0.215841,LLM judge accuracy,0.276382,199,QA pair
+llamaindex,LoCoMo,token F1,0.237835,LLM judge accuracy,0.256281,199,QA pair
+mem0,LoCoMo,token F1,0.435932,LLM judge accuracy,0.552764,199,QA pair
+recent_history,LoCoMo,token F1,0.208408,LLM judge accuracy,0.281407,199,QA pair
+resum,LoCoMo,token F1,0.249474,LLM judge accuracy,0.241206,199,QA pair
+sliding_window_k3,LoCoMo,token F1,0.415947,LLM judge accuracy,0.552764,199,QA pair
+zep,LoCoMo,token F1,0.26949,LLM judge accuracy,0.336683,199,QA pair
+syringe,tau2,strict pass@1,0.236842,env assertions satisfied (graded),0.45933,114,task
+amem,tau2,strict pass@1,0.22807,env assertions satisfied (graded),0.430622,114,task
+full_history,tau2,strict pass@1,0.219298,env assertions satisfied (graded),0.464115,114,task
+langmem,tau2,strict pass@1,0.105263,env assertions satisfied (graded),0.2657,114,task
+llamaindex,tau2,strict pass@1,0.175439,env assertions satisfied (graded),0.406699,114,task
+mem0,tau2,strict pass@1,0.210526,env assertions satisfied (graded),0.449761,114,task
+recent_history,tau2,strict pass@1,0.254386,env assertions satisfied (graded),0.473171,114,task
+resum,tau2,strict pass@1,0.22807,env assertions satisfied (graded),0.435407,114,task
+sliding_window_k3,tau2,strict pass@1,0.192982,env assertions satisfied (graded),0.464115,114,task
+zep,tau2,strict pass@1,0.219298,env assertions satisfied (graded),0.430622,114,task

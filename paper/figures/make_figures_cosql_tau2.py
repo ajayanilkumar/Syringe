@@ -76,12 +76,12 @@ def _stroke(lw=1.8):
 # Fig 3: interference dumbbell
 # --------------------------------------------------------------------------- #
 def fig_interference(agg):
-    """Native -> interleaved-long accuracy, one row per condition.
+    """CoSQL-Long execution accuracy, one row per condition.
 
-    A dumbbell, not a slopegraph: with ten conditions the slopegraph is ten
-    crossing lines and a label-collision problem, while the quantity the reader
-    needs -- how much accuracy each condition gives up -- is a length here, and
-    every condition gets its own labelled row.
+    Was a native -> long dumbbell. CoSQL native is no longer reported, so the
+    native endpoint would be a stale number from a superseded run; the figure
+    now shows the reported quantity on its own rather than pairing a current
+    value against an obsolete one.
     """
     c = agg["cosql"]
     rows = sorted(ORDER, key=lambda k: c[k]["long_acc"])  # best at the top
@@ -91,28 +91,22 @@ def fig_interference(agg):
     ax.set_axisbelow(True)
     ax.xaxis.grid(True, zorder=0)
 
+    x0 = 0.374
     for i, k in enumerate(rows):
-        nat, lng = c[k]["native_acc_matched_db"], c[k]["long_acc"]
+        lng = c[k]["long_acc"]
         is_s = k == "syringe"
         col = BLUE if is_s else GRAY
         if is_s:
             ax.axhspan(i - 0.46, i + 0.46, color="#eaf2fd", zorder=0)
-        # the connector is the drop; 2px surface ring keeps the dots off it
-        ax.plot([lng, nat], [i, i], color=col, lw=3.2 if is_s else 2.0,
+        # stem + dot: the length IS the accuracy, which is what the row compares
+        ax.plot([x0, lng], [i, i], color=col, lw=3.2 if is_s else 2.0,
                 alpha=1.0 if is_s else 0.32, solid_capstyle="round", zorder=2)
-        ax.plot(nat, i, "o", ms=6.0 if is_s else 5.0, color=SURFACE,
-                mec=col, mew=1.6 if is_s else 1.2, zorder=4)   # hollow = native
         ax.plot(lng, i, "o", ms=8.0 if is_s else 6.4, color=col,
-                mec=SURFACE, mew=1.2, zorder=5)                # solid = long
-
-        ax.annotate(f"{lng:.3f}", (lng, i), xytext=(-7, 0),
-                    textcoords="offset points", ha="right", va="center",
+                mec=SURFACE, mew=1.2, zorder=5)
+        ax.annotate(f"{lng:.3f}", (lng, i), xytext=(7, 0),
+                    textcoords="offset points", ha="left", va="center",
                     fontsize=6.4 if is_s else 6.0,
                     color=INK if is_s else MUTED,
-                    fontweight="bold" if is_s else "normal", zorder=6)
-        ax.annotate(f"$-${abs(c[k]['interference_rel']):.1f}%", (0.622, i),
-                    ha="right", va="center", fontsize=6.4 if is_s else 6.0,
-                    color=BLUE if is_s else TEXT2,
                     fontweight="bold" if is_s else "normal", zorder=6)
 
     ax.set_yticks(y)
@@ -123,24 +117,12 @@ def fig_interference(agg):
             lbl.set_color(INK)
     ax.tick_params(axis="y", length=0)
     ax.set_ylim(-0.65, len(rows) - 0.35)
-    ax.set_xlim(0.374, 0.628)  # left headroom for the lowest value labels
+    ax.set_xlim(x0, 0.60)
     ax.set_xticks([0.40, 0.45, 0.50, 0.55])
     ax.set_xticklabels(["0.40", "0.45", "0.50", "0.55"])
-    ax.set_xlabel("CoSQL execution accuracy")
-
-    # header for the right-hand gutter, parked in the legend band above the axes
-    ax.annotate("$\\Delta$ vs. native", (1.0, 1.035), xycoords="axes fraction",
-                ha="right", va="bottom", fontsize=6.2, color=TEXT2, zorder=6)
-
-    handles = [
-        plt.Line2D([], [], ls="none", marker="o", ms=5.4, mfc=SURFACE,
-                   mec=GRAY, mew=1.3, label="native"),
-        plt.Line2D([], [], ls="none", marker="o", ms=6.4, color=GRAY,
-                   mec=SURFACE, mew=1.0, label="long (4-way interleaved)"),
-    ]
-    ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(-0.005, 1.0),
-              ncol=2, frameon=False, fontsize=6.2, handletextpad=0.35,
-              columnspacing=1.0, borderpad=0.0)
+    ax.set_xlabel("Execution accuracy on interleaved sessions")
+    ax.set_title("Answer Correctness under Topic Interleaving",
+                 fontsize=8, fontweight="bold", pad=6, color=INK)
     for sp in ("top", "right", "left"):
         ax.spines[sp].set_visible(False)
     _save(fig, "fig_cosql_interference")
@@ -174,7 +156,7 @@ def fig_win_ledger(agg):
     ax.set_yticks(range(len(opps)))
     ax.set_yticklabels([NICE[o] for o in opps], fontsize=6.6)
     ax.set_xticks([])
-    ax.set_xlabel("26 CoSQL-Long tasks (ordered by mean margin)", labelpad=4)
+    ax.set_xlabel("CoSQL-Long tasks, ordered by mean margin", labelpad=4)
 
     for i, o in enumerate(opps):
         s = paired[o]
@@ -192,7 +174,7 @@ def fig_win_ledger(agg):
     cb.ax.tick_params(labelsize=6)
     cb.outline.set_visible(False)
 
-    ax.set_title("Per-task margin on CoSQL-Long: Syringe minus each baseline",
+    ax.set_title("Per-Task Accuracy Margin: Syringe minus Each Baseline",
                  loc="left", pad=12, fontsize=8)
     for s in ax.spines.values():
         s.set_visible(False)
@@ -230,35 +212,37 @@ def fig_tau2_fidelity(agg):
     ax.plot(X["syringe"], Y["syringe"], "o", ms=9.5, color=BLUE, mec=SURFACE,
             mew=1.2, zorder=5)
 
-    # label every point; the cluster near x=0.43-0.46 is tight, so offsets are
-    # set per point (dx, dy, horizontal alignment) rather than by a blanket rule
-    place = {
-        "langmem":           (8, 0, "left"),
-        "llamaindex":        (-8, 0, "right"),
-        "resum":             (-8, 3, "right"),
-        "amem":              (0, 9, "center"),
-        "zep":               (-8, -2, "right"),
-        "mem0":              (-9, -3, "right"),
-        "full_history":      (8, -1, "left"),
-        "sliding_window_k3": (0, -12, "center"),
-        "recent_history":    (0, 9, "center"),
-        "syringe":           (11, -2, "left"),
-    }
-    for c in ORDER:
-        is_s = c == "syringe"
-        dx, dy, ha = place[c]
-        ax.annotate(NICE[c], (X[c], Y[c]), xytext=(dx, dy),
-                    textcoords="offset points", ha=ha, va="center",
-                    fontsize=6.5 if is_s else 6.0,
-                    color=INK if is_s else MUTED,
-                    fontweight="bold" if is_s else "normal", zorder=7,
-                    path_effects=_stroke(2.2))
+    # Label placement is solved, not hand-tuned: the cluster near x=0.43-0.46
+    # is tight, and hardcoded offsets silently detach from their dots whenever
+    # a value moves. LabelPlacer picks the first offset that clears every label
+    # already drawn, working in display space.
+    import sys as _sys
+    _sys.path.insert(0, HERE)
+    from _figstyle import LabelPlacer
 
-    ax.set_xlabel("environment assertions satisfied (graded)")
-    ax.set_ylabel("task reward (all-or-nothing)")
     ax.set_xlim(0.235, 0.575)
     ax.set_ylim(0.075, 0.285)
-    ax.set_title("$\\tau^2$-bench: graded fidelity does not convert to task reward",
+    fig.canvas.draw()
+
+    lp = LabelPlacer(ax, pad_x=5.0, pad_y=2.5)
+    lp.reserve_markers([X[c] for c in ORDER], [Y[c] for c in ORDER], radius=7.0)
+    # Crowded points first, so a dense cluster resolves before the roomy points
+    # consume the free space around it.
+    _px = np.array([lp._display(X[c], Y[c]) for c in ORDER])
+    _d = np.hypot(_px[:, None, 0] - _px[None, :, 0],
+                  _px[:, None, 1] - _px[None, :, 1])
+    _crowd = dict(zip(ORDER, (_d < 60).sum(axis=1)))
+
+    for c in sorted(ORDER, key=lambda k: (-_crowd[k], k != "syringe")):
+        is_s = c == "syringe"
+        lp.add(X[c], Y[c], NICE[c],
+               fontsize=6.5 if is_s else 6.0,
+               color=INK if is_s else MUTED,
+               weight="bold" if is_s else "normal")
+
+    ax.set_xlabel("Fraction of environment assertions satisfied")
+    ax.set_ylabel("Task success rate (pass@1)")
+    ax.set_title("Partial Progress Does Not Convert to Task Success",
                  loc="left", pad=6, fontsize=8)
     for sp in ("top", "right"):
         ax.spines[sp].set_visible(False)

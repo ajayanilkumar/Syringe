@@ -1,0 +1,234 @@
+{
+ "fig1": [
+  {
+   "condition": "amem",
+   "label": "A-Mem",
+   "score": 0.3893303977,
+   "tokens": 495.3979944665,
+   "ours": false,
+   "crowd": 3
+  },
+  {
+   "condition": "full_history",
+   "label": "Full history",
+   "score": 0.3899917174,
+   "tokens": 3010.2260692195,
+   "ours": false,
+   "crowd": 2
+  },
+  {
+   "condition": "langmem",
+   "label": "LangMem",
+   "score": 0.3271413803,
+   "tokens": 2181.7545387307,
+   "ours": false,
+   "crowd": 3
+  },
+  {
+   "condition": "llamaindex",
+   "label": "LlamaIndex",
+   "score": 0.3497301432,
+   "tokens": 1361.213167431,
+   "ours": false,
+   "crowd": 3
+  },
+  {
+   "condition": "mem0",
+   "label": "Mem0",
+   "score": 0.4138586703,
+   "tokens": 535.2013741525,
+   "ours": false,
+   "crowd": 1
+  },
+  {
+   "condition": "resum",
+   "label": "ReSum",
+   "score": 0.3725545856,
+   "tokens": 289.7428967005,
+   "ours": false,
+   "crowd": 2
+  },
+  {
+   "condition": "zep",
+   "label": "Zep",
+   "score": 0.3359555408,
+   "tokens": 594.1531690141,
+   "ours": false,
+   "crowd": 3
+  },
+  {
+   "condition": "syringe",
+   "label": "Syringe",
+   "score": 0.4534083083,
+   "tokens": 164.7428300538,
+   "ours": true,
+   "crowd": 1
+  }
+ ],
+ "fig2": [
+  {
+   "label": "Syringe",
+   "per1k": 3.4594594595,
+   "ours": true
+  },
+  {
+   "label": "A-Mem",
+   "per1k": 0.8789164711,
+   "ours": false
+  },
+  {
+   "label": "Sliding window",
+   "per1k": 0.2377856807,
+   "ours": false
+  },
+  {
+   "label": "Full history",
+   "per1k": 0.2344474643,
+   "ours": false
+  },
+  {
+   "label": "LlamaIndex",
+   "per1k": 0.0861548321,
+   "ours": false
+  },
+  {
+   "label": "Recent history",
+   "per1k": 0.0629777007,
+   "ours": false
+  },
+  {
+   "label": "LangMem",
+   "per1k": 0.0628149031,
+   "ours": false
+  },
+  {
+   "label": "Mem0",
+   "per1k": 0.0,
+   "ours": false
+  },
+  {
+   "label": "ReSum",
+   "per1k": 0.0,
+   "ours": false
+  },
+  {
+   "label": "Zep",
+   "per1k": 0.0,
+   "ours": false
+  }
+ ],
+ "fig3": [
+  {
+   "label": "Syringe",
+   "pct": 11.8238993711,
+   "ours": true
+  },
+  {
+   "label": "LlamaIndex",
+   "pct": 11.9811320755,
+   "ours": false
+  },
+  {
+   "label": "ReSum",
+   "pct": 12.0038722168,
+   "ours": false
+  },
+  {
+   "label": "Recent history",
+   "pct": 12.6034958602,
+   "ours": false
+  },
+  {
+   "label": "Full history",
+   "pct": 12.6447016919,
+   "ours": false
+  },
+  {
+   "label": "LangMem",
+   "pct": 13.9252336449,
+   "ours": false
+  },
+  {
+   "label": "Sliding window",
+   "pct": 14.1577060932,
+   "ours": false
+  },
+  {
+   "label": "A-Mem",
+   "pct": 15.1309408341,
+   "ours": false
+  },
+  {
+   "label": "Zep",
+   "pct": 15.7169117647,
+   "ours": false
+  },
+  {
+   "label": "Mem0",
+   "pct": 16.0563380282,
+   "ours": false
+  }
+ ],
+ "fig4_locomo_by_category": {
+  "Adversarial": {
+   "A-Mem": 0.2553191489,
+   "Full history": 0.1063829787,
+   "LangMem": 0.4893617021,
+   "LlamaIndex": 0.3617021277,
+   "Mem0": 0.3617021277,
+   "ReSum": 0.9787234043,
+   "Recent history": 0.4255319149,
+   "Sliding window": 0.0638297872,
+   "Syringe": 0.4680851064,
+   "Zep": 0.4042553191
+  },
+  "Multi-hop": {
+   "A-Mem": 0.3489252843,
+   "Full history": 0.4599470179,
+   "LangMem": 0.1610789639,
+   "LlamaIndex": 0.2662785009,
+   "Mem0": 0.3784125923,
+   "ReSum": 0.0175653595,
+   "Recent history": 0.1677350427,
+   "Sliding window": 0.4033845495,
+   "Syringe": 0.3440519694,
+   "Zep": 0.1849431818
+  },
+  "Open-domain": {
+   "A-Mem": 0.1137973138,
+   "Full history": 0.1539494693,
+   "LangMem": 0.1601953602,
+   "LlamaIndex": 0.1364468864,
+   "Mem0": 0.2029304029,
+   "ReSum": 0.0192307692,
+   "Recent history": 0.0918192918,
+   "Sliding window": 0.2758147835,
+   "Syringe": 0.2505494505,
+   "Zep": 0.0747252747
+  },
+  "Single-hop": {
+   "A-Mem": 0.4371933432,
+   "Full history": 0.6408168221,
+   "LangMem": 0.1304575898,
+   "LlamaIndex": 0.1557767256,
+   "Mem0": 0.5475320624,
+   "ReSum": 0.019047619,
+   "Recent history": 0.1696618095,
+   "Sliding window": 0.6516688109,
+   "Syringe": 0.5404435374,
+   "Zep": 0.282801745
+  },
+  "Temporal": {
+   "A-Mem": 0.3659373659,
+   "Full history": 0.4831617332,
+   "LangMem": 0.0968468468,
+   "LlamaIndex": 0.2467610468,
+   "Mem0": 0.4506981007,
+   "ReSum": 0.0405405405,
+   "Recent history": 0.082046332,
+   "Sliding window": 0.4773702274,
+   "Syringe": 0.5295795796,
+   "Zep": 0.2146718147
+  }
+ }
+}

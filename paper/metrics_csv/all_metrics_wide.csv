@@ -1,0 +1,39 @@
+condition,benchmark,primary_metric,primary_value,secondary_metric,secondary_value,context_tokens_per_turn,prompt_tokens_per_call,score_per_1k_context_tokens,gold_evidence_per_1k_context_tokens,retrieved_ids_per_query,gold_evidence_delivered,gold_evidence_recall,evidence_precision,turn_indexed,sql_literals_emitted,sql_literals_unsupported,sql_literals_unsupported_pct,n_units,unit,n_observations,measured_usd_total,completion_tokens_per_call
+syringe,CORAL,MRR,0.553805,recall@5,0.640646,,,,,10,1.370079,0.715013,,True,,,,381,retrieval draw,,,
+amem,CORAL,MRR,0.552022,recall@5,0.62881,,,,,10,1.356955,0.711403,,True,,,,381,retrieval draw,,,
+full_history,CORAL,MRR,0.447476,recall@5,0.483915,,,,,10,1.12336,0.58214,,True,,,,381,retrieval draw,,,
+langmem,CORAL,MRR,0.539921,recall@5,0.631008,,,,,10,1.370079,0.722354,,True,,,,381,retrieval draw,,,
+llamaindex,CORAL,MRR,0.555721,recall@5,0.637307,,,,,10,1.362205,0.715588,,True,,,,381,retrieval draw,,,
+mem0,CORAL,MRR,0.543671,recall@5,0.611827,,,,,10,1.364829,0.713599,,True,,,,381,retrieval draw,,,
+resum,CORAL,MRR,0.562834,recall@5,0.621689,,,,,10,1.343832,0.713171,,True,,,,381,retrieval draw,,,
+zep,CORAL,MRR,0.431012,recall@5,0.486959,,,,,10,1.036745,0.545472,,True,,,,381,retrieval draw,,,
+syringe,CoSQL-Long,execution accuracy,0.55217,callback recall@k,0.173077,155.176615,694.747608,3.558334,,,,,,,795,94,11.823899,26,dialogue,1223,,
+amem,CoSQL-Long,execution accuracy,0.43156,callback recall@k,0.0,258.967537,925.979474,1.666463,,,,,,,1031,156,15.130941,26,dialogue,1417,,
+full_history,CoSQL-Long,execution accuracy,0.468801,callback recall@k,1.0,683.408784,1683.954206,0.685975,,,,,,,1123,142,12.644702,26,dialogue,1480,,
+langmem,CoSQL-Long,execution accuracy,0.44754,callback recall@k,0.0,603.558927,1587.711016,0.741501,,,,,,,1070,149,13.925234,26,dialogue,1417,,
+llamaindex,CoSQL-Long,execution accuracy,0.429926,callback recall@k,0.0,622.665726,1602.98008,0.69046,,,,,,,1060,127,11.981132,26,dialogue,1418,,
+mem0,CoSQL-Long,execution accuracy,0.465306,callback recall@k,0.0,415.498226,1222.961484,1.119874,,,,,,,1065,171,16.056338,26,dialogue,1409,,
+recent_history,CoSQL-Long,execution accuracy,0.449195,callback recall@k,1.0,650.939394,1662.895598,0.690072,,,,,,,1087,137,12.603496,26,dialogue,1419,,
+resum,CoSQL-Long,execution accuracy,0.449839,callback recall@k,0.0,510.032417,1404.45679,0.881982,,,,,,,1033,124,12.003872,26,dialogue,1419,,
+sliding_window_k3,CoSQL-Long,execution accuracy,0.414335,callback recall@k,0.0,171.622297,754.896097,2.414228,,,,,,,1116,158,14.157706,26,dialogue,1480,,
+zep,CoSQL-Long,execution accuracy,0.424022,callback recall@k,0.0,399.806338,1025.630915,1.060567,,,,,,,1088,171,15.716912,26,dialogue,1136,,
+syringe,LoCoMo,token F1,0.470816,LLM judge accuracy,0.545226,174.309045,178.673367,2.701039,3.459459,2.658291,0.603015,0.533588,0.313656,True,,,,199,QA pair,398,,
+amem,LoCoMo,token F1,0.345669,LLM judge accuracy,0.472362,731.828452,750.934673,0.472337,0.878916,15,0.643216,0.564201,0.042881,True,,,,199,QA pair,1195,,
+full_history,LoCoMo,token F1,0.424391,LLM judge accuracy,0.502513,5337.043355,23070.98995,0.079518,0.234447,419,1.251256,1.0,0.002986,True,,,,199,QA pair,1407,,
+langmem,LoCoMo,token F1,0.215841,LLM judge accuracy,0.276382,3759.95015,4276.557789,0.057405,0.062815,68,0.236181,0.203231,0.003473,True,,,,199,QA pair,1665,,
+llamaindex,LoCoMo,token F1,0.237835,LLM judge accuracy,0.256281,2099.760608,3394.98995,0.113268,0.086155,50,0.180905,0.153061,0.003618,True,,,,199,QA pair,1249,,
+mem0,LoCoMo,token F1,0.435932,LLM judge accuracy,0.552764,654.904523,422.447236,0.665641,0.0,0,0,0.0,0.0,False,,,,199,QA pair,1194,,
+recent_history,LoCoMo,token F1,0.208408,LLM judge accuracy,0.281407,3989.60709,3973.98995,0.052238,0.062978,74,0.251256,0.215986,0.003395,True,,,,199,QA pair,1354,,
+resum,LoCoMo,token F1,0.249474,LLM judge accuracy,0.241206,69.453376,49.969849,3.591971,0.0,0,0,0.0,0.0,False,,,,199,QA pair,1244,,
+sliding_window_k3,LoCoMo,token F1,0.415947,LLM judge accuracy,0.552764,5262.117877,23070.98995,0.079046,0.237786,419,1.251256,1.0,0.002986,True,,,,199,QA pair,1281,,
+zep,LoCoMo,token F1,0.26949,LLM judge accuracy,0.336683,788.5,670.964824,0.341776,0.0,0,0,0.0,0.0,False,,,,199,QA pair,1440,,
+syringe,tau2,strict pass@1,0.236842,env assertions satisfied (graded),0.45933,,5622.401742,,,,,,,,,,,114,task,3099,6.655631,38.492417
+amem,tau2,strict pass@1,0.22807,env assertions satisfied (graded),0.430622,,5852.529941,,,,,,,,,,,114,task,2889,7.431924,39.359294
+full_history,tau2,strict pass@1,0.219298,env assertions satisfied (graded),0.464115,,5742.557109,,,,,,,,,,,114,task,2504,5.325783,38.980032
+langmem,tau2,strict pass@1,0.105263,env assertions satisfied (graded),0.2657,,5434.69093,,,,,,,,,,,114,task,2624,5.183988,37.490854
+llamaindex,tau2,strict pass@1,0.175439,env assertions satisfied (graded),0.406699,,5538.803834,,,,,,,,,,,114,task,2452,5.585036,39.926183
+mem0,tau2,strict pass@1,0.210526,env assertions satisfied (graded),0.449761,,5651.824802,,,,,,,,,,,114,task,2774,6.830573,38.868061
+recent_history,tau2,strict pass@1,0.254386,env assertions satisfied (graded),0.473171,,5533.276855,,,,,,,,,,,114,task,3612,7.665914,37.547619
+resum,tau2,strict pass@1,0.22807,env assertions satisfied (graded),0.435407,,5663.734168,,,,,,,,,,,114,task,2874,6.208962,38.367432
+sliding_window_k3,tau2,strict pass@1,0.192982,env assertions satisfied (graded),0.464115,,5712.607617,,,,,,,,,,,114,task,3387,7.336314,36.897254
+zep,tau2,strict pass@1,0.219298,env assertions satisfied (graded),0.430622,,5579.608187,,,,,,,,,,,114,task,2565,5.620843,39.609357

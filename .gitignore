@@ -272,3 +272,13 @@ runs/*/results/**/*.jsonl.ingest/
 runs/*/results/**/*.progress.json
 runs/*/results/spend/
 !runs/*/results/**/SUMMARY.json
+
+# Final paper result bundles. Same rule as the run dumps above: the raw
+# per-baseline transcripts are huge (tau2 ~125 MB, locomo ~48 MB; individual
+# files 12-18 MB) and are regenerable from the runners. The small paper-facing
+# artifacts in this tree -- README.md, RESULTS.json, score_all.py, and the
+# coral_g1/cosql_long scores -- ARE committed.
+paper_final_results/tau2/
+paper_final_results/locomo_n1/
+paper_final_results.zip
+runs/v3/syringe_home.zip

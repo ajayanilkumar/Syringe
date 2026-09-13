@@ -1,0 +1,7 @@
+metric,available_on,why_not_elsewhere
+context_tokens_per_turn,"CoSQL-Long, LoCoMo",tau2 renders memory into message history and its captured prompts are truncated at 20001 chars with no delimiter; CORAL agent_exchange payloads are 75-char retrieval stubs. Neither exposes a separable memory block.
+prompt_tokens_per_call,"CoSQL-Long, LoCoMo, tau2","CORAL is retrieval-only; there is no generation call. NOTE this is the WHOLE prompt, so tau2's value includes its ~15k-char policy preamble and is not comparable to context_tokens_per_turn."
+gold_evidence_* / evidence_precision,"LoCoMo, CORAL","Only these two ship gold evidence labels. CoSQL and tau2 are graded on the produced answer, not on which turns were retrieved."
+sql_literals_*,CoSQL-Long,Only CoSQL emits SQL. tau2 tool-call arguments could be parsed but its truncated context makes 'was this value in the context?' unanswerable.
+turn_indexed=False,LoCoMo,"mem0, zep and resum store extracted facts or a running summary and expose no turn ids, so their gold-evidence figures are 0 by construction, not by failing to retrieve."
+measured_usd_total,tau2,"Only the tau2 harness records per-simulation litellm cost. It covers the agent and user simulator, NOT the memory system's own write/read LLM calls."

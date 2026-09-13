@@ -147,9 +147,29 @@ def main():
         else:
             dialogues = load_dialogues(args.split, cosql=args.cosql_dir, limit=args.tasks)
     else:
+        # When selecting explicit ids, build the FULL set first: --tasks caps
+        # how many sessions are constructed, and the requested ids are spread
+        # across all of them, so capping first would hide most of them.
+        _max = None if args.task_ids_file else args.tasks
         dialogues = build_cosql_long(load_dialogues(args.split, cosql=args.cosql_dir),
                                      dialogues_per_session=8, callbacks_per_session=4,
-                                     max_sessions=args.tasks, seed=0)
+                                     max_sessions=_max, seed=0)
+        if args.task_ids_file:
+            # Long-mode sessions are SYNTHESISED, so they can only be filtered
+            # after construction -- and the build must stay untouched (same
+            # seed, same pool, same max_sessions) or the surviving sessions
+            # would be composed differently from the ones being reproduced.
+            import json as _json
+            _want = _json.load(open(args.task_ids_file))
+            _by = {d.dialogue_id: d for d in dialogues}
+            dialogues = [_by[i] for i in _want if i in _by]
+            _missing = [i for i in _want if i not in _by]
+            print(f"[task-ids-file] {len(dialogues)}/{len(_want)} requested sessions"
+                  + (f"; NOT FOUND: {_missing}" if _missing else ""), flush=True)
+            if _missing:
+                raise SystemExit(
+                    f"task-ids-file: {len(_missing)} session id(s) not in the built "
+                    f"set -- refusing to run a different set than requested.")
     avg_turns = sum(len(d.turns) for d in dialogues) / max(1, len(dialogues))
     print(f"CoSQL {args.mode}: {len(dialogues)} sessions, avg {avg_turns:.1f} turns | "
           f"model {args.model}\n")
