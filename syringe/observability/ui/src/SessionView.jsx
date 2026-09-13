@@ -2,6 +2,7 @@ import React from 'react'
 import { api } from './api'
 import { Eyebrow, Id, Pill, KV, Panel, Score, Pre, Empty } from './components'
 import { ClusterSnapshot } from './ClusterSnapshot'
+import { TopicsView } from './TopicsView'
 import { TraceView } from './TraceView'
 import { PromptsView, CallsForOp } from './PromptsView'
 
@@ -367,6 +368,7 @@ function BaselineSessionView({ bundle, sessionId, tab, setTab, onDeleted }) {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <TabBtn id="topics">topics</TabBtn>
           <TabBtn id="timeline">timeline</TabBtn>
           <TabBtn id="prompts">prompts</TabBtn>
           <TabBtn id="trace">trace</TabBtn>
@@ -375,6 +377,7 @@ function BaselineSessionView({ bundle, sessionId, tab, setTab, onDeleted }) {
         </div>
       </div>
 
+      {/* Baseline runs have no Syringe clusters, so no topics tab here. */}
       {tab === 'trace' ? (
         <div className="flex-1 overflow-y-auto p-4">
           <TraceView spans={bundle.spans} />
@@ -431,7 +434,7 @@ export function SessionView({ sessionId, onDeleted }) {
   const [sel, setSel] = React.useState(null)
   const [tab, setTab] = React.useState(() => {
     const h = window.location.hash.replace('#', '')
-    return ['trace', 'prompts'].includes(h) ? h : 'timeline'
+    return ['trace', 'prompts', 'topics'].includes(h) ? h : 'timeline'
   })
   const [filter, setFilter] = React.useState('all')  // all | turn | draw
 
@@ -482,6 +485,7 @@ export function SessionView({ sessionId, onDeleted }) {
           <div className="mt-0.5"><Id dim>{sessionId}</Id></div>
         </div>
         <div className="flex items-center gap-2">
+          <TabBtn id="topics">topics</TabBtn>
           <TabBtn id="timeline">timeline</TabBtn>
           <TabBtn id="prompts">prompts</TabBtn>
           <TabBtn id="trace">trace</TabBtn>
@@ -491,7 +495,9 @@ export function SessionView({ sessionId, onDeleted }) {
       </div>
       <MetaBar session={bundle.session} />
 
-      {tab === 'trace' ? (
+      {tab === 'topics' ? (
+        <TopicsView sessionId={sessionId} bundle={bundle} />
+      ) : tab === 'trace' ? (
         <div className="flex-1 overflow-y-auto p-4">
           <TraceView spans={bundle.spans} />
         </div>

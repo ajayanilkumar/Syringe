@@ -1,0 +1,190 @@
+import React from 'react'
+import { Eyebrow, Id, Empty, Pre, Panel } from './components'
+import { ClusterCanvas, TurnScrubber, clusterColor } from './ClusterCanvas'
+import { ClusterDrill } from './ClusterDrill'
+import { api } from './api'
+
+// ---------------------------------------------------------------------------
+// The demo's hero screen. Three things on one page:
+//
+//   left    the bubble canvas + turn scrubber -- topic structure forming
+//   right   the drill-down into whatever bubble is selected
+//   bottom  a retrieval picker: choose any draw and see which topics it routed
+//           to, which turns it pulled, and the exact context it handed the agent
+//
+// The point of putting retrieval next to the canvas is that it closes the loop:
+// the bubbles are not decoration, they are the index the retrieval actually
+// used, and selecting a draw lights up the ones it touched.
+// ---------------------------------------------------------------------------
+
+/** Picker + readout for one retrieval against the session. */
+function DrawInspector({ draws, selected, onSelect }) {
+  const d = draws.find((x) => x.seq === selected)
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2 flex-wrap">
+        <Eyebrow>Retrievals</Eyebrow>
+        <div className="flex items-center gap-1 flex-wrap">
+          {draws.map((x) => {
+            const reach = x.at_turn_count - Math.min(...(x.referenced_turn_ids?.length
+              ? x.referenced_turn_ids : [x.at_turn_count]))
+            const far = reach >= 10
+            return (
+              <button key={x.seq} onClick={() => onSelect(x.seq)}
+                title={`turn ${x.at_turn_count}: ${x.query}`}
+                className={`text-[10px] mono px-1.5 py-0.5 rounded border transition-colors
+                  ${x.seq === selected
+                    ? 'bg-accent/20 text-accent border-accent/50'
+                    : far
+                      ? 'border-accent/30 text-muted hover:text-ink'
+                      : 'border-line text-muted hover:text-ink'}`}>
+                {x.at_turn_count}{far ? '↩' : ''}
+              </button>
+            )
+          })}
+        </div>
+        <span className="text-[10px] text-muted ml-auto">↩ reaches back ≥10 turns</span>
+      </div>
+
+      {!d ? <Empty>Select a retrieval.</Empty> : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <div className="space-y-2">
+            <div>
+              <Eyebrow>Query as typed · turn {d.at_turn_count}</Eyebrow>
+              <p className="text-[13px] text-ink font-medium">“{d.query}”</p>
+            </div>
+            {d.resolved_query && (
+              <div>
+                <Eyebrow>Resolved by the router</Eyebrow>
+                <p className="text-[12px] text-ink leading-relaxed">{d.resolved_query}</p>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-3 text-[11px] mono text-muted tabular-nums pt-1">
+              <span>routed: {(d.routed_clusters || []).join(', ') || '—'}</span>
+              <span>turns: {(d.referenced_turn_ids || []).join(', ') || '—'}</span>
+              <span className="text-accent">{d.total_tokens} tokens</span>
+            </div>
+          </div>
+          <div>
+            <Eyebrow>Context handed to the agent</Eyebrow>
+            <div className="max-h-64 overflow-y-auto mt-1">
+              <Pre>{d.dose_text || '(empty dose — recency was sufficient)'}</Pre>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function TopicsView({ sessionId, bundle }) {
+  const totalTurns = bundle.session?.n_turns || bundle.turns.length
+  const [turnCount, setTurnCount] = React.useState(totalTurns)
+  const [selCluster, setSelCluster] = React.useState(null)
+  const [selDraw, setSelDraw] = React.useState(null)
+  const [snap, setSnap] = React.useState(null)
+  const [order, setOrder] = React.useState([])
+
+  const draws = React.useMemo(
+    () => (bundle.draws || []).slice().sort((a, b) => a.at_turn_count - b.at_turn_count),
+    [bundle.draws])
+
+  // Snapshot at the scrubbed point drives the drill panel; the final snapshot
+  // fixes colour slots so a topic keeps its hue while scrubbing.
+  React.useEffect(() => {
+    let live = true
+    api.snapshotAt(sessionId, turnCount)
+      .then((s) => { if (live) setSnap(s) }).catch(() => { if (live) setSnap(null) })
+    return () => { live = false }
+  }, [sessionId, turnCount])
+
+  React.useEffect(() => {
+    let live = true
+    setSelDraw(null); setTurnCount(totalTurns)
+    api.snapshotAt(sessionId, totalTurns)
+      .then((s) => {
+        if (!live) return
+        const cs = s?.clusters || []
+        setOrder(cs.map((c) => c.cluster_id))
+        // Open on the biggest topic rather than an empty pane.
+        const biggest = cs.slice().sort(
+          (a, b) => (b.turn_ids || []).length - (a.turn_ids || []).length)[0]
+        setSelCluster(biggest?.cluster_id ?? null)
+      })
+      .catch(() => { if (live) setOrder([]) })
+    return () => { live = false }
+  }, [sessionId, totalTurns])
+
+  // Open on the retrieval that reaches furthest back -- the one that shows why
+  // a topic index exists at all.
+  React.useEffect(() => {
+    if (selDraw !== null || !draws.length) return
+    const reach = (d) => {
+      const ids = d.referenced_turn_ids || []
+      return ids.length ? d.at_turn_count - Math.min(...ids) : -1
+    }
+    const best = draws.reduce((a, b) => (reach(b) > reach(a) ? b : a), draws[0])
+    if (reach(best) > 0) setSelDraw(best.seq)
+  }, [draws, selDraw])
+
+  const draw = draws.find((x) => x.seq === selDraw)
+  // A selected retrieval highlights the turns it pulled, in both the canvas
+  // (dashed halo on the routed topics) and the drill list.
+  const highlight = draw?.referenced_turn_ids || []
+
+  const clusters = snap?.clusters || []
+  const cluster = clusters.find((c) => c.cluster_id === selCluster)
+  const slot = Math.max(0, order.indexOf(selCluster))
+
+  // Selecting a retrieval also jumps the scrubber to that moment, so the canvas
+  // shows the topic structure as it stood when that retrieval ran.
+  const pickDraw = (seq) => {
+    setSelDraw(seq)
+    const d = draws.find((x) => x.seq === seq)
+    if (d) setTurnCount(d.at_turn_count)
+  }
+
+  return (
+    <div className="flex-1 overflow-y-auto">
+      <div className="flex flex-col xl:flex-row min-h-0">
+        <div className="xl:w-[46%] border-b xl:border-b-0 xl:border-r border-line shrink-0">
+          <ClusterCanvas
+            sessionId={sessionId} turnCount={turnCount} totalTurns={totalTurns}
+            selected={selCluster} onSelect={setSelCluster}
+            highlight={draw ? highlight : []} />
+          <TurnScrubber turnCount={turnCount} totalTurns={totalTurns} onChange={setTurnCount} />
+          <div className="px-3 pb-3">
+            <div className="flex flex-wrap gap-1.5">
+              {clusters.map((c) => {
+                const i = Math.max(0, order.indexOf(c.cluster_id))
+                return (
+                  <button key={c.cluster_id} onClick={() => setSelCluster(c.cluster_id)}
+                    className={`flex items-center gap-1.5 text-[10px] px-1.5 py-0.5 rounded border
+                      transition-colors ${c.cluster_id === selCluster
+                        ? 'border-accent/60 text-ink' : 'border-line text-muted hover:text-ink'}`}>
+                    <span className="w-2 h-2 rounded-full shrink-0"
+                      style={{ background: clusterColor(i, { l: 55 }) }} />
+                    <span className="truncate max-w-[120px]">{c.label || 'topic'}</span>
+                    <span className="mono tabular-nums opacity-70">
+                      {(c.turn_ids || []).length}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex-1 min-w-0 border-b xl:border-b-0 border-line">
+          <ClusterDrill cluster={cluster} slot={slot} turns={bundle.turns}
+            artifacts={bundle.artifacts} highlight={highlight} />
+        </div>
+      </div>
+
+      <div className="border-t border-line p-3">
+        <DrawInspector draws={draws} selected={selDraw} onSelect={pickDraw} />
+      </div>
+    </div>
+  )
+}
