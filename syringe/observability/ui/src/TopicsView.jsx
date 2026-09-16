@@ -19,50 +19,35 @@ import { api } from './api'
 // ---------------------------------------------------------------------------
 
 /**
- * The retrieval picker. Choosing one is what drives the graph: it scrubs to that
- * moment and marks the nodes that retrieval touched. The readout of query,
- * resolved form and assembled dose deliberately lives in the inject & draw tab
- * instead -- showing it twice makes a viewer wonder which one is authoritative.
+ * The retrieval strip: one row of chips, nothing else.
+ *
+ * Picking a retrieval is the only job here -- it scrubs the graph to that moment
+ * and marks the nodes it touched. An earlier version also repeated the query,
+ * the token count and an "open" button, which duplicated both the node detail
+ * above it and the inject & draw tab. One control, one job.
  */
-function DrawPicker({ draws, selected, onSelect, onOpen }) {
-  const d = draws.find((x) => x.seq === selected)
+function DrawStrip({ draws, selected, onSelect }) {
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-center gap-2 flex-wrap">
-        <Eyebrow>Retrievals</Eyebrow>
-        <div className="flex items-center gap-1 flex-wrap">
-          {draws.map((x) => {
-            const ids = x.referenced_turn_ids || []
-            const far = ids.length && x.at_turn_count - Math.min(...ids) >= 10
-            return (
-              <button key={x.seq} onClick={() => onSelect(x.seq)}
-                title={`turn ${x.at_turn_count}: ${x.query}`}
-                className={`text-[10px] mono px-1.5 py-0.5 rounded border transition-colors
-                  ${x.seq === selected
-                    ? 'bg-accent/20 text-accent border-accent/50'
-                    : far ? 'border-accent/30 text-muted hover:text-ink'
-                          : 'border-line text-muted hover:text-ink'}`}>
-                {x.at_turn_count}{far ? '\u21a9' : ''}
-              </button>
-            )
-          })}
-        </div>
-        <span className="text-[10px] text-muted ml-auto">↩ reaches back ≥10 turns</span>
+    <div className="flex items-center gap-2 flex-wrap px-3 py-2">
+      <Eyebrow>Retrievals</Eyebrow>
+      <div className="flex items-center gap-1 flex-wrap">
+        {draws.map((x) => {
+          const ids = x.referenced_turn_ids || []
+          const far = ids.length && x.at_turn_count - Math.min(...ids) >= 10
+          return (
+            <button key={x.seq} onClick={() => onSelect(x.seq === selected ? null : x.seq)}
+              title={`turn ${x.at_turn_count}: ${x.query}`}
+              className={`text-[10px] mono px-1.5 py-0.5 rounded border transition-colors
+                ${x.seq === selected
+                  ? 'bg-accent/20 text-accent border-accent/50'
+                  : far ? 'border-accent/30 text-muted hover:text-ink'
+                        : 'border-line text-muted hover:text-ink'}`}>
+              {x.at_turn_count}{far ? '\u21a9' : ''}
+            </button>
+          )
+        })}
       </div>
-
-      {d && (
-        <button onClick={() => onOpen?.(d.seq)}
-          className="w-full text-left flex items-baseline gap-2 px-2 py-1.5 rounded
-            border border-line hover:border-accent/50 transition-colors group">
-          <span className="text-[12px] text-ink truncate">“{d.query}”</span>
-          <span className="text-[10px] mono text-muted tabular-nums shrink-0 ml-auto">
-            {(d.referenced_turn_ids || []).length} turns · {d.total_tokens} tokens
-          </span>
-          <span className="text-[10px] mono text-muted group-hover:text-accent shrink-0">
-            open →
-          </span>
-        </button>
-      )}
+      <span className="text-[10px] text-muted ml-auto">↩ reaches back ≥10 turns</span>
     </div>
   )
 }
@@ -131,7 +116,7 @@ export function TopicsView({ sessionId, bundle, onJump }) {
   // shows the topic structure as it stood when that retrieval ran.
   const pickDraw = (seq) => {
     setSelDraw(seq)
-    const d = draws.find((x) => x.seq === seq)
+    const d = seq == null ? null : draws.find((x) => x.seq === seq)
     if (d) setTurnCount(d.at_turn_count)
   }
 
@@ -179,9 +164,8 @@ export function TopicsView({ sessionId, bundle, onJump }) {
           )}
         </div>
 
-        <div className="border-t border-line p-3">
-          <DrawPicker draws={draws} selected={selDraw} onSelect={pickDraw}
-            onOpen={(seq) => onJump?.('draw', seq)} />
+        <div className="border-t border-line">
+          <DrawStrip draws={draws} selected={selDraw} onSelect={pickDraw} />
         </div>
       </div>
 

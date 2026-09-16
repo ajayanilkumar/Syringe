@@ -57,10 +57,17 @@ SCRIPT = [
      {"endpoint": "/bookings", "range": "2026-03-09..2026-03-13", "kind": "seminar"},
      {"bookings": [{"room": "Auditorium B", "day": "Tue", "slot": "14:00-16:00"},
                    {"room": "Hall 2", "day": "Thu", "slot": "10:00-12:00"}]}),
-    ("How big is Auditorium B?", "sql_executor",
-     {"sql": "SELECT name, capacity, building FROM rooms WHERE name = 'Auditorium B'"},
-     {"columns": ["name", "capacity", "building"],
-      "rows": [["Auditorium B", 220, "Science West"]]}),
+    # Two tools in one turn: the agent looks the room up AND checks its calendar.
+    ("How big is Auditorium B, and is it free on Friday?", [
+        ("sql_executor",
+         {"sql": "SELECT name, capacity, building FROM rooms WHERE name = 'Auditorium B'"},
+         {"columns": ["name", "capacity", "building"],
+          "rows": [["Auditorium B", 220, "Science West"]]}),
+        ("calendar_api",
+         {"endpoint": "/availability", "room": "Auditorium B", "day": "Fri"},
+         {"room": "Auditorium B", "day": "Fri",
+          "free": [["09:00", "12:00"], ["15:00", "18:00"]]}),
+    ]),
 
     # --- thread C: enrollment ---------------------------------------------
     ("How many students are enrolled in PHYS-201?", "sql_executor",
@@ -90,11 +97,23 @@ SCRIPT = [
              "GROUP BY department"},
      {"columns": ["department", "avg_load"],
       "rows": [["Physics", 3.4], ["Mathematics", 2.9], ["Chemistry", 3.1]]}),
-    ("Is Physics unusually high compared to peer institutions?", "web_fetch",
-     {"url": "https://example.edu/benchmarks/teaching-loads-2026"},
-     {"source": "National Teaching Load Survey 2026",
-      "text": "Median physics teaching load at doctoral institutions is 3.1 courses "
-              "per semester; the 75th percentile is 3.6."}),
+    # Three tools: the local figure, the national benchmark, and the policy that
+    # defines how load is counted. One question, three sources.
+    ("Is Physics unusually high compared to peer institutions?", [
+        ("sql_executor",
+         {"sql": "SELECT AVG(course_count) FROM instructor_loads WHERE department = 'Physics'"},
+         {"columns": ["avg"], "rows": [[3.4]]}),
+        ("web_fetch",
+         {"url": "https://example.edu/benchmarks/teaching-loads-2026"},
+         {"source": "National Teaching Load Survey 2026",
+          "text": "Median physics teaching load at doctoral institutions is 3.1 "
+                  "courses per semester; the 75th percentile is 3.6."}),
+        ("doc_search",
+         {"query": "how teaching load is counted", "corpus": "campus-policies"},
+         {"document": "Academic Policy 1.9",
+          "excerpt": "Teaching load counts organised course sections; supervision "
+                     "and reading courses are excluded from the headline figure."}),
+    ]),
 
     # --- C again -----------------------------------------------------------
     ("How many of those PHYS-201 students are first years?", "sql_executor",
@@ -133,12 +152,19 @@ SCRIPT = [
      {"columns": ["avg"], "rows": [[2.2]]}),
 
     # --- C again -----------------------------------------------------------
-    ("Are there other courses over their cap?", "sql_executor",
-     {"sql": "SELECT c.course_code, COUNT(e.id) AS enrolled, c.enrollment_cap "
-             "FROM courses c JOIN enrollments e ON e.course_code = c.course_code "
-             "GROUP BY c.course_code HAVING enrolled > c.enrollment_cap"},
-     {"columns": ["course_code", "enrolled", "enrollment_cap"],
-      "rows": [["CHEM-110", 212, 180], ["MATH-140", 165, 150]]}),
+    ("Are there other courses over their cap, and do their rooms fit?", [
+        ("sql_executor",
+         {"sql": "SELECT c.course_code, COUNT(e.id) AS enrolled, c.enrollment_cap "
+                 "FROM courses c JOIN enrollments e ON e.course_code = c.course_code "
+                 "GROUP BY c.course_code HAVING enrolled > c.enrollment_cap"},
+         {"columns": ["course_code", "enrolled", "enrollment_cap"],
+          "rows": [["CHEM-110", 212, 180], ["MATH-140", 165, 150]]}),
+        ("sql_executor",
+         {"sql": "SELECT course_code, room, capacity FROM course_rooms "
+                 "WHERE course_code IN ('CHEM-110','MATH-140')"},
+         {"columns": ["course_code", "room", "capacity"],
+          "rows": [["CHEM-110", "Hall 2", 90], ["MATH-140", "Auditorium B", 220]]}),
+    ]),
     ("Who teaches CHEM-110?", "sql_executor",
      {"sql": "SELECT c.course_code, i.name FROM courses c "
              "JOIN instructors i ON i.id = c.instructor_id WHERE c.course_code = 'CHEM-110'"},
@@ -161,17 +187,32 @@ SCRIPT = [
               "the physical sciences."}),
 
     # --- THE CALLBACK: refers to Auditorium B, named at turn 3 -------------
-    ("Is that room free the week after?", "calendar_api",
-     {"endpoint": "/availability", "room": "Auditorium B",
-      "range": "2026-03-16..2026-03-20"},
-     {"room": "Auditorium B", "range": "2026-03-16..2026-03-20",
-      "free": [["Mon", "09:00-12:00"], ["Wed", "14:00-18:00"], ["Fri", "all day"]]}),
+    ("Is that room free the week after?", [
+        ("calendar_api",
+         {"endpoint": "/availability", "room": "Auditorium B",
+          "range": "2026-03-16..2026-03-20"},
+         {"room": "Auditorium B", "range": "2026-03-16..2026-03-20",
+          "free": [["Mon", "09:00-12:00"], ["Wed", "14:00-18:00"], ["Fri", "all day"]]}),
+        ("doc_search",
+         {"query": "advance notice for room reservations", "corpus": "campus-policies"},
+         {"document": "Campus Facilities Policy 4.1",
+          "excerpt": "Reservations may be made up to twelve weeks in advance; "
+                     "same-week bookings require Facilities Office confirmation."}),
+    ]),
     ("Great, book it for the seminar series then.", "calendar_api",
      {"endpoint": "/book", "room": "Auditorium B", "day": "2026-03-18",
       "slot": "14:00-16:00", "title": "Physics Seminar Series"},
      {"status": "confirmed", "booking_id": "BK-2026-0318-AUDB",
       "room": "Auditorium B", "slot": "Wed 2026-03-18 14:00-16:00"}),
 ]
+
+
+def normalise(entry):
+    """SCRIPT entries are either (query, tool, params, output) for a single call
+    or (query, [(tool, params, output), ...]) for a turn that fires several."""
+    if len(entry) == 2:
+        return list(entry[1])
+    return [(entry[1], entry[2], entry[3])]
 
 
 def main() -> int:
@@ -184,13 +225,18 @@ def main() -> int:
                     help="only run the first N turns (smoke test)")
     args = ap.parse_args()
 
-    tools_used = {}
-    for _, tool, _, _ in SCRIPT:
-        tools_used[tool] = tools_used.get(tool, 0) + 1
+    tools_used, multi = {}, 0
+    for entry in SCRIPT:
+        calls = normalise(entry)
+        if len(calls) > 1:
+            multi += 1
+        for tool, _, _ in calls:
+            tools_used[tool] = tools_used.get(tool, 0) + 1
 
-    print(f"\n{len(SCRIPT)} turns across {len(tools_used)} tools")
+    print(f"\n{len(SCRIPT)} turns across {len(tools_used)} tools "
+          f"({multi} turns fire more than one)")
     for t, n in sorted(tools_used.items(), key=lambda kv: -kv[1]):
-        print(f"   {t:16s} {n:2d} turns   -> {TOOLS[t]} glyph")
+        print(f"   {t:16s} {n:2d} calls   -> {TOOLS[t]} glyph")
     print(f"\ncallback: turn {len(SCRIPT)-1} refers to 'Auditorium B', named at turn 3 "
           f"({len(SCRIPT)-1-3} turns earlier)")
     est = len(SCRIPT) * 8.3
@@ -229,22 +275,25 @@ def main() -> int:
     )
 
     script = SCRIPT[:args.limit] if args.limit else SCRIPT
-    for i, (query, tool, params, output) in enumerate(script):
+    for i, entry in enumerate(script):
+        query, calls = entry[0], normalise(entry)
         # Draw BEFORE the turn, as a real agent would, so the capture holds a
         # retrieval for every turn and not only the writes.
         dose = sg.draw(user_query=query)
         tokens = getattr(dose, "total_tokens", 0) or 0
         # ToolCallRecord carries a SUMMARY; the full output goes through
         # tool_outputs, which is what the protocol turns into an artifact.
-        rec = ToolCallRecord(tool_name=tool, parameters=params,
-                             result_summary=str(output)[:200], success=True)
+        recs = [ToolCallRecord(tool_name=t, parameters=pr,
+                               result_summary=str(o)[:200], success=True)
+                for t, pr, o in calls]
         sg.inject(
             user_query=query,
-            tool_calls=[rec],
-            agent_response=f"[{tool}] {str(output)[:160]}",
-            tool_outputs=[output],
+            tool_calls=recs,
+            agent_response=" ".join(f"[{t}] {str(o)[:110]}" for t, _, o in calls),
+            tool_outputs=[o for _, _, o in calls],
         )
-        print(f"  turn {i:2d}  {tool:14s}  dose {tokens:4d} tok  {query[:46]}")
+        names = "+".join(t for t, _, _ in calls)
+        print(f"  turn {i:2d}  {names:26s} dose {tokens:4d} tok  {query[:40]}")
 
     sid = getattr(sg, "session_id", None) or getattr(
         getattr(sg, "_recorder", None), "session_id", "?")

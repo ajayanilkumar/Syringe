@@ -25,6 +25,35 @@ import { clusterColor } from './ClusterCanvas'
 const BAND = { one: 46, two: 150, three: 258 }   // y centres of the three tiers
 const H = 320
 
+// Tier-3 nodes carry a glyph per tool, so a session using four tools reads as
+// four tools in a single frame. Keyed on tool_name and not artifact_type: the
+// protocol types doc_search, calendar_api and web_fetch all as raw_text, so
+// artifact_type cannot distinguish them.
+const TOOL_LABEL = {
+  sql_executor: 'sql',
+  doc_search: 'doc',
+  calendar_api: 'calendar',
+  web_fetch: 'web',
+}
+
+const TOOL_GLYPH = {
+  sql_executor: 'M0,-3.2 a4,2.1 0 1,0 0.01,0 M-4,-3.2 v6.4 a4,2.1 0 0,0 8,0 v-6.4',
+  doc_search: 'M-2.8,-4 h4 l2.4,2.4 v5.6 h-6.4 z M1.2,-4 v2.4 h2.4',
+  calendar_api: 'M-3.6,-3 h7.2 v6.4 h-7.2 z M-3.6,-0.8 h7.2 M-1.6,-3 v-1.2 M1.6,-3 v-1.2',
+  web_fetch: 'M0,-4 a4,4 0 1,0 0.01,0 M-4,0 h8 M0,-4 a6,4 0 0,0 0,8 a6,4 0 0,0 0,-8',
+}
+
+function ToolGlyph({ tool, x, y, color }) {
+  const d = TOOL_GLYPH[tool]
+  if (!d) return null
+  return (
+    <g transform={`translate(${x} ${y})`} className="pointer-events-none">
+      <path d={d} fill="none" stroke={color} strokeWidth="0.9"
+        strokeLinecap="round" strokeLinejoin="round" opacity="0.95" />
+    </g>
+  )
+}
+
 /** Compact value preview for a stored tool output. */
 function artifactRows(art) {
   const raw = art?.raw_content
@@ -55,34 +84,20 @@ function NodeDetail({ node, tint, onJump, drawSeq }) {
 
   if (node.kind === 'turn') {
     const t = node.data
-    // The whole block is the target, not just the small buttons: after clicking
-    // a node in the diagram, the next click a viewer makes is somewhere in this
-    // panel, and it should take them to the operations that produced it.
-    const open = (kind, id) => (e) => { e.stopPropagation(); onJump?.(kind, id) }
+    // ONE affordance, not three. An earlier version had two buttons plus a
+    // whole-block click plus a hint line, all doing the same two things.
     return (
-      <div
-        onClick={onJump ? open('turn', t.turn_id) : undefined}
-        className={`space-y-1.5 rounded-lg -mx-1.5 px-1.5 py-1 transition-colors
-          ${onJump ? 'cursor-pointer hover:bg-accent/5' : ''}`}>
+      <div className="space-y-1.5">
         <div className="flex items-center gap-2">
           <span className="text-[9px] uppercase tracking-wider font-semibold"
             style={{ color: tint(0.95) }}>Tier 2 &middot; turn</span>
           <span className="mono text-[10px] text-muted">t{t.turn_id}</span>
           {onJump && (
-            <span className="ml-auto flex items-center gap-1">
-              <button onClick={open('turn', t.turn_id)}
-                className="text-[10px] mono px-1.5 py-0.5 rounded border border-line
-                  text-muted hover:text-accent hover:border-accent/50 transition-colors">
-                inject &rarr;
-              </button>
-              {drawSeq != null && (
-                <button onClick={open('draw', drawSeq)}
-                  className="text-[10px] mono px-1.5 py-0.5 rounded border border-line
-                    text-muted hover:text-accent hover:border-accent/50 transition-colors">
-                  draw &rarr;
-                </button>
-              )}
-            </span>
+            <button onClick={() => onJump('turn', t.turn_id)}
+              className="ml-auto text-[10px] mono px-2 py-0.5 rounded border border-line
+                text-muted hover:text-accent hover:border-accent/50 transition-colors">
+              open inject &amp; draw &rarr;
+            </button>
           )}
         </div>
         {t.user_query && (
@@ -90,11 +105,6 @@ function NodeDetail({ node, tint, onJump, drawSeq }) {
         )}
         {t.turn_summary && (
           <p className="text-[11px] text-muted leading-relaxed">{t.turn_summary}</p>
-        )}
-        {onJump && (
-          <p className="text-[10px] text-muted/70 italic">
-            Click to see the inject and draw for this turn.
-          </p>
         )}
       </div>
     )
@@ -105,16 +115,21 @@ function NodeDetail({ node, tint, onJump, drawSeq }) {
   const rows = artifactRows(a)
   const total = a.row_count ?? rows.length
   return (
-    <div
-      onClick={onJump ? (e) => { e.stopPropagation(); onJump('turn', a.turn_id) } : undefined}
-      className={`space-y-1.5 rounded-lg -mx-1.5 px-1.5 py-1 transition-colors
-        ${onJump ? 'cursor-pointer hover:bg-accent/5' : ''}`}>
-      <div className="flex items-center justify-between gap-2">
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-2">
         <span className="text-[9px] uppercase tracking-wider font-semibold"
           style={{ color: tint(0.95) }}>Tier 3 · artifact · stored verbatim</span>
         <span className="mono text-[10px] text-muted tabular-nums">
-          from t{a.turn_id} · {total} row{total === 1 ? '' : 's'}
+          from t{a.turn_id} · {a.tool_name}
+          {total ? ` · ${total} row${total === 1 ? '' : 's'}` : ''}
         </span>
+        {onJump && (
+          <button onClick={() => onJump('turn', a.turn_id)}
+            className="ml-auto text-[10px] mono px-2 py-0.5 rounded border border-line
+              text-muted hover:text-accent hover:border-accent/50 transition-colors">
+            open inject &amp; draw &rarr;
+          </button>
+        )}
       </div>
       {a.raw_content?.sql && (
         <div className="mono text-[11px] leading-snug text-ink bg-ground/70 rounded p-2
@@ -185,7 +200,7 @@ export function TierSandwich({ cluster, slot, turns, artifacts, highlight = [],
   const artX = (a, i) => spread(i, myArts.length, 56)
 
   const isSel = (kind, id) => sel?.kind === kind && sel?.id === id
-  const nRows = myArts.reduce((n, a) => n + (a.row_count || 0), 0)
+  const nTools = new Set(myArts.map((a) => a.tool_name).filter(Boolean)).size
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -204,7 +219,7 @@ export function TierSandwich({ cluster, slot, turns, artifacts, highlight = [],
         </div>
         <div className="text-right shrink-0 text-[10px] mono text-muted tabular-nums leading-relaxed">
           <div>{myTurns.length} turns</div>
-          <div>{myArts.length} artifacts · {nRows} rows</div>
+          <div>{myArts.length} artifacts · {nTools} tool{nTools === 1 ? '' : 's'}</div>
         </div>
       </div>
 
@@ -309,14 +324,15 @@ export function TierSandwich({ cluster, slot, turns, artifacts, highlight = [],
                 onClick={() => setSel({ kind: 'artifact', id: a.artifact_id, data: a })}>
                 {lit && <circle cx={x} cy={y} r="15" fill="none"
                   stroke="rgb(var(--accent))" strokeWidth="1.2" strokeDasharray="2 2" />}
-                <rect x={x - 8} y={y - 8} width="16" height="16" rx="2"
+                <rect x={x - 9} y={y - 9} width="18" height="18" rx="2"
                   transform={`rotate(45 ${x} ${y})`}
-                  fill={tint(on ? 0.6 : 0.22)}
+                  fill={tint(on ? 0.6 : 0.18)}
                   stroke={on ? 'rgb(var(--ink))' : tint(0.9)} strokeWidth={on ? 2 : 1.2} />
+                <ToolGlyph tool={a.tool_name} x={x} y={y} color="rgb(var(--ink))" />
                 <text x={x} y={y + 25} textAnchor="middle"
-                  className="pointer-events-none select-none tabular-nums"
-                  style={{ fontSize: 8, fill: 'rgb(var(--muted))' }}>
-                  {a.row_count ?? 0}
+                  className="pointer-events-none select-none"
+                  style={{ fontSize: 7.5, fill: 'rgb(var(--muted))' }}>
+                  {TOOL_LABEL[a.tool_name] || a.artifact_type || 'output'}
                 </text>
               </g>
             )
