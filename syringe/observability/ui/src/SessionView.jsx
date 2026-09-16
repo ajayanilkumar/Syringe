@@ -441,6 +441,23 @@ export function SessionView({ sessionId, onDeleted }) {
   // Cross-tab jump: the graph tab hands us "show turn N's inject / draw", which
   // means switching tab AND selecting that event. Without this the two tabs are
   // separate tools; with it they are one view of the same operation.
+  // 1-4 switch tabs. Recording a demo with a mouse means a visible pointer
+  // hunting across the tab bar in every transition; a keypress is invisible.
+  React.useEffect(() => {
+    const TABS = ['topics', 'timeline', 'prompts', 'trace']
+    const onKey = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const el = document.activeElement
+      if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return
+      const i = ['1', '2', '3', '4'].indexOf(e.key)
+      if (i < 0) return
+      setTab(TABS[i])
+      window.location.hash = TABS[i] === 'topics' ? '' : TABS[i]
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   const jumpTo = React.useCallback((kind, id) => {
     setTab('timeline')
     window.location.hash = 'timeline'
