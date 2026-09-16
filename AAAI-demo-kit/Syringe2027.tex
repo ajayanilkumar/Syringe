@@ -216,25 +216,14 @@ justification, then the required artifacts reproduced verbatim. The narrator may
 select artifacts but never rewrite them, and the token budget charges artifacts
 first, so a value the agent must reuse exactly is never what gets trimmed.
 
-\begin{figure}[t]
-\centering
-\includegraphics[width=\columnwidth]{Figures/syringe_console_light.png}
-\caption{A topic opened in the console, drawn with the edges actually stored:
-the topic, the twelve turns filed under it in order, and the artifact each
-produced, labelled with the rows it returned. Selecting an artifact, here the
-94-row one, opens the stored bytes beneath, unaltered by any summarization
-stage.}
-\label{fig:console}
-\end{figure}
-
 \section{Conclusion}
 
 Memory determines what an agent sees, and when it chooses badly the failure
 surfaces somewhere else entirely. Because both operations record what they
 considered and not only what they produced, that choice can be examined after
-the fact. The console presents the record in four views: \emph{Topics}, shown in
-Figure~\ref{fig:console}, where each topic is a bubble that appears and grows as
-the session is replayed and opens into its three tiers; \emph{Timeline}, which
+the fact. The console presents the record in four views: \emph{Topics}, where each topic
+is a bubble that appears and grows as the session is replayed and opens into its
+three tiers; \emph{Timeline}, which
 for any retrieval gives the query as typed, its resolved form, the topics routed
 to, the ranked candidates with their scores, and the assembled dose;
 \emph{Prompts}, exposing every model call with its exact prompt and latency; and
