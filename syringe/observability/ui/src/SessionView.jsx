@@ -458,6 +458,15 @@ export function SessionView({ sessionId, onDeleted }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  // A jump from the graph can select an event far down a 73-item list; without
+  // scrolling it into view the jump looks like it did nothing.
+  const selRef = React.useRef(null)
+  React.useEffect(() => {
+    if (tab === 'timeline' && selRef.current) {
+      selRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }
+  }, [sel, tab])
+
   const jumpTo = React.useCallback((kind, id) => {
     setTab('timeline')
     window.location.hash = 'timeline'
@@ -553,7 +562,9 @@ export function SessionView({ sessionId, onDeleted }) {
             <div className="overflow-y-auto flex-1 p-2 space-y-1.5">
               {shown.length === 0 && <Empty>No {filter === 'all' ? '' : filter + ' '}events.</Empty>}
               {shown.map((ev) => (
-                <TimelineItem key={ev.key} ev={ev} active={ev.key === sel} onClick={() => setSel(ev.key)} />
+                <div key={ev.key} ref={ev.key === sel ? selRef : null}>
+                  <TimelineItem ev={ev} active={ev.key === sel} onClick={() => setSel(ev.key)} />
+                </div>
               ))}
             </div>
           </div>

@@ -55,25 +55,34 @@ function NodeDetail({ node, tint, onJump, drawSeq }) {
 
   if (node.kind === 'turn') {
     const t = node.data
+    // The whole block is the target, not just the small buttons: after clicking
+    // a node in the diagram, the next click a viewer makes is somewhere in this
+    // panel, and it should take them to the operations that produced it.
+    const open = (kind, id) => (e) => { e.stopPropagation(); onJump?.(kind, id) }
     return (
-      <div className="space-y-1.5">
+      <div
+        onClick={onJump ? open('turn', t.turn_id) : undefined}
+        className={`space-y-1.5 rounded-lg -mx-1.5 px-1.5 py-1 transition-colors
+          ${onJump ? 'cursor-pointer hover:bg-accent/5' : ''}`}>
         <div className="flex items-center gap-2">
           <span className="text-[9px] uppercase tracking-wider font-semibold"
-            style={{ color: tint(0.95) }}>Tier 2 · turn</span>
+            style={{ color: tint(0.95) }}>Tier 2 &middot; turn</span>
           <span className="mono text-[10px] text-muted">t{t.turn_id}</span>
           {onJump && (
-            <button onClick={() => onJump('turn', t.turn_id)}
-              className="ml-auto text-[10px] mono px-1.5 py-0.5 rounded border border-line
-                text-muted hover:text-accent hover:border-accent/50 transition-colors">
-              inject →
-            </button>
-          )}
-          {onJump && drawSeq != null && (
-            <button onClick={() => onJump('draw', drawSeq)}
-              className="text-[10px] mono px-1.5 py-0.5 rounded border border-line
-                text-muted hover:text-accent hover:border-accent/50 transition-colors">
-              draw →
-            </button>
+            <span className="ml-auto flex items-center gap-1">
+              <button onClick={open('turn', t.turn_id)}
+                className="text-[10px] mono px-1.5 py-0.5 rounded border border-line
+                  text-muted hover:text-accent hover:border-accent/50 transition-colors">
+                inject &rarr;
+              </button>
+              {drawSeq != null && (
+                <button onClick={open('draw', drawSeq)}
+                  className="text-[10px] mono px-1.5 py-0.5 rounded border border-line
+                    text-muted hover:text-accent hover:border-accent/50 transition-colors">
+                  draw &rarr;
+                </button>
+              )}
+            </span>
           )}
         </div>
         {t.user_query && (
@@ -81,6 +90,11 @@ function NodeDetail({ node, tint, onJump, drawSeq }) {
         )}
         {t.turn_summary && (
           <p className="text-[11px] text-muted leading-relaxed">{t.turn_summary}</p>
+        )}
+        {onJump && (
+          <p className="text-[10px] text-muted/70 italic">
+            Click to see the inject and draw for this turn.
+          </p>
         )}
       </div>
     )
@@ -91,7 +105,10 @@ function NodeDetail({ node, tint, onJump, drawSeq }) {
   const rows = artifactRows(a)
   const total = a.row_count ?? rows.length
   return (
-    <div className="space-y-1.5">
+    <div
+      onClick={onJump ? (e) => { e.stopPropagation(); onJump('turn', a.turn_id) } : undefined}
+      className={`space-y-1.5 rounded-lg -mx-1.5 px-1.5 py-1 transition-colors
+        ${onJump ? 'cursor-pointer hover:bg-accent/5' : ''}`}>
       <div className="flex items-center justify-between gap-2">
         <span className="text-[9px] uppercase tracking-wider font-semibold"
           style={{ color: tint(0.95) }}>Tier 3 · artifact · stored verbatim</span>

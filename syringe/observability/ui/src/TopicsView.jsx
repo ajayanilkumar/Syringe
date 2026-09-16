@@ -1,5 +1,5 @@
 import React from 'react'
-import { Eyebrow, Id, Empty, Pre, Panel } from './components'
+import { Eyebrow, Empty } from './components'
 import { ClusterCanvas, TurnScrubber, clusterColor } from './ClusterCanvas'
 import { TierSandwich } from './TierSandwich'
 import { api } from './api'
@@ -17,62 +17,50 @@ import { api } from './api'
 // used, and selecting a draw lights up the ones it touched.
 // ---------------------------------------------------------------------------
 
-/** Picker + readout for one retrieval against the session. */
-function DrawInspector({ draws, selected, onSelect }) {
+/**
+ * The retrieval picker. Choosing one is what drives the graph: it scrubs to that
+ * moment and marks the nodes that retrieval touched. The readout of query,
+ * resolved form and assembled dose deliberately lives in the inject & draw tab
+ * instead -- showing it twice makes a viewer wonder which one is authoritative.
+ */
+function DrawPicker({ draws, selected, onSelect, onOpen }) {
   const d = draws.find((x) => x.seq === selected)
-
   return (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
       <div className="flex items-center gap-2 flex-wrap">
         <Eyebrow>Retrievals</Eyebrow>
         <div className="flex items-center gap-1 flex-wrap">
           {draws.map((x) => {
-            const reach = x.at_turn_count - Math.min(...(x.referenced_turn_ids?.length
-              ? x.referenced_turn_ids : [x.at_turn_count]))
-            const far = reach >= 10
+            const ids = x.referenced_turn_ids || []
+            const far = ids.length && x.at_turn_count - Math.min(...ids) >= 10
             return (
               <button key={x.seq} onClick={() => onSelect(x.seq)}
                 title={`turn ${x.at_turn_count}: ${x.query}`}
                 className={`text-[10px] mono px-1.5 py-0.5 rounded border transition-colors
                   ${x.seq === selected
                     ? 'bg-accent/20 text-accent border-accent/50'
-                    : far
-                      ? 'border-accent/30 text-muted hover:text-ink'
-                      : 'border-line text-muted hover:text-ink'}`}>
-                {x.at_turn_count}{far ? '↩' : ''}
+                    : far ? 'border-accent/30 text-muted hover:text-ink'
+                          : 'border-line text-muted hover:text-ink'}`}>
+                {x.at_turn_count}{far ? '\u21a9' : ''}
               </button>
             )
           })}
         </div>
-        <span className="text-[10px] text-muted ml-auto">↩ reaches back ≥10 turns</span>
+        <span className="text-[10px] text-muted ml-auto">\u21a9 reaches back \u226510 turns</span>
       </div>
 
-      {!d ? <Empty>Select a retrieval.</Empty> : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          <div className="space-y-2">
-            <div>
-              <Eyebrow>Query as typed · turn {d.at_turn_count}</Eyebrow>
-              <p className="text-[13px] text-ink font-medium">“{d.query}”</p>
-            </div>
-            {d.resolved_query && (
-              <div>
-                <Eyebrow>Resolved by the router</Eyebrow>
-                <p className="text-[12px] text-ink leading-relaxed">{d.resolved_query}</p>
-              </div>
-            )}
-            <div className="flex flex-wrap gap-3 text-[11px] mono text-muted tabular-nums pt-1">
-              <span>routed: {(d.routed_clusters || []).join(', ') || '—'}</span>
-              <span>turns: {(d.referenced_turn_ids || []).join(', ') || '—'}</span>
-              <span className="text-accent">{d.total_tokens} tokens</span>
-            </div>
-          </div>
-          <div>
-            <Eyebrow>Context handed to the agent</Eyebrow>
-            <div className="max-h-64 overflow-y-auto mt-1">
-              <Pre>{d.dose_text || '(empty dose — recency was sufficient)'}</Pre>
-            </div>
-          </div>
-        </div>
+      {d && (
+        <button onClick={() => onOpen?.(d.seq)}
+          className="w-full text-left flex items-baseline gap-2 px-2 py-1.5 rounded
+            border border-line hover:border-accent/50 transition-colors group">
+          <span className="text-[12px] text-ink truncate">\u201c{d.query}\u201d</span>
+          <span className="text-[10px] mono text-muted tabular-nums shrink-0 ml-auto">
+            {(d.referenced_turn_ids || []).length} turns \u00b7 {d.total_tokens} tokens
+          </span>
+          <span className="text-[10px] mono text-muted group-hover:text-accent shrink-0">
+            open \u2192
+          </span>
+        </button>
       )}
     </div>
   )
@@ -184,7 +172,8 @@ export function TopicsView({ sessionId, bundle, onJump }) {
       </div>
 
       <div className="border-t border-line p-3">
-        <DrawInspector draws={draws} selected={selDraw} onSelect={pickDraw} />
+        <DrawPicker draws={draws} selected={selDraw} onSelect={pickDraw}
+          onOpen={(seq) => onJump?.('draw', seq)} />
       </div>
     </div>
   )
