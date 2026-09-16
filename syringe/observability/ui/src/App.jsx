@@ -47,6 +47,15 @@ export default function App() {
   const [sessions, setSessions] = React.useState(null)
   const [selected, setSelected] = React.useState(null)
   const [err, setErr] = React.useState(null)
+  // The rail is four near-identical rows once a session is chosen; collapsing it
+  // gives the graph the full width, which matters on a projector and on video.
+  // Remembered, so a recording session does not start by collapsing it again.
+  const [railOpen, setRailOpen] = React.useState(() => {
+    try { return localStorage.getItem('syringe-rail') !== 'closed' } catch { return true }
+  })
+  React.useEffect(() => {
+    try { localStorage.setItem('syringe-rail', railOpen ? 'open' : 'closed') } catch {}
+  }, [railOpen])
 
   const load = React.useCallback(() => {
     api.sessions().then((s) => {
@@ -56,6 +65,16 @@ export default function App() {
   }, [])
 
   React.useEffect(() => { load() }, [load])
+
+  React.useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault(); setRailOpen((o) => !o)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   return (
     <div className="h-full flex flex-col">
@@ -67,6 +86,11 @@ export default function App() {
           <Eyebrow className="mt-0.5">Observability</Eyebrow>
         </div>
         <div className="flex items-center gap-3">
+          <button onClick={() => setRailOpen((o) => !o)}
+            title={railOpen ? 'Hide sessions (\u2318B)' : 'Show sessions (\u2318B)'}
+            className="text-xs mono text-muted hover:text-ink border border-line rounded px-2 py-1">
+            {railOpen ? '\u25e8 hide' : '\u25e7 sessions'}
+          </button>
           <button onClick={load}
             className="text-xs mono text-muted hover:text-ink border border-line rounded px-2 py-1">
             ↻ refresh
@@ -77,7 +101,9 @@ export default function App() {
 
       <div className="flex-1 flex min-h-0">
         {/* sessions rail */}
-        <aside className="w-72 border-r border-line bg-surface flex flex-col shrink-0">
+        <aside className={`border-r border-line bg-surface flex flex-col shrink-0
+          overflow-hidden transition-[width] duration-200
+          ${railOpen ? 'w-72' : 'w-0 border-r-0'}`}>
           <div className="px-3 py-2 border-b border-line flex items-center justify-between">
             <Eyebrow>Sessions</Eyebrow>
             <span className="text-[10px] text-muted mono tabular-nums">
