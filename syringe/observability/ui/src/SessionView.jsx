@@ -1,7 +1,6 @@
 import React from 'react'
 import { api } from './api'
 import { Eyebrow, Id, Pill, KV, Panel, Score, Pre, Empty } from './components'
-import { ClusterSnapshot } from './ClusterSnapshot'
 import { TopicsView } from './TopicsView'
 import { TraceView } from './TraceView'
 import { PromptsView, CallsForOp } from './PromptsView'
@@ -495,11 +494,6 @@ export function SessionView({ sessionId, onDeleted }) {
   }
 
   const active = timeline.find((e) => e.key === sel)
-  // the point in the session this event corresponds to (for the cluster snapshot)
-  const atTurnCount = active
-    ? (active.kind === 'turn' ? active.data.turn_id + 1 : active.data.at_turn_count)
-    : bundle.session.n_turns
-
   const nTurns = timeline.filter((e) => e.kind === 'turn').length
   const nDraws = timeline.filter((e) => e.kind === 'draw').length
   const shown = filter === 'all' ? timeline : timeline.filter((e) => e.kind === filter)
@@ -577,11 +571,6 @@ export function SessionView({ sessionId, onDeleted }) {
                       llmCalls={bundle.llm_calls} />
                   : <DrawDetail draw={active.data} llmCalls={bundle.llm_calls} />)
               : <Empty>Select an event.</Empty>}
-          </div>
-
-          {/* cluster snapshot column — state AT this point in the session */}
-          <div className="w-80 border-l border-line shrink-0 overflow-y-auto bg-ground">
-            <ClusterSnapshot sessionId={sessionId} turnCount={atTurnCount} />
           </div>
         </div>
       )}
