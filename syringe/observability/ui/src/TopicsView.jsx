@@ -78,7 +78,7 @@ function DrawInspector({ draws, selected, onSelect }) {
   )
 }
 
-export function TopicsView({ sessionId, bundle }) {
+export function TopicsView({ sessionId, bundle, onJump }) {
   const totalTurns = bundle.session?.n_turns || bundle.turns.length
   const [turnCount, setTurnCount] = React.useState(totalTurns)
   const [selCluster, setSelCluster] = React.useState(null)
@@ -152,7 +152,8 @@ export function TopicsView({ sessionId, bundle }) {
             <TierSandwich
               cluster={cluster} slot={slot} turns={bundle.turns}
               artifacts={bundle.artifacts} highlight={highlight}
-              onBack={() => setSelCluster(null)} />
+              onBack={() => setSelCluster(null)}
+              onJump={onJump} drawSeq={selDraw} />
           </div>
         ) : (
           <div className="max-w-3xl mx-auto">

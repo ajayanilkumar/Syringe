@@ -32,7 +32,7 @@ function artifactRows(art) {
 }
 
 /** Detail for whichever node is selected, beneath the diagram. */
-function NodeDetail({ node, tint }) {
+function NodeDetail({ node, tint, onJump, drawSeq }) {
   if (!node) {
     return (
       <div className="text-[11px] text-muted text-center py-6">
@@ -61,6 +61,20 @@ function NodeDetail({ node, tint }) {
           <span className="text-[9px] uppercase tracking-wider font-semibold"
             style={{ color: tint(0.95) }}>Tier 2 · turn</span>
           <span className="mono text-[10px] text-muted">t{t.turn_id}</span>
+          {onJump && (
+            <button onClick={() => onJump('turn', t.turn_id)}
+              className="ml-auto text-[10px] mono px-1.5 py-0.5 rounded border border-line
+                text-muted hover:text-accent hover:border-accent/50 transition-colors">
+              inject →
+            </button>
+          )}
+          {onJump && drawSeq != null && (
+            <button onClick={() => onJump('draw', drawSeq)}
+              className="text-[10px] mono px-1.5 py-0.5 rounded border border-line
+                text-muted hover:text-accent hover:border-accent/50 transition-colors">
+              draw →
+            </button>
+          )}
         </div>
         {t.user_query && (
           <p className="text-[12px] text-ink leading-relaxed">{t.user_query}</p>
@@ -121,7 +135,8 @@ function NodeDetail({ node, tint }) {
  * @param highlight  turn ids a selected retrieval pulled in
  * @param onBack     return to the bubble canvas
  */
-export function TierSandwich({ cluster, slot, turns, artifacts, highlight = [], onBack }) {
+export function TierSandwich({ cluster, slot, turns, artifacts, highlight = [],
+                              onBack, onJump, drawSeq }) {
   const [sel, setSel] = React.useState(null)
 
   const tint = React.useCallback(
@@ -175,6 +190,18 @@ export function TierSandwich({ cluster, slot, turns, artifacts, highlight = [], 
           <div>{myArts.length} artifacts · {nRows} rows</div>
         </div>
       </div>
+
+      {/* Legend: the dashed rings are the only encoded mark on the canvas, and
+          without this line a viewer has no way to know what they mean. */}
+      {highlight.length > 0 && (
+        <div className="px-3 pb-1.5 flex items-center gap-1.5 text-[10px] text-muted">
+          <svg width="14" height="14" className="shrink-0">
+            <circle cx="7" cy="7" r="5.5" fill="none" stroke="rgb(var(--accent))"
+              strokeWidth="1.2" strokeDasharray="2 2" />
+          </svg>
+          <span>dashed = pulled in by the selected retrieval</span>
+        </div>
+      )}
 
       {/* the sandwich */}
       <div className="px-3">
@@ -282,7 +309,7 @@ export function TierSandwich({ cluster, slot, turns, artifacts, highlight = [], 
 
       {/* detail for the selected node */}
       <div className="flex-1 min-h-0 overflow-y-auto border-t border-line mx-3 mt-2 pt-2 pb-3">
-        <NodeDetail node={sel} tint={tint} />
+        <NodeDetail node={sel} tint={tint} onJump={onJump} drawSeq={drawSeq} />
       </div>
     </div>
   )

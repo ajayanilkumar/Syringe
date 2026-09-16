@@ -368,10 +368,10 @@ function BaselineSessionView({ bundle, sessionId, tab, setTab, onDeleted }) {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <TabBtn id="topics">topics</TabBtn>
-          <TabBtn id="timeline">timeline</TabBtn>
+          <TabBtn id="topics">graph</TabBtn>
+          <TabBtn id="timeline">inject &amp; draw</TabBtn>
           <TabBtn id="prompts">prompts</TabBtn>
-          <TabBtn id="trace">trace</TabBtn>
+          <TabBtn id="trace">spans</TabBtn>
           <button onClick={() => { if (confirm('Delete this run?')) api.del(sessionId).then(onDeleted) }}
             className="text-[10px] text-muted hover:text-crit mono ml-2">delete</button>
         </div>
@@ -438,6 +438,16 @@ export function SessionView({ sessionId, onDeleted }) {
   })
   const [filter, setFilter] = React.useState('all')  // all | turn | draw
 
+  // Cross-tab jump: the graph tab hands us "show turn N's inject / draw", which
+  // means switching tab AND selecting that event. Without this the two tabs are
+  // separate tools; with it they are one view of the same operation.
+  const jumpTo = React.useCallback((kind, id) => {
+    setTab('timeline')
+    window.location.hash = 'timeline'
+    setFilter('all')
+    setSel(kind === 'turn' ? `t${id}` : `d${id}`)   // buildTimeline's key scheme
+  }, [])
+
   React.useEffect(() => {
     setBundle(null); setSel(null)
     api.full(sessionId).then(setBundle).catch(() => setBundle({ error: true }))
@@ -485,10 +495,10 @@ export function SessionView({ sessionId, onDeleted }) {
           <div className="mt-0.5"><Id dim>{sessionId}</Id></div>
         </div>
         <div className="flex items-center gap-2">
-          <TabBtn id="topics">topics</TabBtn>
-          <TabBtn id="timeline">timeline</TabBtn>
+          <TabBtn id="topics">graph</TabBtn>
+          <TabBtn id="timeline">inject &amp; draw</TabBtn>
           <TabBtn id="prompts">prompts</TabBtn>
-          <TabBtn id="trace">trace</TabBtn>
+          <TabBtn id="trace">spans</TabBtn>
           <button onClick={() => { if (confirm('Delete this run?')) api.del(sessionId).then(onDeleted) }}
             className="text-[10px] text-muted hover:text-crit mono ml-2">delete</button>
         </div>
@@ -496,7 +506,7 @@ export function SessionView({ sessionId, onDeleted }) {
       <MetaBar session={bundle.session} />
 
       {tab === 'topics' ? (
-        <TopicsView sessionId={sessionId} bundle={bundle} />
+        <TopicsView sessionId={sessionId} bundle={bundle} onJump={jumpTo} />
       ) : tab === 'trace' ? (
         <div className="flex-1 overflow-y-auto p-4">
           <TraceView spans={bundle.spans} />
