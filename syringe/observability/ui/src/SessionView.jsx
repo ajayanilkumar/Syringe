@@ -2,6 +2,7 @@ import React from 'react'
 import { api } from './api'
 import { Eyebrow, Id, Pill, KV, Panel, Section, useSections, Score, Pre, Empty } from './components'
 import { TopicsView } from './TopicsView'
+import { useClusterSlots, TopicChip } from './ClusterCanvas'
 import { TraceView } from './TraceView'
 import { PromptsView, CallsForOp } from './PromptsView'
 
@@ -16,7 +17,21 @@ function buildTimeline(turns, draws) {
   return events.sort((a, b) => a.order - b.order)
 }
 
-function TimelineItem({ ev, active, onClick }) {
+// Everything about an event a reader might plausibly search for. A 39-turn
+// session is otherwise pure scrolling: the question is nearly always "which
+// turn mentioned that table / that customer / that error", and the answer can
+// sit in the summary or the dose rather than the query that was typed.
+function haystack(ev) {
+  const d = ev.data
+  const parts = ev.kind === 'turn'
+    ? [d.user_query, d.resolved_text, d.agent_response, d.turn_summary, d.cluster_id,
+       ...(d.entities || []), ...(d.keyphrases || []), ...(d.resources || []),
+       ...(d.tool_calls || []).map((t) => t.tool_name)]
+    : [d.query, d.resolved_query, d.reasoning, d.dose_text, ...(d.routed_clusters || [])]
+  return parts.filter(Boolean).join(' ').toLowerCase()
+}
+
+function TimelineItem({ ev, active, onClick, slot, label }) {
   const isTurn = ev.kind === 'turn'
   const d = ev.data
   return (
@@ -27,8 +42,10 @@ function TimelineItem({ ev, active, onClick }) {
         <span className={`eyebrow ${isTurn ? 'text-accent' : 'text-muted'}`}>
           {isTurn ? `Ingest · Turn ${d.turn_id}` : `Draw · #${d.seq}`}
         </span>
+        {/* Non-clickable: this row is itself a button, and the topic hue is
+            what does the work here — you recognise the topic without leaving. */}
         {isTurn && d.cluster_id &&
-          <Id dim>{d.cluster_id}</Id>}
+          <TopicChip clusterId={d.cluster_id} slot={slot} label={label} />}
         {!isTurn &&
           <span className="text-[10px] text-muted mono tabular-nums ml-auto">
             {d.total_tokens ?? 0} tok
@@ -116,7 +133,8 @@ function ArtifactData({ art }) {
   )
 }
 
-function TurnDetail({ turn, artifacts, llmCalls, sections, toggleSection }) {
+function TurnDetail({ turn, artifacts, llmCalls, sections, toggleSection,
+                      slotOf, labelOf, onJumpToGraph }) {
   const turnArtifacts = (artifacts || []).filter((a) => a.turn_id === turn.turn_id)
   const nMeta = (turn.entities?.length || 0) + (turn.keyphrases?.length || 0)
     + (turn.resources?.length || 0)
@@ -125,7 +143,10 @@ function TurnDetail({ turn, artifacts, llmCalls, sections, toggleSection }) {
       <Section id="turn.node" open={sections['turn.node']} onToggle={toggleSection}
         eyebrow="Tier 2 · TurnNode" title={`Turn ${turn.turn_id}`}
         summary={turn.token_count != null ? `${turn.token_count} tokens` : null}
-        right={turn.cluster_id && <Id>{turn.cluster_id}</Id>}>
+        right={turn.cluster_id && (
+          <TopicChip clusterId={turn.cluster_id} slot={slotOf?.get(turn.cluster_id)}
+            label={labelOf?.get(turn.cluster_id)} />
+        )}>
         <KV rows={[
           ['user_query', turn.user_query],
           ['resolved_text', turn.resolved_text],
@@ -133,6 +154,16 @@ function TurnDetail({ turn, artifacts, llmCalls, sections, toggleSection }) {
           ['event_date', turn.event_date],
           ['token_count', turn.token_count],
         ]} />
+        {/* The clickable copy lives in the body, not the header: the header is
+            itself a button and a nested one is invalid markup. */}
+        {turn.cluster_id && onJumpToGraph && (
+          <div className="mt-2 flex items-center gap-2">
+            <span className="eyebrow">topic</span>
+            <TopicChip clusterId={turn.cluster_id} slot={slotOf?.get(turn.cluster_id)}
+              label={labelOf?.get(turn.cluster_id)}
+              onClick={() => onJumpToGraph(turn.cluster_id, turn.turn_id)} />
+          </div>
+        )}
       </Section>
 
       <Section id="turn.summary" open={sections['turn.summary']} onToggle={toggleSection}
@@ -216,7 +247,9 @@ const TagRow = ({ label, tags }) => (!tags || !tags.length) ? null : (
 )
 
 // ---- detail: a DRAW (dose + route + cascade trace) ----
-function DrawDetail({ draw, llmCalls, sections, toggleSection }) {
+function DrawDetail({ draw, llmCalls, sections, toggleSection,
+                      slotOf, labelOf, onJumpToGraph }) {
+  const routed = draw.routed_clusters || []
   const topScore = draw.scored_turns?.length
     ? Math.max(...draw.scored_turns.map((st) => st.score ?? 0)) : null
   return (
@@ -229,7 +262,16 @@ function DrawDetail({ draw, llmCalls, sections, toggleSection }) {
           ['query', draw.query],
           ['resolved_query', draw.resolved_query],
           ['routed_via', draw.routed_via],
-          ['routed_clusters', (draw.routed_clusters || []).join(', ')],
+          ['routed_clusters', routed.length ? (
+            <div className="flex flex-wrap gap-1">
+              {routed.map((cid) => (
+                <TopicChip key={cid} clusterId={cid} slot={slotOf?.get(cid)}
+                  label={labelOf?.get(cid)}
+                  onClick={onJumpToGraph
+                    ? () => onJumpToGraph(cid, draw.at_turn_count) : undefined} />
+              ))}
+            </div>
+          ) : null],
           ['used_memory', String(!!draw.used_memory)],
           ['referenced_turns', (draw.referenced_turn_ids || []).join(', ')],
         ]} />
@@ -465,7 +507,13 @@ export function SessionView({ sessionId }) {
     return ['trace', 'prompts', 'topics'].includes(h) ? h : 'timeline'
   })
   const [filter, setFilter] = React.useState('all')  // all | turn | draw
+  const [query, setQuery] = React.useState('')
   const [sections, toggleSection] = useSections()
+  const [graphFocus, setGraphFocus] = React.useState(null)
+  // Same slot assignment the graph uses, so a topic's hue means the same thing
+  // in the timeline as it does in the canvas.
+  const { slotOf, labelOf } = useClusterSlots(
+    sessionId, bundle && !bundle.error ? (bundle.session?.n_turns || bundle.turns?.length) : 0)
 
   // Cross-tab jump: the graph tab hands us "show turn N's inject / draw", which
   // means switching tab AND selecting that event. Without this the two tabs are
@@ -495,6 +543,14 @@ export function SessionView({ sessionId }) {
       selRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' })
     }
   }, [sel, tab])
+
+  // The return leg of the trip the graph already offers. A nonce makes a second
+  // jump to the same topic still register as a new focus.
+  const jumpToGraph = React.useCallback((clusterId, turnCount) => {
+    setTab('topics')
+    window.location.hash = ''
+    setGraphFocus({ clusterId, turnCount, nonce: Date.now() })
+  }, [])
 
   const jumpTo = React.useCallback((kind, id) => {
     setTab('timeline')
@@ -526,7 +582,9 @@ export function SessionView({ sessionId }) {
   const active = timeline.find((e) => e.key === sel)
   const nTurns = timeline.filter((e) => e.kind === 'turn').length
   const nDraws = timeline.filter((e) => e.kind === 'draw').length
-  const shown = filter === 'all' ? timeline : timeline.filter((e) => e.kind === filter)
+  const q = query.trim().toLowerCase()
+  const shown = timeline.filter((e) =>
+    (filter === 'all' || e.kind === filter) && (!q || haystack(e).includes(q)))
 
   const TabBtn = ({ id, children }) => (
     <button onClick={() => { setTab(id); window.location.hash = id === 'timeline' ? '' : id }}
@@ -558,7 +616,7 @@ export function SessionView({ sessionId }) {
       <MetaBar session={bundle.session} />
 
       {tab === 'topics' ? (
-        <TopicsView sessionId={sessionId} bundle={bundle} onJump={jumpTo} />
+        <TopicsView sessionId={sessionId} bundle={bundle} onJump={jumpTo} focus={graphFocus} />
       ) : tab === 'trace' ? (
         <div className="flex-1 overflow-y-auto p-4">
           <TraceView spans={bundle.spans} />
@@ -585,11 +643,35 @@ export function SessionView({ sessionId }) {
                 ))}
               </div>
             </div>
+            {/* Searches summaries, entities and dose text, not just the typed
+                query — the turn you are hunting for often mentions the term
+                somewhere other than the question that started it. */}
+            <div className="px-3 pb-2 pt-0 border-b border-line relative">
+              <input value={query} onChange={(e) => setQuery(e.target.value)}
+                placeholder="search turns, summaries, dose…" aria-label="Search events"
+                onKeyDown={(e) => { if (e.key === 'Escape') setQuery('') }}
+                className="w-full text-[11px] mono bg-ground text-ink placeholder:text-muted/60
+                  border border-line rounded px-2 py-1 pr-6 focus:border-accent/60 outline-none
+                  transition-colors" />
+              {query && (
+                <button onClick={() => setQuery('')} aria-label="Clear search"
+                  className="absolute right-4 top-1 text-muted hover:text-ink text-[11px] px-1">
+                  ×
+                </button>
+              )}
+            </div>
             <div className="overflow-y-auto flex-1 p-2 space-y-1.5">
-              {shown.length === 0 && <Empty>No {filter === 'all' ? '' : filter + ' '}events.</Empty>}
+              {shown.length === 0 && (
+                <Empty>
+                  {q ? <>No event matches <span className="mono text-ink">{query}</span>.</>
+                     : <>No {filter === 'all' ? '' : filter + ' '}events.</>}
+                </Empty>
+              )}
               {shown.map((ev) => (
                 <div key={ev.key} ref={ev.key === sel ? selRef : null}>
-                  <TimelineItem ev={ev} active={ev.key === sel} onClick={() => setSel(ev.key)} />
+                  <TimelineItem ev={ev} active={ev.key === sel} onClick={() => setSel(ev.key)}
+                    slot={slotOf.get(ev.data.cluster_id)}
+                    label={labelOf.get(ev.data.cluster_id)} />
                 </div>
               ))}
             </div>
@@ -601,9 +683,11 @@ export function SessionView({ sessionId }) {
               ? (active.kind === 'turn'
                   ? <TurnDetail turn={active.data} artifacts={bundle.artifacts}
                       llmCalls={bundle.llm_calls}
-                      sections={sections} toggleSection={toggleSection} />
+                      sections={sections} toggleSection={toggleSection}
+                      slotOf={slotOf} labelOf={labelOf} onJumpToGraph={jumpToGraph} />
                   : <DrawDetail draw={active.data} llmCalls={bundle.llm_calls}
-                      sections={sections} toggleSection={toggleSection} />)
+                      sections={sections} toggleSection={toggleSection}
+                      slotOf={slotOf} labelOf={labelOf} onJumpToGraph={jumpToGraph} />)
               : <Empty>Select an event.</Empty>}
           </div>
         </div>

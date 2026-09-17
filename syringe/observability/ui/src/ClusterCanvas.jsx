@@ -35,6 +35,63 @@ export const clusterColor = (slot, { l = 55, s = 70, a = 1 } = {}) =>
   `hsl(${clusterHue(slot)} ${s}% ${l}% / ${a})`
 
 /**
+ * Slot + label for every cluster in a session, from the FINAL snapshot.
+ *
+ * Slot is what fixes a topic's hue, so anything that wants to render a cluster
+ * in its own colour needs the same assignment the canvas uses — otherwise the
+ * timeline would tint a topic differently from the graph and the colour would
+ * stop meaning identity. One definition, shared by both.
+ */
+export function useClusterSlots(sessionId, totalTurns) {
+  const [clusters, setClusters] = React.useState([])
+  React.useEffect(() => {
+    let live = true
+    api.snapshotAt(sessionId, totalTurns || 9999)
+      .then((s) => { if (live) setClusters(s?.clusters || []) })
+      .catch(() => { if (live) setClusters([]) })
+    return () => { live = false }
+  }, [sessionId, totalTurns])
+  return React.useMemo(() => {
+    const slotOf = new Map(), labelOf = new Map()
+    clusters.forEach((c, i) => {
+      slotOf.set(c.cluster_id, i)
+      if (c.label) labelOf.set(c.cluster_id, c.label)
+    })
+    return { slotOf, labelOf }
+  }, [clusters])
+}
+
+/**
+ * A cluster rendered in its own topic colour. `cluster_0` tells a reader
+ * nothing; the label and the hue are what make a topic recognisable, and the
+ * hue is what lets the timeline and the graph read as one system.
+ *
+ * Renders as a button only when given onClick — several call sites sit inside
+ * an enclosing button, where a nested one would be invalid markup.
+ */
+export function TopicChip({ clusterId, slot, label, onClick, className = '' }) {
+  const known = slot != null
+  const tint = known ? clusterColor(slot, { l: 62 }) : null
+  const Tag = onClick ? 'button' : 'span'
+  return (
+    <Tag
+      {...(onClick ? { onClick, title: `Show “${label || clusterId}” in the graph` } : {})}
+      style={known ? {
+        color: tint,
+        borderColor: clusterColor(slot, { l: 62, a: 0.45 }),
+        background: clusterColor(slot, { l: 52, a: 0.12 }),
+      } : undefined}
+      className={`inline-flex items-center gap-1 text-[10px] mono px-1.5 py-0.5 rounded border
+        max-w-[13rem] ${known ? '' : 'text-muted border-line'}
+        ${onClick ? 'cursor-pointer hover:brightness-125 transition-[filter]' : ''} ${className}`}>
+      <span className="w-1.5 h-1.5 rounded-full shrink-0"
+        style={known ? { background: tint } : undefined} />
+      <span className="truncate">{label || clusterId}</span>
+    </Tag>
+  )
+}
+
+/**
  * Deterministic slot positions on a golden-angle spiral, normalised into the
  * unit box. Stable for a given cluster count and ordering.
  */
@@ -111,8 +168,11 @@ export function ClusterCanvas({
   sessionId, turnCount, totalTurns, selected, onSelect, highlight = [],
 }) {
   const [snap, setSnap] = React.useState(null)
-  const [order, setOrder] = React.useState([])   // cluster_id -> stable slot
   const [loading, setLoading] = React.useState(true)
+  // Slot assignment comes from the FINAL snapshot, so a cluster's position never
+  // moves as earlier turns are scrubbed. Shared with the timeline, so a topic
+  // carries one hue across the whole app.
+  const { slotOf: baseSlots } = useClusterSlots(sessionId, totalTurns)
 
   // Dragging stores an OFFSET from the cluster's slot, never an absolute
   // position. The spiral slot stays the source of truth, so a bubble you moved
@@ -125,16 +185,6 @@ export function ClusterCanvas({
   const movedRef = React.useRef(0)
 
   React.useEffect(() => { setOffsets({}); setDragId(null) }, [sessionId])
-
-  // Slot assignment comes from the FINAL snapshot, so a cluster's position never
-  // moves as earlier turns are scrubbed. Fetched once per session.
-  React.useEffect(() => {
-    let live = true
-    api.snapshotAt(sessionId, totalTurns || 9999)
-      .then((s) => { if (live) setOrder((s?.clusters || []).map((c) => c.cluster_id)) })
-      .catch(() => { if (live) setOrder([]) })
-    return () => { live = false }
-  }, [sessionId, totalTurns])
 
   React.useEffect(() => {
     let live = true
@@ -149,11 +199,10 @@ export function ClusterCanvas({
   // Any cluster not yet in the final ordering (shouldn't happen, but a session
   // can be mid-write) is appended so it still renders.
   const slotOf = React.useMemo(() => {
-    const m = new Map()
-    order.forEach((id, i) => m.set(id, i))
+    const m = new Map(baseSlots)
     clusters.forEach((c) => { if (!m.has(c.cluster_id)) m.set(c.cluster_id, m.size) })
     return m
-  }, [order, clusters])
+  }, [baseSlots, clusters])
 
   const nSlots = Math.max(slotOf.size, 1)
   const positions = React.useMemo(() => slotPositions(nSlots), [nSlots])

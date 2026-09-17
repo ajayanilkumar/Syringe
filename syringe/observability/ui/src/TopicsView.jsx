@@ -52,7 +52,7 @@ function DrawStrip({ draws, selected, onSelect }) {
   )
 }
 
-export function TopicsView({ sessionId, bundle, onJump }) {
+export function TopicsView({ sessionId, bundle, onJump, focus }) {
   const totalTurns = bundle.session?.n_turns || bundle.turns.length
   const [turnCount, setTurnCount] = React.useState(totalTurns)
   const [selCluster, setSelCluster] = React.useState(null)
@@ -63,6 +63,18 @@ export function TopicsView({ sessionId, bundle, onJump }) {
   // graph tab -- but they are long, so they are off by default.
   const [showSummaries, setShowSummaries] = React.useState(false)
   const [order, setOrder] = React.useState([])
+
+  // Arriving from a turn in the timeline: select that topic AND wind the
+  // scrubber back to that turn, so the graph shows what memory looked like when
+  // the turn happened rather than its final state. Landing on the end state
+  // would answer a question nobody asked.
+  React.useEffect(() => {
+    if (!focus) return
+    if (focus.clusterId) setSelCluster(focus.clusterId)
+    if (focus.turnCount) {
+      setTurnCount(Math.max(1, Math.min(totalTurns, focus.turnCount)))
+    }
+  }, [focus, totalTurns])
 
   const draws = React.useMemo(
     () => (bundle.draws || []).slice().sort((a, b) => a.at_turn_count - b.at_turn_count),
