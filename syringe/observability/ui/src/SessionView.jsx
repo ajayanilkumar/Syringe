@@ -1,6 +1,6 @@
 import React from 'react'
 import { api } from './api'
-import { Eyebrow, Id, Pill, KV, Panel, Score, Pre, Empty } from './components'
+import { Eyebrow, Id, Pill, KV, Panel, Section, useSections, Score, Pre, Empty } from './components'
 import { TopicsView } from './TopicsView'
 import { TraceView } from './TraceView'
 import { PromptsView, CallsForOp } from './PromptsView'
@@ -116,11 +116,15 @@ function ArtifactData({ art }) {
   )
 }
 
-function TurnDetail({ turn, artifacts, llmCalls }) {
+function TurnDetail({ turn, artifacts, llmCalls, sections, toggleSection }) {
   const turnArtifacts = (artifacts || []).filter((a) => a.turn_id === turn.turn_id)
+  const nMeta = (turn.entities?.length || 0) + (turn.keyphrases?.length || 0)
+    + (turn.resources?.length || 0)
   return (
     <div className="space-y-3">
-      <Panel eyebrow="Tier 2 · TurnNode" title={`Turn ${turn.turn_id}`}
+      <Section id="turn.node" open={sections['turn.node']} onToggle={toggleSection}
+        eyebrow="Tier 2 · TurnNode" title={`Turn ${turn.turn_id}`}
+        summary={turn.token_count != null ? `${turn.token_count} tokens` : null}
         right={turn.cluster_id && <Id>{turn.cluster_id}</Id>}>
         <KV rows={[
           ['user_query', turn.user_query],
@@ -129,24 +133,29 @@ function TurnDetail({ turn, artifacts, llmCalls }) {
           ['event_date', turn.event_date],
           ['token_count', turn.token_count],
         ]} />
-      </Panel>
+      </Section>
 
-      <Panel eyebrow="Summary" title="turn_summary">
+      <Section id="turn.summary" open={sections['turn.summary']} onToggle={toggleSection}
+        eyebrow="Summary" title="turn_summary">
         <p className="text-[13px] text-ink leading-relaxed">{turn.turn_summary || <span className="text-muted">—</span>}</p>
-      </Panel>
+      </Section>
 
-      {(turn.entities?.length || turn.keyphrases?.length || turn.resources?.length) ? (
-        <Panel eyebrow="Metadata" title="Entities · Keyphrases · Resources">
+      {nMeta ? (
+        <Section id="turn.metadata" open={sections['turn.metadata']} onToggle={toggleSection}
+          eyebrow="Metadata" title="Entities · Keyphrases · Resources"
+          summary={`${nMeta} tags`}>
           <div className="space-y-2">
             <TagRow label="entities" tags={turn.entities} />
             <TagRow label="keyphrases" tags={turn.keyphrases} />
             <TagRow label="resources" tags={turn.resources} />
           </div>
-        </Panel>
+        </Section>
       ) : null}
 
       {turn.tool_calls?.length ? (
-        <Panel eyebrow="Tier 3 · Tools" title="Tool calls">
+        <Section id="turn.tools" open={sections['turn.tools']} onToggle={toggleSection}
+          eyebrow="Tier 3 · Tools" title="Tool calls"
+          summary={`${turn.tool_calls.length} call${turn.tool_calls.length === 1 ? '' : 's'}`}>
           <div className="space-y-2">
             {turn.tool_calls.map((tc, i) => (
               <div key={i} className="border border-line rounded-md p-2">
@@ -158,19 +167,23 @@ function TurnDetail({ turn, artifacts, llmCalls }) {
               </div>
             ))}
           </div>
-        </Panel>
+        </Section>
       ) : null}
 
       {turnArtifacts.length ? (
-        <Panel eyebrow="Tier 3 · Artifacts" title="Tool output data">
+        <Section id="turn.artifacts" open={sections['turn.artifacts']} onToggle={toggleSection}
+          eyebrow="Tier 3 · Artifacts" title="Tool output data"
+          summary={`${turnArtifacts.length} artifact${turnArtifacts.length === 1 ? '' : 's'}`}>
           <div className="space-y-2">
             {turnArtifacts.map((a) => <ArtifactData key={a.artifact_id} art={a} />)}
           </div>
-        </Panel>
+        </Section>
       ) : null}
 
       {turn.messages?.length ? (
-        <Panel eyebrow="Source of truth" title="Exchange (messages)">
+        <Section id="turn.exchange" open={sections['turn.exchange']} onToggle={toggleSection}
+          eyebrow="Source of truth" title="Exchange (messages)"
+          summary={`${turn.messages.length} messages`}>
           <div className="space-y-1.5">
             {turn.messages.map((m, i) => (
               <div key={i} className="flex gap-2 text-[13px]">
@@ -182,10 +195,11 @@ function TurnDetail({ turn, artifacts, llmCalls }) {
               </div>
             ))}
           </div>
-        </Panel>
+        </Section>
       ) : null}
 
-      <CallsForOp calls={llmCalls} opId={turn.op_id} />
+      <CallsForOp calls={llmCalls} opId={turn.op_id} sectionId="turn.prompts"
+        sectionOpen={sections['turn.prompts']} onToggleSection={toggleSection} />
     </div>
   )
 }
@@ -202,10 +216,14 @@ const TagRow = ({ label, tags }) => (!tags || !tags.length) ? null : (
 )
 
 // ---- detail: a DRAW (dose + route + cascade trace) ----
-function DrawDetail({ draw, llmCalls }) {
+function DrawDetail({ draw, llmCalls, sections, toggleSection }) {
+  const topScore = draw.scored_turns?.length
+    ? Math.max(...draw.scored_turns.map((st) => st.score ?? 0)) : null
   return (
     <div className="space-y-3">
-      <Panel eyebrow="Read path · draw()" title={`Draw #${draw.seq}`}
+      <Section id="draw.readpath" open={sections['draw.readpath']} onToggle={toggleSection}
+        eyebrow="Read path · draw()" title={`Draw #${draw.seq}`}
+        summary={draw.routed_via}
         right={<span className="mono text-[11px] text-muted tabular-nums">{draw.total_tokens ?? 0} tokens</span>}>
         <KV rows={[
           ['query', draw.query],
@@ -221,10 +239,12 @@ function DrawDetail({ draw, llmCalls }) {
         {draw.reasoning && (
           <p className="text-[12px] text-muted mt-2 leading-relaxed italic">{draw.reasoning}</p>
         )}
-      </Panel>
+      </Section>
 
       {draw.scored_turns?.length ? (
-        <Panel eyebrow="Ranking" title="Scored turns (best first)">
+        <Section id="draw.ranking" open={sections['draw.ranking']} onToggle={toggleSection}
+          eyebrow="Ranking" title="Scored turns (best first)"
+          summary={`${draw.scored_turns.length} turns · top ${(topScore ?? 0).toFixed(2)}`}>
           <div className="space-y-1.5">
             {draw.scored_turns.map((st) => (
               <div key={st.turn_id} className="flex items-center gap-3">
@@ -234,11 +254,13 @@ function DrawDetail({ draw, llmCalls }) {
               </div>
             ))}
           </div>
-        </Panel>
+        </Section>
       ) : null}
 
       {draw.cascade_trace && Object.keys(draw.cascade_trace).length ? (
-        <Panel eyebrow="Cascade" title="Per-layer reasoning">
+        <Section id="draw.cascade" open={sections['draw.cascade']} onToggle={toggleSection}
+          eyebrow="Cascade" title="Per-layer reasoning"
+          summary={`${Object.keys(draw.cascade_trace).length} layers`}>
           <div className="space-y-2">
             {Object.entries(draw.cascade_trace).map(([layer, reason]) => (
               <div key={layer}>
@@ -247,16 +269,19 @@ function DrawDetail({ draw, llmCalls }) {
               </div>
             ))}
           </div>
-        </Panel>
+        </Section>
       ) : null}
 
-      <CallsForOp calls={llmCalls} opId={draw.op_id} />
+      <CallsForOp calls={llmCalls} opId={draw.op_id} sectionId="draw.prompts"
+        sectionOpen={sections['draw.prompts']} onToggleSection={toggleSection} />
 
-      <Panel eyebrow="Output" title="Dose (assembled context)">
+      <Section id="draw.dose" open={sections['draw.dose']} onToggle={toggleSection}
+        eyebrow="Output" title="Dose (assembled context)"
+        summary={draw.dose_text ? `${draw.dose_text.length.toLocaleString()} chars` : 'empty'}>
         {draw.dose_text
           ? <Pre>{draw.dose_text}</Pre>
           : <Empty>Empty dose — self-contained turn.</Empty>}
-      </Panel>
+      </Section>
     </div>
   )
 }
@@ -343,7 +368,7 @@ function BaselineTimelineItem({ span, index, active, onClick }) {
 // Baseline session view: same shell (header/tabs), but the timeline tab lists
 // agent_exchange spans directly instead of Syringe turns/draws, and there's no
 // cluster-snapshot column (baselines have no memory clusters).
-function BaselineSessionView({ bundle, sessionId, tab, setTab }) {
+function BaselineSessionView({ bundle, tab, setTab }) {
   const spans = React.useMemo(() => exchangeSpans(bundle.spans), [bundle.spans])
   const [sel, setSel] = React.useState(null)
   React.useEffect(() => { if (spans.length && sel === null) setSel(spans.length - 1) }, [spans, sel])
@@ -360,10 +385,16 @@ function BaselineSessionView({ bundle, sessionId, tab, setTab }) {
     <div className="h-full flex flex-col min-w-0">
       <div className="px-4 py-2 border-b border-line flex items-center justify-between bg-surface shrink-0">
         <div className="min-w-0">
-          <Eyebrow>{bundle.session.label || 'Session'}</Eyebrow>
-          <div className="mt-0.5 flex items-center gap-2">
-            <Id dim>{sessionId}</Id>
-            <span className="text-[10px] text-muted mono px-1.5 py-0.5 rounded border border-line">baseline</span>
+          {/* The id identifies a session while you are choosing between them,
+              which is the rail's job. Once one is open there is nothing to tell
+              it apart from, so the header spends its width on the label. */}
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-sm font-semibold text-ink truncate">
+              {bundle.session.label || 'Session'}
+            </span>
+            <span className="text-[10px] text-muted mono px-1.5 py-0.5 rounded border border-line shrink-0">
+              baseline
+            </span>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -434,6 +465,7 @@ export function SessionView({ sessionId }) {
     return ['trace', 'prompts', 'topics'].includes(h) ? h : 'timeline'
   })
   const [filter, setFilter] = React.useState('all')  // all | turn | draw
+  const [sections, toggleSection] = useSections()
 
   // Cross-tab jump: the graph tab hands us "show turn N's inject / draw", which
   // means switching tab AND selecting that event. Without this the two tabs are
@@ -488,7 +520,7 @@ export function SessionView({ sessionId }) {
   if (bundle.error) return <Empty>Failed to load session.</Empty>
 
   if (isBaselineSession(bundle)) {
-    return <BaselineSessionView bundle={bundle} sessionId={sessionId} tab={tab} setTab={setTab} />
+    return <BaselineSessionView bundle={bundle} tab={tab} setTab={setTab} />
   }
 
   const active = timeline.find((e) => e.key === sel)
@@ -506,11 +538,15 @@ export function SessionView({ sessionId }) {
 
   return (
     <div className="h-full flex flex-col min-w-0">
-      {/* session header: label, id, tabs, delete */}
+      {/* session header: label, tabs */}
       <div className="px-4 py-2 border-b border-line flex items-center justify-between bg-surface shrink-0">
         <div className="min-w-0">
-          <Eyebrow>{bundle.session.label || 'Session'}</Eyebrow>
-          <div className="mt-0.5"><Id dim>{sessionId}</Id></div>
+          {/* The id identifies a session while you are choosing between them,
+              which is the rail's job. Once one is open there is nothing to tell
+              it apart from, so the header spends its width on the label. */}
+          <div className="text-sm font-semibold text-ink truncate">
+            {bundle.session.label || 'Session'}
+          </div>
         </div>
         <div className="flex items-center gap-2">
           <TabBtn id="topics">graph</TabBtn>
@@ -564,8 +600,10 @@ export function SessionView({ sessionId }) {
             {active
               ? (active.kind === 'turn'
                   ? <TurnDetail turn={active.data} artifacts={bundle.artifacts}
-                      llmCalls={bundle.llm_calls} />
-                  : <DrawDetail draw={active.data} llmCalls={bundle.llm_calls} />)
+                      llmCalls={bundle.llm_calls}
+                      sections={sections} toggleSection={toggleSection} />
+                  : <DrawDetail draw={active.data} llmCalls={bundle.llm_calls}
+                      sections={sections} toggleSection={toggleSection} />)
               : <Empty>Select an event.</Empty>}
           </div>
         </div>

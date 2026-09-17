@@ -1,5 +1,5 @@
 import React from 'react'
-import { Eyebrow, Id, Pill, KV, Panel, Pre, Empty } from './components'
+import { Eyebrow, Id, Pill, KV, Panel, Section, Pre, Empty } from './components'
 
 // A captured LLM call degraded silently when the prompt-embedded-JSON fallback
 // ran AND failed to parse: the caller got an all-defaults schema instance, so a
@@ -91,13 +91,18 @@ function CallDetail({ call }) {
 
 // Compact, collapsible list of the calls behind ONE draw/turn — rendered inline
 // in the detail column so the prompt sits next to the dose it produced.
-export function CallsForOp({ calls, opId }) {
+export function CallsForOp({ calls, opId, sectionId, sectionOpen, onToggleSection }) {
   const mine = React.useMemo(
     () => (calls || []).filter((c) => opId && c.op_id === opId), [calls, opId])
   const [open, setOpen] = React.useState(null)
   if (!mine.length) return null
+  const degraded = mine.filter((c) => callStatus(c) !== 'ok').length
+  const summary = degraded
+    ? `${mine.length} calls · ${degraded} degraded`
+    : `${mine.length} call${mine.length === 1 ? '' : 's'}`
   return (
-    <Panel eyebrow="Prompt chain" title={`LLM calls (${mine.length})`}>
+    <Section id={sectionId} open={sectionOpen} onToggle={onToggleSection}
+      eyebrow="Prompt chain" title={`LLM calls (${mine.length})`} summary={summary}>
       <div className="space-y-1.5">
         {mine.map((c) => {
           const st = callStatus(c)
@@ -123,7 +128,7 @@ export function CallsForOp({ calls, opId }) {
           )
         })}
       </div>
-    </Panel>
+    </Section>
   )
 }
 

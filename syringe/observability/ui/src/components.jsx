@@ -71,6 +71,65 @@ export const Panel = ({ title, eyebrow, right, children, className = '' }) => (
   </section>
 )
 
+// --- a Panel whose body folds away ---
+// The detail pane stacks five to seven panels and runs about 1.5 screens, which
+// buries whatever sits past the fold (the prompt chain, most often). Folding the
+// heavy ones puts every section heading on one screen, so the reader chooses
+// what to open instead of scrolling to discover what exists.
+//
+// `summary` is what the heading says while closed — a collapsed section that
+// reports "5 turns, top 0.82" is still evidence; one that reports nothing is a
+// dead end the reader has to open to evaluate.
+export const Section = ({
+  id, eyebrow, title, summary, right, open, onToggle, children, className = '',
+}) => (
+  <section className={`bg-surface border border-line rounded-lg overflow-hidden ${className}`}>
+    <button onClick={() => onToggle(id)} aria-expanded={open}
+      className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-raised transition-colors">
+      <span aria-hidden
+        className={`text-muted text-[9px] shrink-0 transition-transform duration-150 ${open ? 'rotate-90' : ''}`}>
+        ▶
+      </span>
+      <div className="min-w-0">
+        {eyebrow && <Eyebrow>{eyebrow}</Eyebrow>}
+        {title && <div className="text-sm font-semibold text-ink truncate">{title}</div>}
+      </div>
+      <span className="ml-auto pl-2 shrink-0">
+        {open ? right : (summary && (
+          <span className="text-[11px] mono text-muted tabular-nums">{summary}</span>
+        ))}
+      </span>
+    </button>
+    {open && <div className="p-3 border-t border-line">{children}</div>}
+  </section>
+)
+
+// Open/closed state for every Section, keyed by a stable id. Lifted out of the
+// panels and persisted because the detail pane re-mounts on every timeline
+// selection: without this, scrubbing turn to turn would reset the reader's
+// layout on each step, which is precisely the motion a demo makes most.
+const SECTION_DEFAULTS = {
+  'draw.readpath': true,  'draw.ranking': false, 'draw.cascade': false,
+  'draw.prompts': false,  'draw.dose': true,
+  'turn.node': true,      'turn.summary': true,  'turn.metadata': false,
+  'turn.tools': false,    'turn.artifacts': false, 'turn.exchange': false,
+  'turn.prompts': false,
+}
+
+export function useSections() {
+  const [open, setOpen] = React.useState(() => {
+    try {
+      return { ...SECTION_DEFAULTS, ...JSON.parse(localStorage.getItem('syringe-sections') || '{}') }
+    } catch { return { ...SECTION_DEFAULTS } }
+  })
+  React.useEffect(() => {
+    try { localStorage.setItem('syringe-sections', JSON.stringify(open)) } catch {}
+  }, [open])
+  const toggle = React.useCallback(
+    (id) => setOpen((o) => ({ ...o, [id]: !o[id] })), [])
+  return [open, toggle]
+}
+
 // --- score bar (0-1) with numeric, tabular ---
 export const Score = ({ value }) => {
   const pct = Math.max(0, Math.min(1, value ?? 0)) * 100
