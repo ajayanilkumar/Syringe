@@ -16,6 +16,18 @@ const TrashIcon = (props) => (
   </svg>
 )
 
+// The split square the rail toggle has always used (◨ / ◧): a pane with one
+// half solid. Drawn rather than typed as a glyph so it holds its weight and
+// baseline at 14px across platforms, and so it can rotate — turning it 180°
+// swaps which half is filled, which is precisely ◨ becoming ◧.
+const SplitPaneIcon = (props) => (
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+    strokeWidth="2" strokeLinejoin="round" aria-hidden {...props}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M12 4h7a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-7z" fill="currentColor" stroke="none" />
+  </svg>
+)
+
 function timeAgo(ts) {
   if (!ts) return ''
   const s = Math.floor(Date.now() / 1000 - ts)
@@ -119,11 +131,6 @@ export default function App() {
           <Eyebrow className="mt-0.5">Observability</Eyebrow>
         </div>
         <div className="flex items-center gap-3">
-          <button onClick={() => setRailOpen((o) => !o)}
-            title={railOpen ? 'Hide sessions (\u2318B)' : 'Show sessions (\u2318B)'}
-            className="text-xs mono text-muted hover:text-ink border border-line rounded px-2 py-1">
-            {railOpen ? '\u25e8 hide' : '\u25e7 sessions'}
-          </button>
           <button onClick={load}
             className="text-xs mono text-muted hover:text-ink border border-line rounded px-2 py-1">
             ↻ refresh
@@ -133,17 +140,40 @@ export default function App() {
       </header>
 
       <div className="flex-1 flex min-h-0">
-        {/* sessions rail */}
+        {/* Sessions rail. Collapsing narrows it to a strip rather than removing
+            it, so the toggle keeps its place on the left edge in both states —
+            the way out and the way back are the same button, and it never
+            has to be hunted for in the top bar. */}
         <aside className={`border-r border-line bg-surface flex flex-col shrink-0
           overflow-hidden transition-[width] duration-200
-          ${railOpen ? 'w-72' : 'w-0 border-r-0'}`}>
-          <div className="px-3 py-2 border-b border-line flex items-center justify-between">
-            <Eyebrow>Sessions</Eyebrow>
-            <span className="text-[10px] text-muted mono tabular-nums">
-              {sessions ? sessions.length : '·'}
-            </span>
+          ${railOpen ? 'w-72' : 'w-10'}`}>
+          {/* Fixed height and a right-anchored button so the toggle stays put
+              vertically and horizontally as the panel slides past it. */}
+          <div className={`h-[37px] shrink-0 px-2 border-b border-line flex items-center gap-1.5
+            ${railOpen ? '' : 'justify-center'}`}>
+            {railOpen && (
+              <>
+                <Eyebrow>Sessions</Eyebrow>
+                <span className="ml-auto text-[10px] text-muted mono tabular-nums">
+                  {sessions ? sessions.length : '·'}
+                </span>
+              </>
+            )}
+            <button onClick={() => setRailOpen((o) => !o)}
+              title={railOpen ? 'Hide sessions (⌘B)' : 'Show sessions (⌘B)'}
+              aria-label={railOpen ? 'Hide sessions' : 'Show sessions'}
+              aria-expanded={railOpen}
+              className="p-1 rounded text-muted hover:text-ink hover:bg-raised transition-colors">
+              {/* Open shows ◨ and collapsed shows ◧ — the same mapping the old
+                  top-bar button used. One icon does both: the solid half is the
+                  side the content is on, and it rotates as the panel moves. */}
+              <SplitPaneIcon className={`transition-transform duration-200 ${railOpen ? '' : 'rotate-180'}`} />
+            </button>
           </div>
-          <div className="overflow-y-auto flex-1">
+          {/* display:none while collapsed — at w-10 the rows would otherwise
+              show as a clipped left sliver, and `hidden` also takes them out
+              of the tab order, which a bare w-0 panel never did. */}
+          <div className={`overflow-y-auto flex-1 ${railOpen ? '' : 'hidden'}`}>
             {err && <Empty>Backend unreachable.<br /><span className="mono text-[11px]">{err}</span></Empty>}
             {!err && sessions === null && <Empty>Loading…</Empty>}
             {!err && sessions && sessions.length === 0 && (
