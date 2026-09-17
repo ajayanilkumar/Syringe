@@ -4,6 +4,17 @@ import {
   useTheme, ThemeToggle, Eyebrow, Id, Pill, KV, Panel, Score, Pre, Empty,
 } from './components'
 import { SessionView } from './SessionView'
+import { DeleteSessionDialog } from './DeleteSessionDialog'
+
+// Inline so it inherits currentColor and stays crisp at 13px in both themes —
+// the emoji bin renders at a different weight and baseline on every platform.
+const TrashIcon = (props) => (
+  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor"
+    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden {...props}>
+    <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6" />
+    <path d="M10 11v6M14 11v6" />
+  </svg>
+)
 
 function timeAgo(ts) {
   if (!ts) return ''
@@ -14,31 +25,44 @@ function timeAgo(ts) {
   return `${Math.floor(s / 86400)}d ago`
 }
 
-function SessionRow({ s, active, onClick }) {
+// The row is a div wrapping two sibling buttons rather than one button: a
+// delete control nested inside the select button would be invalid HTML and
+// would fire both actions on click.
+function SessionRow({ s, active, onClick, onDelete }) {
   return (
-    <button onClick={onClick}
-      className={`w-full text-left px-3 py-2.5 border-b border-line transition-colors
-        ${active ? 'bg-accent/10 border-l-2 border-l-accent' : 'hover:bg-raised border-l-2 border-l-transparent'}`}>
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[13px] font-medium text-ink truncate">
-          {s.label || 'Session'}
-        </span>
-        <span className="text-[10px] text-muted whitespace-nowrap">{timeAgo(s.created_at)}</span>
-      </div>
-      <div className="flex items-center gap-2 mt-1">
-        <Id dim>{s.session_id.slice(0, 16)}</Id>
-      </div>
-      <div className="flex items-center gap-3 mt-1.5 text-[10px] text-muted mono tabular-nums">
-        {s.n_turns || s.n_draws ? (
-          <>
-            <span>{s.n_turns} turns</span>
-            <span>{s.n_draws} draws</span>
-          </>
-        ) : (
-          <span className="opacity-70">baseline · see spans</span>
-        )}
-      </div>
-    </button>
+    <div className={`group relative border-b border-line border-l-2 transition-colors
+      ${active ? 'bg-accent/10 border-l-accent' : 'hover:bg-raised border-l-transparent'}`}>
+      <button onClick={onClick} className="w-full text-left px-3 py-2.5 pr-9">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[13px] font-medium text-ink truncate">
+            {s.label || 'Session'}
+          </span>
+          <span className="text-[10px] text-muted whitespace-nowrap">{timeAgo(s.created_at)}</span>
+        </div>
+        <div className="flex items-center gap-2 mt-1">
+          <Id dim>{s.session_id.slice(0, 16)}</Id>
+        </div>
+        <div className="flex items-center gap-3 mt-1.5 text-[10px] text-muted mono tabular-nums">
+          {s.n_turns || s.n_draws ? (
+            <>
+              <span>{s.n_turns} turns</span>
+              <span>{s.n_draws} draws</span>
+            </>
+          ) : (
+            <span className="opacity-70">baseline · see spans</span>
+          )}
+        </div>
+      </button>
+      {/* Hidden until the row is hovered or the bin itself is keyboard-focused,
+          so the rail stays a list of runs rather than a list of hazards. */}
+      <button onClick={onDelete} title={`Delete ${s.label || 'this run'}`}
+        aria-label={`Delete ${s.label || 'this run'}`}
+        className="absolute top-2 right-2 p-1 rounded text-muted opacity-0
+          transition-opacity hover:text-crit hover:bg-crit/10
+          group-hover:opacity-100 focus-visible:opacity-100">
+        <TrashIcon />
+      </button>
+    </div>
   )
 }
 
@@ -47,6 +71,7 @@ export default function App() {
   const [sessions, setSessions] = React.useState(null)
   const [selected, setSelected] = React.useState(null)
   const [err, setErr] = React.useState(null)
+  const [pendingDelete, setPendingDelete] = React.useState(null)
   // The rail is four near-identical rows once a session is chosen; collapsing it
   // gives the graph the full width, which matters on a projector and on video.
   // Remembered, so a recording session does not start by collapsing it again.
@@ -65,6 +90,14 @@ export default function App() {
   }, [])
 
   React.useEffect(() => { load() }, [load])
+
+  // Clearing the selection only when the deleted run was the one on screen lets
+  // load() fall through to the next session instead of resetting the view.
+  const handleDeleted = React.useCallback((id) => {
+    setPendingDelete(null)
+    setSelected((cur) => (cur === id ? null : cur))
+    load()
+  }, [load])
 
   React.useEffect(() => {
     const onKey = (e) => {
@@ -120,7 +153,8 @@ export default function App() {
             {sessions && sessions.map((s) => (
               <SessionRow key={s.session_id} s={s}
                 active={s.session_id === selected}
-                onClick={() => setSelected(s.session_id)} />
+                onClick={() => setSelected(s.session_id)}
+                onDelete={() => setPendingDelete(s)} />
             ))}
           </div>
         </aside>
@@ -128,10 +162,16 @@ export default function App() {
         {/* session detail */}
         <main className="flex-1 min-w-0 overflow-hidden">
           {selected
-            ? <SessionView sessionId={selected} onDeleted={() => { setSelected(null); load() }} />
+            ? <SessionView sessionId={selected} />
             : <Empty>Select a session.</Empty>}
         </main>
       </div>
+
+      {pendingDelete && (
+        <DeleteSessionDialog session={pendingDelete}
+          onCancel={() => setPendingDelete(null)}
+          onDeleted={handleDeleted} />
+      )}
     </div>
   )
 }

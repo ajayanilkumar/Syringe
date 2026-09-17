@@ -340,10 +340,10 @@ function BaselineTimelineItem({ span, index, active, onClick }) {
   )
 }
 
-// Baseline session view: same shell (header/tabs/delete), but the timeline
-// tab lists agent_exchange spans directly instead of Syringe turns/draws,
-// and there's no cluster-snapshot column (baselines have no memory clusters).
-function BaselineSessionView({ bundle, sessionId, tab, setTab, onDeleted }) {
+// Baseline session view: same shell (header/tabs), but the timeline tab lists
+// agent_exchange spans directly instead of Syringe turns/draws, and there's no
+// cluster-snapshot column (baselines have no memory clusters).
+function BaselineSessionView({ bundle, sessionId, tab, setTab }) {
   const spans = React.useMemo(() => exchangeSpans(bundle.spans), [bundle.spans])
   const [sel, setSel] = React.useState(null)
   React.useEffect(() => { if (spans.length && sel === null) setSel(spans.length - 1) }, [spans, sel])
@@ -371,8 +371,6 @@ function BaselineSessionView({ bundle, sessionId, tab, setTab, onDeleted }) {
           <TabBtn id="timeline">inject &amp; draw</TabBtn>
           <TabBtn id="prompts">prompts</TabBtn>
           <TabBtn id="trace">spans</TabBtn>
-          <button onClick={() => { if (confirm('Delete this run?')) api.del(sessionId).then(onDeleted) }}
-            className="text-[10px] text-muted hover:text-crit mono ml-2">delete</button>
         </div>
       </div>
 
@@ -428,7 +426,7 @@ function MetaBar({ session }) {
   )
 }
 
-export function SessionView({ sessionId, onDeleted }) {
+export function SessionView({ sessionId }) {
   const [bundle, setBundle] = React.useState(null)
   const [sel, setSel] = React.useState(null)
   const [tab, setTab] = React.useState(() => {
@@ -490,7 +488,7 @@ export function SessionView({ sessionId, onDeleted }) {
   if (bundle.error) return <Empty>Failed to load session.</Empty>
 
   if (isBaselineSession(bundle)) {
-    return <BaselineSessionView bundle={bundle} sessionId={sessionId} tab={tab} setTab={setTab} onDeleted={onDeleted} />
+    return <BaselineSessionView bundle={bundle} sessionId={sessionId} tab={tab} setTab={setTab} />
   }
 
   const active = timeline.find((e) => e.key === sel)
@@ -519,8 +517,6 @@ export function SessionView({ sessionId, onDeleted }) {
           <TabBtn id="timeline">inject &amp; draw</TabBtn>
           <TabBtn id="prompts">prompts</TabBtn>
           <TabBtn id="trace">spans</TabBtn>
-          <button onClick={() => { if (confirm('Delete this run?')) api.del(sessionId).then(onDeleted) }}
-            className="text-[10px] text-muted hover:text-crit mono ml-2">delete</button>
         </div>
       </div>
       <MetaBar session={bundle.session} />
