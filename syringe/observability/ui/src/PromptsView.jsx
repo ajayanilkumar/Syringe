@@ -13,6 +13,21 @@ export function callStatus(c) {
 
 const ms = (v) => (v != null ? `${v.toFixed(0)}ms` : '')
 
+// A captured run stores whatever the call site was named the day it ran, and
+// renaming the live code path does not rewrite history already on disk. Sessions
+// recorded before the router was renamed still carry `run_v4_router`, so map
+// retired names to the current one at render time: old runs then read in today's
+// vocabulary without anyone rewriting a stored audit record to make it look
+// like it was captured under a name that did not exist yet.
+const LEGACY_CALL_SITES = {
+  run_v4_router: 'run_cluster_router',
+}
+
+export const callSiteLabel = (c) => {
+  const name = c.call_site || c.kind || '?'
+  return LEGACY_CALL_SITES[name] || name
+}
+
 function CallRow({ call, active, onClick }) {
   const st = callStatus(call)
   return (
@@ -20,7 +35,7 @@ function CallRow({ call, active, onClick }) {
       className={`w-full text-left px-3 py-2 rounded-md border transition-colors
         ${active ? 'border-accent bg-accent/10' : 'border-line hover:bg-raised'}`}>
       <div className="flex items-center gap-2">
-        <span className="eyebrow text-accent">{call.call_site || call.kind}</span>
+        <span className="eyebrow text-accent">{callSiteLabel(call)}</span>
         {st !== 'ok' && <Pill status={st} />}
         <span className="text-[10px] text-muted mono tabular-nums ml-auto">
           {ms(call.latency_ms)}
@@ -37,7 +52,7 @@ function CallDetail({ call }) {
   const st = callStatus(call)
   return (
     <div className="space-y-3">
-      <Panel eyebrow={`LLM call · ${call.kind}`} title={call.call_site || 'call'}
+      <Panel eyebrow={`LLM call · ${call.kind}`} title={callSiteLabel(call)}
         right={<span className="mono text-[11px] text-muted tabular-nums">{ms(call.latency_ms)}</span>}>
         {st !== 'ok' && <div className="mb-2"><Pill status={st} /></div>}
         <KV rows={[
@@ -92,7 +107,7 @@ export function CallsForOp({ calls, opId }) {
               <button onClick={() => setOpen(isOpen ? null : c.id)}
                 className="w-full flex items-center gap-2 px-2 py-1.5 hover:bg-raised rounded-md">
                 <span className="text-muted text-[10px] w-3">{isOpen ? '▾' : '▸'}</span>
-                <Id>{c.call_site || c.kind}</Id>
+                <Id>{callSiteLabel(c)}</Id>
                 {st !== 'ok' && <Pill status={st} />}
                 <span className="ml-auto mono text-[10px] text-muted tabular-nums">
                   {ms(c.latency_ms)}
@@ -119,14 +134,17 @@ export function PromptsView({ calls }) {
   const sites = React.useMemo(() => {
     const seen = new Map()
     for (const c of calls || []) {
-      const k = c.call_site || c.kind || '?'
+      const k = callSiteLabel(c)
       seen.set(k, (seen.get(k) || 0) + 1)
     }
     return [...seen.entries()]
   }, [calls])
 
+  // Grouped and filtered on the same normalized label the rows show, so a run
+  // that mixes pre- and post-rename captures collapses into one chip whose
+  // count matches the list it opens.
   const shown = React.useMemo(
-    () => (calls || []).filter((c) => site === 'all' || (c.call_site || c.kind) === site),
+    () => (calls || []).filter((c) => site === 'all' || callSiteLabel(c) === site),
     [calls, site])
 
   React.useEffect(() => {
