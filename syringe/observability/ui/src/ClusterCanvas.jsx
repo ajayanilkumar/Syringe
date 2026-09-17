@@ -114,6 +114,18 @@ export function ClusterCanvas({
   const [order, setOrder] = React.useState([])   // cluster_id -> stable slot
   const [loading, setLoading] = React.useState(true)
 
+  // Dragging stores an OFFSET from the cluster's slot, never an absolute
+  // position. The spiral slot stays the source of truth, so a bubble you moved
+  // is still in the same relative place at turn 5 as at turn 39 — the stability
+  // the whole canvas is built around survives being rearranged by hand.
+  const [offsets, setOffsets] = React.useState({})
+  const [dragId, setDragId] = React.useState(null)
+  const svgRef = React.useRef(null)
+  const dragRef = React.useRef(null)
+  const movedRef = React.useRef(0)
+
+  React.useEffect(() => { setOffsets({}); setDragId(null) }, [sessionId])
+
   // Slot assignment comes from the FINAL snapshot, so a cluster's position never
   // moves as earlier turns are scrubbed. Fetched once per session.
   React.useEffect(() => {
@@ -151,21 +163,79 @@ export function ClusterCanvas({
   const maxSize = Math.max(1, ...sizes)
   const hi = new Set(highlight)
 
+  // Pointer px -> viewBox units. The viewBox aspect matches the rendered box
+  // (height is auto), so a single uniform ratio is exact — no CTM needed.
+  const toUser = (e) => {
+    const rect = svgRef.current.getBoundingClientRect()
+    const k = W / (rect.width || 1)
+    return { x: (e.clientX - rect.left) * k, y: (e.clientY - rect.top) * k }
+  }
+
+  const startDrag = (e, id) => {
+    if (e.button != null && e.button !== 0) return
+    e.preventDefault()
+    try { e.currentTarget.setPointerCapture(e.pointerId) } catch {}
+    const pt = toUser(e)
+    const cur = offsets[id] || { dx: 0, dy: 0 }
+    dragRef.current = { id, x0: pt.x, y0: pt.y, dx0: cur.dx, dy0: cur.dy }
+    movedRef.current = 0
+    setDragId(id)
+  }
+
+  const onDragMove = (e) => {
+    const d = dragRef.current
+    if (!d) return
+    const pt = toUser(e)
+    const mx = pt.x - d.x0, my = pt.y - d.y0
+    movedRef.current = Math.max(movedRef.current, Math.abs(mx) + Math.abs(my))
+    setOffsets((o) => ({ ...o, [d.id]: { dx: d.dx0 + mx, dy: d.dy0 + my } }))
+  }
+
+  const endDrag = (e) => {
+    if (!dragRef.current) return
+    try { e.currentTarget.releasePointerCapture(e.pointerId) } catch {}
+    dragRef.current = null
+    setDragId(null)
+  }
+
+  // A drag ends in a click event. Selecting the cluster you just dragged (and
+  // so opening its drill-down) would make the graph unusable to rearrange.
+  const clickIfNotDragged = (id) => () => {
+    if (movedRef.current > 3) return
+    onSelect?.(id)
+  }
+
+  const moved = Object.keys(offsets).length > 0
+
   return (
     <div className="p-3">
       <div className="flex items-center justify-between mb-2">
         <Eyebrow>Tier 1 · Topic clusters</Eyebrow>
-        <span className="text-[10px] text-muted mono tabular-nums">
-          {clusters.length} topic{clusters.length === 1 ? '' : 's'} · after {turnCount} turn
-          {turnCount === 1 ? '' : 's'}
-        </span>
+        <div className="flex items-center gap-2">
+          {/* Only offered once the layout has actually been disturbed — the
+              spiral is the canonical arrangement and this puts it back. */}
+          {moved && (
+            <button onClick={() => setOffsets({})}
+              className="text-[10px] mono text-muted hover:text-ink border border-line
+                rounded px-1.5 py-0.5 transition-colors"
+              title="Return every topic to its slot">
+              ↺ reset
+            </button>
+          )}
+          <span className="text-[10px] text-muted mono tabular-nums">
+            {clusters.length} topic{clusters.length === 1 ? '' : 's'} · after {turnCount} turn
+            {turnCount === 1 ? '' : 's'}
+          </span>
+        </div>
       </div>
 
       {loading && !clusters.length && <Empty>…</Empty>}
       {!loading && !clusters.length && <Empty>No clusters yet.</Empty>}
 
       {clusters.length > 0 && (
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img"
+        <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} className="w-full" role="img"
+          style={{ touchAction: 'none' }}
+          onPointerMove={onDragMove} onPointerUp={endDrag} onPointerCancel={endDrag}
           aria-label={`${clusters.length} topic clusters after ${turnCount} turns`}>
           {clusters.map((c) => {
             const slot = slotOf.get(c.cluster_id) ?? 0
@@ -176,10 +246,28 @@ export function ClusterCanvas({
             const r = 20 + 28 * Math.sqrt(n / maxSize)
             const isSel = selected === c.cluster_id
             const touched = (c.turn_ids || []).some((t) => hi.has(t))
-            const cx = p.x * W, cy = p.y * H
+            const off = offsets[c.cluster_id] || { dx: 0, dy: 0 }
+            // Clamped at render rather than on drop, so a bubble stays on canvas
+            // even when a later turn grows its radius past the edge.
+            const cx = Math.min(W - r, Math.max(r, p.x * W + off.dx))
+            const cy = Math.min(H - r, Math.max(r, p.y * H + off.dy))
+            const isDragging = dragId === c.cluster_id
             return (
-              <g key={c.cluster_id} onClick={() => onSelect?.(c.cluster_id)}
-                className="cursor-pointer" style={{ transition: 'opacity 200ms' }}>
+              <g key={c.cluster_id}
+                onPointerDown={(e) => startDrag(e, c.cluster_id)}
+                onClick={clickIfNotDragged(c.cluster_id)}
+                className={isDragging ? 'cursor-grabbing' : 'cursor-grab'}
+                style={{ transition: 'opacity 200ms' }}>
+              {/* Inner group carries the idle float so it composes with the
+                  drag offset above instead of fighting it for the transform.
+                  Paused while held, or the bubble squirms under the cursor. */}
+              <g style={{
+                transformBox: 'view-box',
+                transformOrigin: `${cx}px ${cy}px`,
+                animation: `cluster-float ${7 + (slot % 5) * 0.9}s ease-in-out infinite`,
+                animationDelay: `-${((slot * 1.7) % 6).toFixed(2)}s`,
+                animationPlayState: isDragging ? 'paused' : 'running',
+              }}>
                 {/* halo marks a cluster this draw actually routed to */}
                 {touched && (
                   <circle cx={cx} cy={cy} r={r + 7}
@@ -215,6 +303,7 @@ export function ClusterCanvas({
                     </>
                   )
                 })()}
+              </g>
               </g>
             )
           })}

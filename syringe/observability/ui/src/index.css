@@ -77,6 +77,21 @@ body {
   * { animation: none !important; transition: none !important; }
 }
 
+/* Idle motion for the topic bubbles: a slow drift plus a shallow breath, so the
+   graph reads as a live structure rather than a static diagram. Amplitudes are
+   deliberately small — a couple of user units and ~2% of radius — because the
+   canvas's whole job is letting the eye track a cluster while it grows, and
+   motion large enough to notice consciously is motion large enough to lose it.
+   Desynchronised per bubble by varying duration and a negative delay, so they
+   never pulse in unison. Compositor-friendly (transform only), and the global
+   prefers-reduced-motion rule above switches it off entirely. */
+@keyframes cluster-float {
+  0%, 100% { transform: translate(0, 0)          scale(1);     }
+  25%      { transform: translate(2.5px, -2px)   scale(1.018); }
+  50%      { transform: translate(-1.5px, 2.5px) scale(1.005); }
+  75%      { transform: translate(-2.5px, -1px)  scale(1.022); }
+}
+
 /* Zooming from a topic bubble into its three-tier sandwich. The scale-up from
    just under 1 reads as the bubble opening rather than a panel being swapped,
    which is the difference between a navigation and a reveal. */
