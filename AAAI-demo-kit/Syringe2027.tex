@@ -154,8 +154,8 @@ Figure~\ref{fig:arch} traces a session through all three.
 \noindent\textbf{Tier 1: topics.} Turns are grouped by subject as they arrive,
 so retrieval begins by choosing a thread rather than searching everything. Each
 topic maintains a routing summary and a keyword set distilled from its members,
-which is what the router later reads instead of the turns themselves. Eight
-topics form over the 25 turns of the bundled session.
+which is what the router later reads instead of the turns themselves. Six
+topics form over the 24 turns of the bundled session.
 
 \noindent\textbf{Tier 2: turns.} A turn node keeps the exact exchange and, next
 to it, a rewrite that makes explicit what its pronouns and omissions referred
@@ -213,7 +213,7 @@ exact prompts and latencies, and \emph{spans} the timing tree of one operation.
 Selecting a node in the graph opens the operation that produced it, so a value in
 the context can be followed back to the call that chose it.
 
-The demonstration runs on a 25-turn multi-agent session in which four tools---a
+The demonstration runs on a 24-turn multi-agent session in which four tools---a
 database, a document search, a calendar API and a web fetch---are interleaved
 across six topics, with several turns issuing more than one call. It is bundled
 as a 13\,MB capture and runs offline, without an API key.
