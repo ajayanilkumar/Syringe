@@ -181,35 +181,24 @@ is stored verbatim as a linked artifact.
 \subsection{Assembling a Context}
 
 \textsc{draw} runs a multi-layer cascade, each stage narrowing what the next
-must reason about. Only two stages across both operations need a reasoning
-model---deciding where a turn belongs, and where a query should look---and Tier 3
-needs none at all, since storing a tool output verbatim is not a model
-operation.
+must reason about, and each recording what it considered. A \textbf{router}
+reads the topic summaries rather than the turns, resolves the query's ellipsis
+and pronouns, and picks the topics worth searching. A \textbf{selector} pools
+candidates from those topics, narrows them by a hybrid of embedding similarity
+and lexical overlap, and asks a light model which survivors carry evidence;
+every candidate and score is kept, which is what makes a missed turn
+attributable to the router, the shortlist, or the selector. \textbf{Cross-topic
+expansion} then follows stored reference edges into other topics, judging only
+whether each newly reachable turn adds evidence---the step that recovers a
+result from twenty turns earlier in a thread the user has long since left.
+Finally a \textbf{narrator} composes the \emph{dose} from the selected turns and
+their artifacts. It may select artifacts but never rewrite them, and the budget
+charges them first, so a value the agent must reuse exactly is never what gets
+trimmed.
 
-\noindent\textbf{The query router} reads the topic summaries, not the turns, and
-returns three things at once: the query with its ellipsis and pronouns resolved,
-the topics worth searching, and whether the query is pointed, wanting one or two
-turns, or aggregating, wanting every contributing turn. An empty topic set is
-itself an answer, yielding a recency-only context.
-
-\noindent\textbf{The turn selector} expands the resolved query into paraphrase
-variants, pools candidates from the routed topics, narrows them by a hybrid of
-embedding similarity and lexical overlap, then asks a light model which survivors
-carry evidence. Every candidate and score is recorded, which is what makes a
-missed turn attributable to routing, to the shortlist, or to the selector.
-
-\noindent\textbf{Cross-topic expansion} follows stored reference edges from the
-selected turns into other topics, locking the first pass as fixed context and
-judging only whether each newly reachable turn adds evidence. This is the step
-that recovers a result from twenty turns earlier in a thread the user has long
-since left.
-
-\noindent\textbf{The narrator} composes the \emph{dose}: a summary answering the
-resolved query, carrying a typed verdict on whether the session can answer it at
-all, then the selected turns with one-line justifications, then the required
-artifacts reproduced verbatim. It may select artifacts but never rewrite them,
-and the budget charges artifacts first, so a value the agent must reuse exactly
-is never what gets trimmed.
+Only two stages across both operations need a reasoning model---deciding where a
+turn belongs, and where a query should look---and Tier 3 needs none at all,
+since storing a tool output verbatim is not a model operation.
 
 \subsection{The Console}
 
