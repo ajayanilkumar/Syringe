@@ -280,3 +280,7 @@ models/*
 # SQLite sidecars from serving the demo DB (regenerated on open)
 demo/*.db-shm
 demo/*.db-wal
+
+# Supplementary bundle is a build product of the repo; rebuild rather than commit.
+AAAI supplementary material code/
+AAAI supplementary material code.zip
