@@ -54,10 +54,58 @@ function ToolGlyph({ tool, x, y, color }) {
   )
 }
 
-/** Compact value preview for a stored tool output. */
+/** Tabular rows, when the tool returned any. */
 function artifactRows(art) {
   const raw = art?.raw_content
   return Array.isArray(raw?.rows) ? raw.rows : (Array.isArray(raw) ? raw : [])
+}
+
+/**
+ * The line a tool output leads with: the SQL for a query, the document title
+ * for a search, the URL or source for a fetch, the endpoint for an API call.
+ * Every tool names this differently, so pick the first field that is present
+ * rather than assuming one schema.
+ */
+const HEAD_KEYS = ['sql', 'query', 'url', 'endpoint', 'document', 'source', 'title']
+function artifactHead(art) {
+  const raw = art?.raw_content
+  if (!raw || typeof raw !== 'object') return null
+  for (const k of HEAD_KEYS) {
+    if (typeof raw[k] === 'string' && raw[k]) return raw[k]
+  }
+  return null
+}
+
+/**
+ * Everything else the tool returned, as label/value pairs. Rows are handled
+ * separately; the head line is already shown. Nested values are stringified
+ * rather than dropped, so nothing stored goes unrendered.
+ */
+function artifactFields(art) {
+  const raw = art?.raw_content
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
+  const head = HEAD_KEYS.find((k) => typeof raw[k] === 'string' && raw[k])
+  return Object.entries(raw)
+    .filter(([k]) => k !== 'rows' && k !== 'columns' && k !== head)
+    .map(([k, v]) => [k, renderValue(v)])
+}
+
+/**
+ * Stringify a stored value for display. JSON.stringify is faithful but unreadable
+ * on a projector -- a list of booking objects becomes a wall of quotes and braces.
+ * Records render as "key: value" pairs and lists join with a separator, which is
+ * the same information with the punctuation removed.
+ */
+function renderValue(v, depth = 0) {
+  if (v === null || v === undefined) return '\u2205'
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+    return String(v)
+  }
+  if (Array.isArray(v)) {
+    return v.map((x) => renderValue(x, depth + 1)).join(depth ? ' ' : '  \u00b7  ')
+  }
+  return Object.entries(v).map(([k, x]) => `${k}: ${renderValue(x, depth + 1)}`)
+    .join(', ')
 }
 
 /** Detail for whichever node is selected, beneath the diagram. */
@@ -131,9 +179,19 @@ function NodeDetail({ node, tint, onJump, drawSeq }) {
           </button>
         )}
       </div>
-      {a.raw_content?.sql && (
+      {artifactHead(a) && (
         <div className="mono text-[11px] leading-snug text-ink bg-ground/70 rounded p-2
-          break-all">{a.raw_content.sql}</div>
+          break-words">{artifactHead(a)}</div>
+      )}
+      {artifactFields(a).length > 0 && (
+        <div className="text-[11px] space-y-0.5 max-h-32 overflow-y-auto">
+          {artifactFields(a).map(([k, v]) => (
+            <div key={k} className="flex gap-2">
+              <span className="mono text-[10px] text-muted shrink-0 pt-0.5">{k}</span>
+              <span className="text-ink/85 break-words">{v}</span>
+            </div>
+          ))}
+        </div>
       )}
       {rows.length > 0 ? (
         <div className="mono text-[11px] max-h-32 overflow-y-auto">
@@ -150,9 +208,9 @@ function NodeDetail({ node, tint, onJump, drawSeq }) {
             </div>
           )}
         </div>
-      ) : (
-        <div className="text-[11px] text-muted/70 italic">no rows returned</div>
-      )}
+      ) : (!artifactHead(a) && artifactFields(a).length === 0) ? (
+        <div className="text-[11px] text-muted/70 italic">empty output</div>
+      ) : null}
     </div>
   )
 }
