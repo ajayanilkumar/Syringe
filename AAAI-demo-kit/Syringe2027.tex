@@ -65,22 +65,22 @@
 \maketitle
 
 \begin{abstract}
-LLM agents increasingly run long, tool-driven sessions in which users open a
-subject, leave it, and return many turns later with a phrase that only resolves
-against what came before. A memory framework decides which past turns enter the
-prompt at each of those moments, and that decision is the least observable part
-of the system: tracing platforms record the context a retrieval returned, while
-the turns it scored and rejected stay inside a ranking function and are never
-written down. We present \textsc{Syringe}, a memory framework whose retrieval is
-interpretable by construction. \textsc{Syringe} stores a session as three
-tiers---topics grouping turns by subject, turn nodes holding both the exact
-exchange and a rewrite that resolves its references, and artifact nodes holding
-tool outputs exactly as returned---and exposes two operations, \textsc{inject} to
-file a completed turn and \textsc{draw} to assemble a budget-bounded context.
-Because every intermediate decision is persisted, its console replays a session
-as the topic structure forms, expands any topic to the stored bytes of a tool
-output, and shows for any retrieval both the context it assembled and the turns
-it passed over.
+LLM agents increasingly run long-horizon, tool-driven sessions in which users
+open a subject, leave it, and return many turns later with an elliptical phrase
+that resolves only against what came before. Session memory decides which past
+turns enter the prompt at each of those moments, and it is squeezed from both
+sides: keeping everything invites context rot and the lost-in-the-middle effect,
+while summarizing it destroys the tool outputs an agent must reuse exactly. It is also the least observable part of the system: tracing platforms record the
+context a retrieval returned, while the turns it scored and rejected are never
+written down. We present \textsc{Syringe}, a stateful, interpretable memory
+harness storing a session as a hierarchical memory graph: topics grouping turns
+by subject, turn nodes holding the exact exchange beside a rewrite that resolves
+its references, and artifact nodes holding tool outputs verbatim, giving
+compression without loss where it matters. \textsc{inject} files a completed
+turn and \textsc{draw}, a multi-layer retrieval cascade, assembles a
+budget-bounded context; every intermediate decision is persisted, so the console
+replays a session as its topic structure forms and shows for any retrieval both
+the context it assembled and the turns it passed over.
 \end{abstract}
 
 % TODO(before submission): anonymized links (e.g. anonymous.4open.science
@@ -102,35 +102,38 @@ reaches back into a topic the user left many turns earlier.}
 
 \section{Introduction and Related Work}
 
-LLM agents now run long, tool-driven sessions: a user works through a problem
-over dozens of turns, the agent issues queries and API calls along the way, and
-neither party restates what has already been established. Because the model is
-stateless, some component must decide at every turn which parts of that history
-reach the prompt. That component is the memory framework, and it is the least
-examined part of a deployed agent.
+LLM agents now run long-horizon, multi-turn sessions: a user works through a
+problem over dozens of turns while the agent issues queries and tool calls along
+the way, and neither party restates what is already established. Users speak
+elliptically, referring back to a result by pronoun rather than by name. Because
+the model is stateless, some component must decide at every turn which parts of
+that history reach the prompt. That component is session memory, and it is the
+least examined part of a deployed agent.
 
-The decision is not a matter of capacity. Models retrieve unevenly from long
-inputs well before the context limit is reached \citep{liu2024lost,
-kamradt2023needle}, effective context falls short of advertised context on
-controlled probes \citep{hsieh2024ruler}, and delivering instructions across
-turns rather than at once costs an average of 39\% performance
-\citep{laban2025lost}. Memory frameworks respond by selecting what enters each
-prompt \citep{packer2023memgpt, chhikara2025mem0, rasmussen2025zep, xu2025amem},
-while production stacks commonly summarize or truncate the message list instead
-\citep{langgraph}. Either way much is discarded, and when an agent answers the
-wrong question thirty turns later there is no way to tell whether memory returned
-the wrong material, returned it too late, or was never consulted. Tracing platforms \citep{langsmith, langfuse} and recent
+Neither obvious strategy works. Keeping the whole history invites context rot:
+models retrieve unevenly from long inputs well before the context limit is
+reached \citep{liu2024lost, kamradt2023needle}, effective context falls short of
+advertised context on controlled probes \citep{hsieh2024ruler}, and delivering
+instructions across turns rather than at once costs an average of 39\%
+performance \citep{laban2025lost}. Compressing it fails differently: a summary of a
+tool output cannot return the identifier or clause the agent must reuse
+verbatim. Memory frameworks sit between these extremes \citep{packer2023memgpt,
+chhikara2025mem0, rasmussen2025zep, xu2025amem}, while production stacks
+commonly summarize or truncate the message list \citep{langgraph}. Either way
+much is discarded, and when an agent answers the wrong question thirty turns
+later there is no way to tell whether memory returned the wrong material,
+returned it too late, or was never consulted. Tracing platforms \citep{langsmith, langfuse} and recent
 demonstrations that recover structure from traces \citep{wu2026agentgraph,
 wicaksono2026agentseer, zhang2026vista} all record the context a retrieval
 returned; none records the candidates it ranked and rejected, because in most
 implementations those are local variables inside a ranking function.
 
-We present \textsc{Syringe}, a memory framework built so this decision is
-inspectable rather than inferred. It stores a session as three tiers, exposes one
-write call and one read call, and persists every intermediate decision on both
-paths---the topics a query was routed to, the candidates with their scores, and
-the stage at which each was dropped. It is a drop-in layer rather than an agent
-design, running inside an existing loop against hosted or local models, and it
+We present \textsc{Syringe}, a memory harness built so this decision is
+inspectable rather than inferred. It stores a session as a hierarchical memory
+graph of three tiers, exposes one write call and one read call, and persists
+every intermediate decision on both paths---the topics a query was routed to,
+the candidates with their scores, and the stage at which each was dropped. It
+drops into any agent framework and runs against hosted or local models, and it
 composes with tracing platforms rather than replacing them. Existing memory
 layers adopt parts of this design, including topic-level segmentation
 \citep{kang2025memoryos} and non-lossy episode retention
@@ -140,12 +143,10 @@ stage may rewrite.
 
 \section{System Description}
 
-\textsc{Syringe} is a drop-in layer rather than an agent design. It exposes one
-write call and one read call, holds no opinion about the loop it sits in, and
-runs against any model behind those calls, whether a hosted API or a local
-open-weight model in GGUF form. It runs as a node inside a LangGraph agent and
-its calls appear in standard traces; what the console adds is a view of how
-session memory is built, which generic tracing does not record.
+\textsc{Syringe} is a memory harness rather than an agent design. It exposes one
+write call and one read call, so it drops into any agent framework, and it is
+model-agnostic behind those calls: a hosted API or a locally served open-weight
+model serves either tier equally.
 
 \subsection{Three Tiers}
 
@@ -180,33 +181,29 @@ is stored verbatim as a linked artifact.
 
 \subsection{Assembling a Context}
 
-\textsc{draw} runs a cascade in which each stage narrows what the next must
-reason about. Only two stages need a reasoning
-model, one per operation: deciding where a turn belongs, and deciding where a
-query should look. The rest run on a light model, and Tier 3 needs none at all,
-since storing a tool output verbatim is not a model operation.
+\textsc{draw} runs a multi-layer cascade, each stage narrowing what the next
+must reason about. Only two stages across both operations need a reasoning
+model---deciding where a turn belongs, and where a query should look---and Tier 3
+needs none at all, since storing a tool output verbatim is not a model
+operation.
 
 \noindent\textbf{The query router} reads the topic summaries, not the turns, and
-returns three things at once: the query with its pronouns and ellipsis resolved,
+returns three things at once: the query with its ellipsis and pronouns resolved,
 the topics worth searching, and whether the query is pointed, wanting one or two
 turns, or aggregating, wanting every contributing turn. An empty topic set is
-itself an answer, and yields a recency-only context.
+itself an answer, yielding a recency-only context.
 
-\noindent\textbf{Query expansion} paraphrases the resolved query into variants
-embedded separately, pooling scores across them so a strong match is not diluted
-by a variant that misses.
+\noindent\textbf{The turn selector} expands the resolved query into paraphrase
+variants, pools candidates from the routed topics, narrows them by a hybrid of
+embedding similarity and lexical overlap, then asks a light model which survivors
+carry evidence. Every candidate and score is recorded, which is what makes a
+missed turn attributable to routing, to the shortlist, or to the selector.
 
-\noindent\textbf{The turn selector} pools candidates from the routed topics,
-narrows them by a hybrid of embedding similarity and lexical overlap, then asks a
-light model which survivors carry evidence. Every candidate and score is
-recorded, which is what makes a missed turn attributable to routing, to the
-shortlist, or to the selector.
-
-\noindent\textbf{Cross-topic expansion} follows stored links from the selected
-turns into other topics, with the first pass locked as fixed context so it
-cannot be revisited, and judges only whether each newly reachable turn adds
-required evidence. This is the step that reaches a result from twenty turns
-earlier in a thread the user has long since left.
+\noindent\textbf{Cross-topic expansion} follows stored reference edges from the
+selected turns into other topics, locking the first pass as fixed context and
+judging only whether each newly reachable turn adds evidence. This is the step
+that recovers a result from twenty turns earlier in a thread the user has long
+since left.
 
 \noindent\textbf{The narrator} composes the \emph{dose}: a summary answering the
 resolved query, carrying a typed verdict on whether the session can answer it at
