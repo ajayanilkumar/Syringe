@@ -82,10 +82,21 @@ replays a session as its topic structure forms and shows for any retrieval both
 the context it assembled and the turns it passed over.
 \end{abstract}
 
-% TODO(before submission): anonymized links (e.g. anonymous.4open.science
-% for code, an unlisted video upload with no identifying channel name).
-\noindent\textbf{Code} --- \url{https://anonymous.4open.science/r/syringe}\\
-\noindent\textbf{Video} --- \url{https://youtu.be/TODO-anonymous}
+% Links, in the accepted papers' style: short form, no https:// prefix, on their
+% own lines. NOT clickable, and cannot be: aaai2027.sty raises a package error
+% if hyperref is loaded ("You must not use hyperref in AAAI papers"), so \url
+% only sets the typeface. All four accepted 2026 demo papers print plain text
+% URLs for the same reason.
+%
+% The OSF view-only token is 32 hex characters and cannot fit one column line at
+% any font size, so \sloppy lets it break at the url package's own break points
+% rather than overfull-boxing into the margin. Grouped so it affects nothing
+% else. Both URLs verified to resolve (HTTP 200) in their shortened form.
+\begingroup
+\sloppy
+\noindent\textbf{Code} --- \url{osf.io/evr3y/?view_only=a5a949dc87264a1c87d1d0ec04cd69ca}\\
+\noindent\textbf{Video} --- \url{youtu.be/6dyB_gKQVS4}
+\endgroup
 
 \begin{figure}[t]
 \centering
