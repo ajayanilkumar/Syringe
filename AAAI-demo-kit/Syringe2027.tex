@@ -101,13 +101,13 @@ reaches back into a topic the user left many turns earlier.}
 
 \section{Introduction and Related Work}
 
-LLM agents now run long-horizon, multi-turn sessions: a user works through a
-problem over dozens of turns while the agent issues queries and tool calls along
-the way, and neither party restates what is already established. Users speak
-elliptically, referring back to a result by pronoun rather than by name. Because
-the model is stateless, some component must decide at every turn which parts of
-that history reach the prompt. That component is session memory, and it is the
-least examined part of a deployed agent.
+Agent frameworks have converged on a common shape: a model, a set of tools, and
+a loop that calls them until a task is done. What they have not converged on is
+what the model should see at each pass. A transformer is stateless between
+calls, so every framework must reassemble the relevant past into each prompt,
+and in long tool-driven sessions that assembly decides whether an agent can
+still reach a result it produced twenty turns earlier. The component making that
+decision is the memory layer, and it is the least examined part of the stack.
 
 Neither obvious strategy works. Keeping the whole history invites context rot:
 models retrieve unevenly from long inputs and lose what sits in the middle of
