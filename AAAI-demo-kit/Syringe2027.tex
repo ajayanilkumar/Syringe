@@ -68,11 +68,10 @@
 LLM agents increasingly run long-horizon, tool-driven sessions in which users
 open a subject, leave it, and return many turns later with an elliptical phrase
 that resolves only against what came before. Session memory decides which past
-turns enter the prompt at each of those moments, and it is squeezed from both
-sides: keeping everything invites context rot and the lost-in-the-middle effect,
-while summarizing it destroys the tool outputs an agent must reuse exactly. It is also the least observable part of the system: tracing platforms record the
-context a retrieval returned, while the turns it scored and rejected are never
-written down. We present \textsc{Syringe}, a stateful, interpretable memory
+turns enter the prompt at each of those moments, caught between context rot on
+one side and lossy summarization on the other. It is also the least observable
+part of the system: what a retrieval returned is recorded, what it ranked and
+rejected is not. We present \textsc{Syringe}, a stateful, interpretable memory
 harness storing a session as a hierarchical memory graph: topics grouping turns
 by subject, turn nodes holding the exact exchange beside a rewrite that resolves
 its references, and artifact nodes holding tool outputs verbatim, giving
@@ -111,8 +110,8 @@ that history reach the prompt. That component is session memory, and it is the
 least examined part of a deployed agent.
 
 Neither obvious strategy works. Keeping the whole history invites context rot:
-models retrieve unevenly from long inputs well before the context limit is
-reached \citep{liu2024lost, kamradt2023needle}, effective context falls short of
+models retrieve unevenly from long inputs and lose what sits in the middle of
+them \citep{liu2024lost, kamradt2023needle}, effective context falls short of
 advertised context on controlled probes \citep{hsieh2024ruler}, and delivering
 instructions across turns rather than at once costs an average of 39\%
 performance \citep{laban2025lost}. Compressing it fails differently: a summary of a
@@ -128,13 +127,13 @@ wicaksono2026agentseer, zhang2026vista} all record the context a retrieval
 returned; none records the candidates it ranked and rejected, because in most
 implementations those are local variables inside a ranking function.
 
-We present \textsc{Syringe}, a memory harness built so this decision is
-inspectable rather than inferred. It stores a session as a hierarchical memory
-graph of three tiers, exposes one write call and one read call, and persists
-every intermediate decision on both paths---the topics a query was routed to,
-the candidates with their scores, and the stage at which each was dropped. It
-drops into any agent framework and runs against hosted or local models, and it
-composes with tracing platforms rather than replacing them. Existing memory
+\textsc{Syringe} makes that decision inspectable rather than inferred. Both
+operations persist what they considered and not only what they produced---the
+topics a query was routed to, the candidates with their scores, and the stage at
+which each was dropped---so a retrieval can be audited after the fact rather
+than reconstructed from its output. It composes with tracing platforms rather
+than replacing them: they retain the spans, \textsc{Syringe} retains the
+reasoning behind the context those spans carry. Existing memory
 layers adopt parts of this design, including topic-level segmentation
 \citep{kang2025memoryos} and non-lossy episode retention
 \citep{rasmussen2025zep}, but to our knowledge none combines all three tiers, and
@@ -234,9 +233,8 @@ as a 13\,MB capture and runs offline, without an API key.
 
 Memory decides what an agent sees, and when it decides badly the failure surfaces
 somewhere else entirely. \textsc{Syringe} treats that decision as an object to be
-examined rather than a step to be trusted: topics that form as the session runs,
-tool outputs kept exactly as returned, and a record of what each retrieval
-weighed before it chose. We hope this encourages memory layers that are
+examined rather than a step to be trusted, keeping a record of what each
+retrieval weighed before it chose. We argue memory layers should be
 interpretable by construction rather than instrumented after the fact.
 
 \bibliography{syringe}
