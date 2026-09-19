@@ -32,8 +32,8 @@
 %%    Before submitting, confirm the code and video links are anonymized: a
 %%    github.com/<username> URL or a named video channel de-anonymizes you.
 %%
-%%  * Every number comes from scripts/demo_stats.py over the bundled 12 MB
-%%    capture. Do not hand-edit one; re-run the script.
+%%  * Every number comes from scripts/demo_stats.py over the bundled capture
+%%    (demo/observability.db, 1.5 MB). Do not hand-edit one; re-run the script.
 %%
 \documentclass[letterpaper]{article} % DO NOT CHANGE THIS
 \usepackage{aaai2027}  % DO NOT CHANGE THIS
@@ -82,21 +82,11 @@ replays a session as its topic structure forms and shows for any retrieval both
 the context it assembled and the turns it passed over.
 \end{abstract}
 
-% Links, in the accepted papers' style: short form, no https:// prefix, on their
-% own lines. NOT clickable, and cannot be: aaai2027.sty raises a package error
-% if hyperref is loaded ("You must not use hyperref in AAAI papers"), so \url
-% only sets the typeface. All four accepted 2026 demo papers print plain text
-% URLs for the same reason.
-%
-% The OSF view-only token is 32 hex characters and cannot fit one column line at
-% any font size, so \sloppy lets it break at the url package's own break points
-% rather than overfull-boxing into the margin. Grouped so it affects nothing
-% else. Both URLs verified to resolve (HTTP 200) in their shortened form.
-\begingroup
-\sloppy
-\noindent\textbf{Code} --- \url{osf.io/evr3y/?view_only=a5a949dc87264a1c87d1d0ec04cd69ca}\\
-\noindent\textbf{Video} --- \url{youtu.be/6dyB_gKQVS4}
-\endgroup
+% Anonymous: an OSF view-only link and an unlisted video. Neither carries a
+% name. Not clickable and cannot be -- aaai2027.sty errors if hyperref is
+% loaded -- which is why all four accepted 2026 demo papers print plain URLs.
+\noindent\textbf{Code} --- \url{https://osf.io/evr3y/overview?view_only=a5a949dc87264a1c87d1d0ec04cd69ca}\\
+\noindent\textbf{Video} --- \url{https://www.youtube.com/watch?v=6dyB_gKQVS4}
 
 \begin{figure}[t]
 \centering
@@ -139,9 +129,9 @@ returned; none records the candidates it ranked and rejected, because in most
 implementations those are local variables inside a ranking function.
 
 \textsc{Syringe} makes that decision inspectable rather than inferred. Both
-operations persist what they considered and not only what they produced---the
+operations persist what they considered and not only what they produced; the
 topics a query was routed to, the candidates with their scores, and the stage at
-which each was dropped---so a retrieval can be audited after the fact rather
+which each was dropped. Thus, a retrieval can be audited after the fact rather
 than reconstructed from its output. It composes with tracing platforms rather
 than replacing them: they retain the spans, \textsc{Syringe} retains the
 reasoning behind the context those spans carry. Existing memory
@@ -180,16 +170,16 @@ to the producing turn, and no later stage rewrites them. This is the tier that
 survives summarization; it activates only when a turn calls a tool, so
 dialogue-only sessions run as two tiers.
 
-\subsection{Writing a Turn}
+\subsection{Writing a Turn (Inject)}
 
 \textsc{inject} files a completed turn, running after the agent replies and off
 the critical path. A reasoning model reads the topic summaries and the recent
 turns and decides in one call whether the turn joins a topic or opens a new one,
 emitting the rewrite and the turn's entities at the same time. A lighter model
 extracts atomic facts, the topic summary is folded forward, and any tool output
-is stored verbatim as a linked artifact.
+is stored verbatim as a linked artifact. A last pass adds at most one cross-topic reference edge: the best similarity match above threshold, confirmed by one light call.
 
-\subsection{Assembling a Context}
+\subsection{Assembling Context (Draw)}
 
 \textsc{draw} runs a multi-layer cascade, each stage narrowing what the next
 must reason about, and each recording what it considered. A \textbf{router}
@@ -200,15 +190,15 @@ and lexical overlap, and asks a light model which survivors carry evidence;
 every candidate and score is kept, which is what makes a missed turn
 attributable to the router, the shortlist, or the selector. \textbf{Cross-topic
 expansion} then follows stored reference edges into other topics, judging only
-whether each newly reachable turn adds evidence---the step that recovers a
+whether each newly reachable turn adds evidence. This recovers a
 result from twenty turns earlier in a thread the user has long since left.
 Finally a \textbf{narrator} composes the \emph{dose} from the selected turns and
 their artifacts. It may select artifacts but never rewrite them, and the budget
 charges them first, so a value the agent must reuse exactly is never what gets
 trimmed.
 
-Only two stages across both operations need a reasoning model---deciding where a
-turn belongs, and where a query should look---and Tier 3 needs none at all,
+Only two stages across both operations need a reasoning model; deciding where a
+turn belongs, and where a query should look. Tier 3 needs no LLM calls at all,
 since storing a tool output verbatim is not a model operation.
 
 \subsection{The Console}
@@ -224,10 +214,9 @@ exact prompts and latencies, and \emph{spans} the timing tree of one operation.
 Selecting a node in the graph opens the operation that produced it, so a value in
 the context can be followed back to the call that chose it.
 
-The demonstration runs on a 24-turn multi-agent session in which four tools---a
+The demonstration runs on a 24-turn tool-using session in which four tools---a
 database, a document search, a calendar API and a web fetch---are interleaved
-across six topics, with several turns issuing more than one call. It is bundled
-as a 13\,MB capture and runs offline, without an API key.
+across six topics, with several turns issuing more than one call.
 
 \section{Conclusion}
 
