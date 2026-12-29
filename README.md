@@ -301,3 +301,19 @@ budget, and API-vs-Colab split.
 - `export_graph()` — networkx-compatible nodes/edges
 - `serialize()` / `Syringe.deserialize(state, protocol, embedding_model)`
 - `session_id` — stable id for this graph instance, threaded through every observability span
+
+## Contributing
+
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup,
+tests and pull requests, and the [Code of Conduct](CODE_OF_CONDUCT.md) applies to
+everyone taking part. Notable changes are listed in [CHANGELOG.md](CHANGELOG.md),
+and maintainers can find the release steps in [PUBLISHING.md](PUBLISHING.md).
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for how to report a vulnerability and what data
+Syringe stores.
+
+## License
+
+[Apache License 2.0](LICENSE)
