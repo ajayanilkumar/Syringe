@@ -13,7 +13,7 @@ import threading
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any, Iterator, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 import numpy as np
 
@@ -196,6 +196,24 @@ class SQLiteGraphStore(GraphStore):
         for key in ("system_messages", "pending_messages"):
             header[key] = [MessageDTO(**m) for m in header[key]]
         return SessionRecords(session_id=session_id, revision=row[0], **header, **items)
+
+    def describe_sessions(self, session_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Each saved session's id, turn count, last update (UTC), protocol and
+        embedding model, newest first, without loading it. Optionally just one."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT session_id, updated_at, data, (SELECT COUNT(*) FROM turns t "
+                "WHERE t.session_id = s.session_id) FROM sessions s WHERE data IS NOT NULL "
+                "AND (?1 IS NULL OR session_id = ?1) ORDER BY updated_at DESC, rowid DESC",
+                (session_id,)).fetchall()
+        sessions = []
+        for sid, updated_at, data, turns in rows:
+            header = json.loads(data)
+            sessions.append({"session_id": sid, "turns": turns,
+                             "updated_at": updated_at.replace(" ", "T") + "Z",
+                             "protocol": header["protocol"],
+                             "embedding_model": header["embedding_model"]})
+        return sessions
 
     # -- rows --------------------------------------------------------------- #
     @staticmethod

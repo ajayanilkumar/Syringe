@@ -88,6 +88,52 @@ path; a legacy positional `inject(user_query, tool_calls, agent_response,
 tool_outputs)` and a streaming `observe()`/`flush()` pair also exist).
 `dose.to_string(view="chat" | "compact")` renders the prompt-ready text.
 
+## Use it from a terminal or an agent
+
+Both use the same saved sessions, so an agent can recall what you saved in the
+terminal.
+
+### Terminal
+
+```bash
+syringe ingest -u "Which database?" -a "SQLite"   # save one exchange
+syringe ingest messages.json                      # or pipe a JSON message list
+syringe draw "what did we pick for storage?"      # print the relevant context
+syringe ls                                        # list sessions
+syringe rm my-task                                # delete one
+```
+
+Each project folder (git repository) gets its own session automatically. Use
+`-s my-task` or `SYRINGE_SESSION` to pick another. `ingest`, `draw` and `ls`
+accept `--json`.
+
+### Claude Code and other MCP clients
+
+This needs Python 3.11+. Install the extra, then register the server from your
+project folder:
+
+```bash
+uv pip install -e ".[mcp]"
+claude mcp add syringe -- /full/path/to/.venv/bin/syringe mcp
+```
+
+The agent gets three tools: `ingest`, `draw` and `list_sessions`. It decides when
+to call them; nothing is captured automatically. Outside a git project it has to
+name a session.
+
+### Choosing a provider
+
+| Variable | Values | If not set |
+|---|---|---|
+| `SYRINGE_LLM_PROVIDER` | `openai`, `gemini`, `anthropic`, `huggingface`, `offline` | the first of OpenAI, Gemini and Anthropic with an API key, else `offline` |
+| `SYRINGE_EMBEDDING_PROVIDER` | `openai`, `gemini`, `offline` | the first of OpenAI and Gemini with an API key, else `offline` |
+
+- **With a provider, messages are sent to it.** Set both to `offline` to prevent that.
+- **Offline, `draw` only returns the most recent turns**, whatever you ask. It says
+  so in a warning.
+- A session keeps the embedding model it was created with, so one started offline
+  keeps offline embeddings after you add a key.
+
 ## `draw()` projections
 
 Beyond the default `Dose`, three sibling methods reuse the same retrieval
