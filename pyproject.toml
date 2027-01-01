@@ -47,6 +47,8 @@ storage = [                                        # all storage backends at onc
     "redis>=5.0",
     "aioboto3>=12.0",
 ]
+# MCP server (`syringe mcp`). The SDK needs Python 3.11+.
+mcp = ["mcp>=2,<3; python_version >= '3.11'"]
 # Observability UI backend (the store itself needs only stdlib sqlite3).
 observability = ["fastapi>=0.100", "uvicorn>=0.20"]
 dev = [
@@ -64,6 +66,7 @@ dev = [
     "fastapi>=0.100",               # observability server tests
     "uvicorn>=0.20",
     "httpx>=0.24",                  # fastapi TestClient
+    "mcp>=2,<3; python_version >= '3.11'",   # MCP server tests
 ]
 all = [
     "openai>=1.40",
@@ -79,6 +82,9 @@ all = [
     "redis>=5.0",
     "aioboto3>=12.0",
 ]
+
+[project.scripts]
+syringe = "syringe.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

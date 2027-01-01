@@ -15,6 +15,7 @@ These changes will form the first release, `0.1.0`.
 - Protocols for data analytics, software engineering, research and SQL
 - Standalone storage adapters for Postgres, pgvector, Redis, S3 and the local filesystem. These are experimental and not yet connected to the main `Syringe` graph
 - `Syringe.save()` and `Syringe.load()`, which keep a session across restarts in a local SQLite file
+- A `syringe` command (`ingest`, `draw`, `ls`, `rm`) and a local MCP server (`syringe mcp`), so agents such as Claude Code can save and recall sessions
 - Optional session tracing with a local console for inspecting it
 - Benchmark runners for LoCoMo and LongMemEval, CoSQL, CORAL, AppWorld, tau-bench and tau2-bench
 - Contributing, publishing, security and conduct guides, with issue and pull request templates

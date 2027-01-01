@@ -616,6 +616,12 @@ that haven't changed aren't rewritten. A `revision` number per session stops two
 processes overwriting each other. This is separate from `observability.db`, which
 is an optional history for the UI and can be deleted without losing a session.
 
+**CLI and MCP server.** `syringe/cli.py` and `syringe/mcp_server.py` are thin
+layers over `SessionService` (`syringe/sessions.py`), which loads the session,
+ingests or draws, and saves. Nothing is cached between calls, so every process
+sees the latest save; an ingest that loses a save race reloads and tries again.
+`syringe/providers.py` picks the LLM and embedding model from the environment.
+
 **Three interfaces, split by access pattern** (not one monolithic "storage
 adapter"), mirroring the existing `EmbeddingModel`/`LLMInterface` convention —
 small async ABC, injected explicitly, offline in-memory default:
