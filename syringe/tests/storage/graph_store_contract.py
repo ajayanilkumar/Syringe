@@ -1,10 +1,12 @@
 """Shared GraphStore contract: the same behavioral assertions run against
-every backend (InMemory, Postgres, Redis) so a passing suite means all three
+every backend (InMemory, SQLite, Postgres, Redis) so a passing suite means all
 actually implement the same semantics, not just their own idea of it.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
+
+import pytest
 
 from syringe.storage.records import (
     ArtifactRecord, ClusterRecord, EdgeRecord, MessageDTO, ToolCallRecordDTO, TurnRecord,
@@ -52,7 +54,7 @@ async def check_turn_roundtrip(store) -> None:
     assert got.session_id == sid and got.turn_id == 1
     assert got.user_query == "query 1"
     # The two gaps the legacy serializer dropped — must round-trip here.
-    assert got.enriched_key_embedding == [0.4, 0.5, 0.6]
+    assert got.enriched_key_embedding == pytest.approx([0.4, 0.5, 0.6])  # float32 is fine
     assert got.messages is not None and len(got.messages) == 2
     assert got.messages[0].role == "user" and got.messages[0].content == "hi"
     assert got.messages[0].metadata.get("event_date") == "7 May 2023"
@@ -125,7 +127,7 @@ async def check_cluster_roundtrip(store) -> None:
     got = await store.get_cluster(sid, "clu_1")
     assert got is not None
     assert got.turn_ids == [1, 2, 3]
-    assert got.centroid == [0.1, 0.2, 0.3]
+    assert got.centroid == pytest.approx([0.1, 0.2, 0.3])
 
     clusters = await store.get_clusters(sid)
     assert len(clusters) == 1

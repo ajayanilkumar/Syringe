@@ -134,15 +134,42 @@ for the full design.
 
 ## Persistence & scaling (`syringe.storage`)
 
-By default Syringe keeps a session entirely in one process's memory. For
-production — durable sessions, a shared store across app replicas, artifacts too
-big for RAM — `syringe.storage` provides pluggable, **async** persistence
+Syringe keeps a session in RAM, so it's lost when the process ends unless you
+save it. `SQLiteGraphStore` saves it to a local file, with nothing to install or
+run:
+
+```python
+from syringe.storage import SQLiteGraphStore
+
+store = SQLiteGraphStore()                  # ~/.syringe/sessions.db
+sg = Syringe(session_id="my-task", protocol=protocol, embedding_model=embedder)
+sg.inject_messages([...])
+sg.save(store)                              # call after each ingest
+
+# later, in a new process
+sg = Syringe.load(store, "my-task", protocol=protocol, embedding_model=embedder)
+sg.draw("compare that with churn")
+```
+
+- Embeddings are saved too, so loading makes no API calls. Use the same protocol
+  and embedding model as before; a mismatch raises an error.
+- LLMs and `config` aren't saved. Pass them to `load()` as you would to `Syringe()`.
+- If another process saved the session first, `save()` raises
+  `SessionConflictError` and changes nothing.
+- Tool outputs that aren't JSON, such as DataFrames, come back as their short
+  summary. `save()` warns when this happens.
+
+To try it offline, run `python scripts/demo_sessions.py --help`.
+
+### Other storage backends (experimental)
+
+For shared or hosted setups, `syringe.storage` also has pluggable, **async**
 adapters that you scale on your own infra. Three interfaces, split by access
 pattern, each with an in-memory default and real backends:
 
 | Interface | What it stores | Backends |
 |---|---|---|
-| `GraphStore` | turns / artifacts / clusters / edges (keyed by `session_id`) | in-memory · **Postgres** (`asyncpg`) · **Redis** (hot cache w/ TTL) |
+| `GraphStore` | turns / artifacts / clusters / edges (keyed by `session_id`) | in-memory · **SQLite** · **Postgres** (`asyncpg`) · **Redis** (hot cache w/ TTL) |
 | `VectorIndex` | turn / cluster embeddings for kNN | in-memory (brute-force cosine) · **pgvector** |
 | `BlobStore` | large artifact payloads (`raw_content` offload) | in-memory · local filesystem · **S3** (S3/MinIO/R2) |
 
@@ -166,8 +193,8 @@ by `session_id`, the single tenant/partition key. Heavy backends are lazily
 imported, so `import syringe.storage` never requires `asyncpg`/`redis`/
 `aioboto3`/`pgvector` unless you use them.
 
-This layer is **standalone today** — it's not yet wired into `SessionGraph`
-(which still uses in-memory dicts); it's the foundation for that integration.
+Only SQLite is connected to `Syringe` today. The others work on their own, but
+`Syringe.save()` and `Syringe.load()` don't support them yet.
 See [ENGINEERING.md](ENGINEERING.md#storage-adapters-syringestorage) for the
 architecture, the record schema (which also fixes two silent gaps in the legacy
 serializer), and testing approach.
@@ -299,6 +326,7 @@ budget, and API-vs-Colab split.
 - `Syringe.observe(message) -> Optional[TurnNode]` / `Syringe.flush() -> Optional[TurnNode]` (streaming ingestion)
 - `get_session_overview()`, `get_turn(id)`, `get_artifact(id)`, `get_lineage(id)`
 - `export_graph()` — networkx-compatible nodes/edges
+- `save(store)` / `Syringe.load(store, session_id, protocol, embedding_model)`
 - `serialize()` / `Syringe.deserialize(state, protocol, embedding_model)`
 - `session_id` — stable id for this graph instance, threaded through every observability span
 

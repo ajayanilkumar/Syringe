@@ -608,11 +608,13 @@ exception type/message) and the fallback is returned. Applied at:
 A pluggable persistence layer for taking Syringe from "everything in one Python
 process's memory" to production infrastructure (Postgres/Redis/S3/pgvector).
 
-**Status: standalone, not yet wired into `SessionGraph`.** `SessionGraph` still
-keeps `turns`/`artifacts`/`clusters`/`edges` in plain in-memory dicts exactly as
-before — this module is a new, independently-usable capability sitting alongside
-the current engine, and the basis for wiring real persistence into `SessionGraph`
-in a later pass. Nothing in `core/` imports it today.
+**Status: SQLite is connected to `Syringe`; the other backends are standalone.**
+`Syringe` still works on plain in-memory dicts. `Syringe.save(store)` converts
+them to records (`convert.py`) and `SQLiteGraphStore.save_session` writes them in
+one transaction; `Syringe.load` does the reverse. Each item is one row, and rows
+that haven't changed aren't rewritten. A `revision` number per session stops two
+processes overwriting each other. This is separate from `observability.db`, which
+is an optional history for the UI and can be deleted without losing a session.
 
 **Three interfaces, split by access pattern** (not one monolithic "storage
 adapter"), mirroring the existing `EmbeddingModel`/`LLMInterface` convention —
@@ -620,7 +622,7 @@ small async ABC, injected explicitly, offline in-memory default:
 
 | Interface | Responsibility | Backends |
 |---|---|---|
-| `GraphStore` | turns/artifacts/clusters/edges CRUD, keyed by `session_id` | `InMemoryGraphStore` (default) · `PostgresGraphStore` (durable) · `RedisGraphStore` (hot cache, TTL) |
+| `GraphStore` | turns/artifacts/clusters/edges CRUD, keyed by `session_id` | `InMemoryGraphStore` (default) · `SQLiteGraphStore` (local file) · `PostgresGraphStore` (durable) · `RedisGraphStore` (hot cache, TTL) |
 | `VectorIndex` | kNN over turn/cluster embeddings, keyed by `session_id` | `InMemoryVectorIndex` (brute-force cosine) · `PgVectorIndex` (pgvector) |
 | `BlobStore` | large/arbitrary artifact `raw_content` offload | `InMemoryBlobStore` · `LocalBlobStore` (filesystem) · `S3BlobStore` (S3/MinIO/R2) |
 
