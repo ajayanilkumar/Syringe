@@ -78,6 +78,8 @@ class TurnRecord:
     entities: List[str] = field(default_factory=list)
     keyphrases: List[str] = field(default_factory=list)
     facts: List[str] = field(default_factory=list)
+    # One per fact. Kept by the SQLite store only; Postgres has no column for it yet.
+    fact_embeddings: Optional[List[List[float]]] = None
     resources: List[str] = field(default_factory=list)
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     event_date: Optional[str] = None
@@ -127,6 +129,7 @@ class ClusterRecord:
     last_updated: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     turn_count: int = 0
     importance_score: float = 1.0
+    keywords: List[str] = field(default_factory=list)     # not in Postgres yet
 
 
 @dataclass
@@ -136,6 +139,24 @@ class EdgeRecord:
     src_id: str
     dst_id: str
     metadata: Dict[str, Any] = field(default_factory=dict)
+    weight: float = 1.0                                   # not in Postgres yet
+
+
+@dataclass
+class SessionRecords:
+    """Everything needed to rebuild one live ``Syringe`` graph."""
+
+    session_id: str
+    protocol: str                  # identify the setup the session was built
+    embedding_model: str           # with, so a reload can refuse a mismatch
+    turn_counter: int = 0
+    revision: int = 0              # the saved version these records came from
+    system_messages: List[MessageDTO] = field(default_factory=list)
+    pending_messages: List[MessageDTO] = field(default_factory=list)  # observe() buffer
+    turns: List[TurnRecord] = field(default_factory=list)
+    artifacts: List[ArtifactRecord] = field(default_factory=list)
+    clusters: List[ClusterRecord] = field(default_factory=list)
+    edges: List[EdgeRecord] = field(default_factory=list)
 
 
 @dataclass

@@ -4,12 +4,13 @@ Public surface:
     draw(user_query) -> Dose          # before a turn: assemble context
     inject(...) -> TurnNode           # after a turn: ingest it
     get_session_overview(), get_turn(), get_artifact(), get_lineage()
+    save(store) / load(store, ...)    # keep a session across restarts
     serialize() / deserialize()
 """
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ..embeddings.base import EmbeddingModel
 from ..llm.base import LLMInterface
@@ -27,6 +28,9 @@ from .types import (
     TopicCluster,
     TurnNode,
 )
+
+if TYPE_CHECKING:
+    from ..storage.sqlite import SQLiteGraphStore
 
 
 _REFERENCE_VERIFY_PROMPT = """A new conversation turn was just recorded. A \
@@ -100,6 +104,7 @@ class Syringe:
         self.system_messages: List[Any] = []      # session metadata, excluded from memory
         self._observe_buffer: List[Any] = []       # streaming-ingestion buffer (observe/flush)
         self._turn_counter = 0
+        self._revision = 0          # the saved version this graph is based on
 
         # v3 smart-retrieval cascade (spec §6.3-NEW).
         from ..operations.retrieval import Retriever
@@ -1256,8 +1261,41 @@ class Syringe:
 
 
     # ------------------------------------------------------------------ #
-    # Serialization
+    # Saving and serialization
     # ------------------------------------------------------------------ #
+
+    def save(self, store: "SQLiteGraphStore") -> None:
+        """Save the whole session to ``store``. Call it again after each ingest.
+
+        Raises ``SessionConflictError``, changing nothing, if the session was
+        saved elsewhere since this graph was loaded or last saved."""
+        from ..storage.convert import graph_to_records
+        self._revision = store.save_session(graph_to_records(self))
+
+    @classmethod
+    def load(cls, store: "SQLiteGraphStore", session_id: str, protocol: Protocol,
+             embedding_model: EmbeddingModel, **kwargs: Any) -> "Syringe":
+        """Rebuild a saved session. ``kwargs`` are the usual constructor options
+        (``config``, LLMs, ``observe``), which aren't saved.
+
+        Raises ``LookupError`` if the session isn't in ``store``, and
+        ``ValueError`` if it was built with another protocol or embedding model."""
+        from ..storage.convert import describe_embedding_model, restore_graph
+        records = store.load_session(session_id)
+        if records is None:
+            raise LookupError(f"no saved session {session_id!r} in {store.path}")
+        for what, saved, given in (
+            ("protocol", records.protocol, type(protocol).__name__),
+            ("embedding model", records.embedding_model,
+             describe_embedding_model(embedding_model)),
+        ):
+            if saved != given:
+                raise ValueError(f"session {session_id!r} was saved with {what} "
+                                 f"{saved}, but is being loaded with {given}")
+        sg = cls(protocol=protocol, embedding_model=embedding_model,
+                 session_id=session_id, **kwargs)
+        restore_graph(sg, records)
+        return sg
 
     def serialize(self) -> Dict[str, Any]:
         from ..utils.serialization import serialize_state

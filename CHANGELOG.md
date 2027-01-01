@@ -13,7 +13,8 @@ These changes will form the first release, `0.1.0`.
 - `draw()` to build context within a token budget, plus `draw_user_history()`, `draw_summary()` and `draw_roles()`
 - LLM providers for OpenAI, Gemini, Anthropic and Hugging Face, and an offline mode that needs no API key
 - Protocols for data analytics, software engineering, research and SQL
-- Standalone storage adapters for Postgres, pgvector, Redis, S3 and the local filesystem. These are not yet connected to the main `Syringe` graph
+- Standalone storage adapters for Postgres, pgvector, Redis, S3 and the local filesystem. These are experimental and not yet connected to the main `Syringe` graph
+- `Syringe.save()` and `Syringe.load()`, which keep a session across restarts in a local SQLite file
 - Optional session tracing with a local console for inspecting it
 - Benchmark runners for LoCoMo and LongMemEval, CoSQL, CORAL, AppWorld, tau-bench and tau2-bench
 - Contributing, publishing, security and conduct guides, with issue and pull request templates

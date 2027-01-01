@@ -1,18 +1,16 @@
 """Pluggable persistence for Syringe: GraphStore / VectorIndex / BlobStore.
 
-This module is standalone — it does NOT modify or get called by
-``syringe.core.graph.SessionGraph`` today. SessionGraph still keeps turns/
-artifacts/clusters in plain in-memory dicts, exactly as before. This is a new
-capability sitting alongside the current in-memory engine: the interfaces and
-backends below let a caller durably persist/cache/index a session's data
-independently, and are the basis for wiring real persistence into SessionGraph
-in a later pass once reviewed.
+``Syringe`` still works entirely in RAM. ``Syringe.save(store)`` and
+``Syringe.load(store, ...)`` copy a whole session to and from a
+``SQLiteGraphStore``. The other backends are experimental: they can be used on
+their own, but aren't connected to ``Syringe`` yet.
 
 Three interfaces, mirroring the existing ``EmbeddingModel``/``LLMInterface``
 adapter pattern (small ABC, injected explicitly, offline in-memory default):
 
     GraphStore  — turns/artifacts/clusters/edges CRUD, keyed by session_id.
-                  InMemoryGraphStore (default) | PostgresGraphStore | RedisGraphStore
+                  InMemoryGraphStore (default) | SQLiteGraphStore |
+                  PostgresGraphStore | RedisGraphStore
     VectorIndex — kNN search over turn/cluster embeddings, keyed by session_id.
                   InMemoryVectorIndex (default) | PgVectorIndex
     BlobStore   — large/arbitrary artifact payloads (raw_content offload).
@@ -30,15 +28,20 @@ from .records import (
     ClusterRecord,
     EdgeRecord,
     MessageDTO,
+    SessionRecords,
     ToolCallRecordDTO,
     TurnRecord,
     VectorHit,
 )
+from .sqlite import SessionConflictError, SQLiteGraphStore
 
 __all__ = [
     "GraphStore",
     "VectorIndex",
     "BlobStore",
+    "SQLiteGraphStore",
+    "SessionConflictError",
+    "SessionRecords",
     "InMemoryGraphStore",
     "InMemoryVectorIndex",
     "InMemoryBlobStore",
