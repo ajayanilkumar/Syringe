@@ -67,6 +67,17 @@ npm ci
 npm run build
 ```
 
+### Documentation
+
+The site is built from `docs/` with MkDocs. To preview it at <http://127.0.0.1:8000>:
+
+```bash
+pip install -e ".[docs]"
+mkdocs serve
+```
+
+Run the code in any example you change, and paste its real output. Before opening a PR, check that `mkdocs build --strict` passes. Changes are published when they reach `main`.
+
 ## Pull requests
 
 1. For a large change, open an issue first so we can agree on the approach.

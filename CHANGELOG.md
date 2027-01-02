@@ -18,6 +18,7 @@ These changes will form the first release, `0.1.0`.
 - A `syringe` command (`ingest`, `draw`, `ls`, `rm`) and a local MCP server (`syringe mcp`), so agents such as Claude Code can save and recall sessions
 - Optional session tracing with a local console for inspecting it
 - Benchmark runners for LoCoMo and LongMemEval, CoSQL, CORAL, AppWorld, tau-bench and tau2-bench
+- A documentation site built from `docs/`, with examples, a demo notebook, an architecture guide and benchmark results
 - Contributing, publishing, security and conduct guides, with issue and pull request templates
 
 [Unreleased]: https://github.com/ajayanilkumar/Syringe/commits/main
