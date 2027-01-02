@@ -1,0 +1,72 @@
+site_name: Syringe
+site_url: https://ajayanilkumar.github.io/Syringe/
+site_description: Session memory for LLM agents. Syringe stores a session's turns and tool outputs as a graph, then draws only the context the next turn needs.
+site_author: Ajay Anil Kumar, Mitul Garg
+repo_url: https://github.com/ajayanilkumar/Syringe
+repo_name: ajayanilkumar/Syringe
+edit_uri: edit/main/docs/
+copyright: Copyright &copy; 2026-2027 Ajay Anil Kumar, Mitul Garg. Apache License 2.0.
+
+theme:
+  name: material
+  custom_dir: overrides
+  icon:
+    logo: material/needle
+    repo: fontawesome/brands/github
+  palette:
+    scheme: slate
+    primary: custom
+    accent: custom
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+
+extra_css:
+  - stylesheets/extra.css
+
+# docs/changes/ holds private working notes. It is also in .gitignore.
+exclude_docs: |
+  /changes/
+
+plugins:
+  - search
+  - mkdocs-jupyter:
+      execute: false
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+validation:
+  links:
+    anchors: warn
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Examples:
+      - Demo notebook: examples/demo.ipynb
+      - Python: examples/python.md
+      - Save and reload: examples/save-and-reload.md
+      - Command line: examples/cli.md
+      - Claude Code and MCP: examples/mcp.md
+  - How it works: architecture.md
+  - Results: results.md
+  - Reference:
+      - LLM providers: reference/providers.md
+      - Storage: reference/storage.md
+      - Observability: reference/observability.md

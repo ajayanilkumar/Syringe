@@ -1,0 +1,52 @@
+/* Black background with orange accents. */
+[data-md-color-scheme="slate"] {
+  --syringe-orange: #ff8a1f;
+  --syringe-orange-light: #ffb066;
+
+  --md-default-bg-color: #000;
+  --md-default-fg-color: rgba(255, 255, 255, 0.9);
+  --md-default-fg-color--light: rgba(255, 255, 255, 0.68);
+  --md-primary-fg-color: #000;
+  --md-primary-bg-color: #fff;
+  --md-accent-fg-color: var(--syringe-orange-light);
+  --md-typeset-a-color: var(--syringe-orange);
+  --md-code-bg-color: #141414;
+  --md-code-bg-color--light: #141414b3;
+  --md-code-bg-color--lighter: #1414144d;
+  --md-code-hl-string-color: var(--syringe-orange-light);
+  --md-code-hl-keyword-color: var(--syringe-orange);
+  --md-code-hl-name-color: var(--md-code-fg-color);
+  --md-footer-bg-color: #000;
+  --md-footer-bg-color--dark: #000;
+
+  /* Diagrams */
+  --md-mermaid-node-bg-color: #1f1206;
+  --md-mermaid-node-fg-color: var(--syringe-orange);
+  --md-mermaid-edge-color: var(--syringe-orange-light);
+}
+
+.md-header {
+  border-bottom: 1px solid var(--syringe-orange);
+}
+
+.md-header .md-logo,
+.md-typeset h1,
+.md-typeset h2 {
+  color: var(--syringe-orange);
+}
+
+.md-search__form {
+  background-color: #1a1a1a;
+}
+
+.md-typeset .admonition.note {
+  border-color: var(--syringe-orange);
+}
+
+.md-typeset .note > .admonition-title {
+  background-color: #1f1206;
+}
+
+.md-typeset .note > .admonition-title::before {
+  background-color: var(--syringe-orange);
+}
